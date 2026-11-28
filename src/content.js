@@ -163,6 +163,8 @@ const AGENT_GLOW_VISIBLE_CLASS = 'askpage-agent-glow-visible';
 const AGENT_GLOW_FADE_DURATION_MS = 400;
 const ASK_TASK_CANCELLED_ERROR_NAME = 'AbortError';
 const ASK_TASK_STOP_BUTTON_CLASS = 'askpage-submit-stop';
+const ASK_TASK_STEER_BUTTON_CLASS = 'askpage-submit-steer';
+const TODO_PANEL_ID = 'askpage-todo-panel';
 const AUTO_SCROLL_PROGRAMMATIC_WINDOW_MS = 100;
 const AUTO_SCROLL_ANIMATION_DURATION_MS = 240;
 const ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX = 90;
@@ -271,24 +273,414 @@ function awaitWithAskTaskCancellation(value, signal) {
     });
 }
 
-function setAskTaskButtonState(button, isRunning) {
+function createTaskSteerBuffer() {
+    if (globalThis.AskPageAgentProgress && typeof globalThis.AskPageAgentProgress.createSteerBuffer === 'function') {
+        return globalThis.AskPageAgentProgress.createSteerBuffer();
+    }
+
+    const queue = [];
+    return {
+        enqueue(entry) {
+            if (!entry || !String(entry.question || '').trim()) {
+                return 0;
+            }
+            queue.push(entry);
+            return queue.length;
+        },
+        hasPending() {
+            return queue.length > 0;
+        },
+        peekCount() {
+            return queue.length;
+        },
+        drain() {
+            return queue.splice(0, queue.length);
+        }
+    };
+}
+
+function createEmptyAgentTodoState() {
+    return {
+        taskId: 0,
+        phase: 'idle',
+        items: [],
+        collapsed: false,
+        userCollapsedManually: false,
+        adjustingForSteer: false,
+        dismissed: false
+    };
+}
+
+let agentTodoState = createEmptyAgentTodoState();
+
+function resetAgentTodoStateForTask(taskId = 0) {
+    agentTodoState = {
+        ...createEmptyAgentTodoState(),
+        taskId
+    };
+    renderActiveTodoPanel();
+}
+
+function clearAgentTodoState() {
+    agentTodoState = createEmptyAgentTodoState();
+    renderActiveTodoPanel();
+}
+
+function applyAgentTodoUpdate(rawItems, task = null) {
+    if (task && activeAskTask && task !== activeAskTask) {
+        return [];
+    }
+    const progressLib = globalThis.AskPageAgentProgress;
+    const normalizedItems = progressLib && typeof progressLib.normalizeTodoItems === 'function'
+        ? progressLib.normalizeTodoItems(rawItems)
+        : (Array.isArray(rawItems) ? rawItems : []);
+    if (!normalizedItems.length) {
+        return [];
+    }
+
+    const targetTaskId = task?.id || activeAskTask?.id || agentTodoState.taskId;
+    const isSameTask = agentTodoState.taskId === targetTaskId && agentTodoState.taskId !== 0;
+    agentTodoState = {
+        taskId: targetTaskId,
+        phase: 'running',
+        items: normalizedItems,
+        collapsed: isSameTask ? agentTodoState.userCollapsedManually : false,
+        userCollapsedManually: isSameTask ? agentTodoState.userCollapsedManually : false,
+        adjustingForSteer: false,
+        dismissed: false
+    };
+    renderActiveTodoPanel();
+    return normalizedItems;
+}
+
+function markTodoPanelAdjustingForSteer(task = null) {
+    if (task && activeAskTask !== task) {
+        return;
+    }
+    const targetTaskId = task?.id || activeAskTask?.id || agentTodoState.taskId;
+    if (agentTodoState.taskId !== targetTaskId) {
+        agentTodoState = {
+            ...createEmptyAgentTodoState(),
+            taskId: targetTaskId,
+            phase: 'running'
+        };
+    } else if (agentTodoState.phase === 'idle') {
+        agentTodoState.phase = 'running';
+    }
+    agentTodoState.adjustingForSteer = true;
+    agentTodoState.dismissed = false;
+    renderActiveTodoPanel();
+}
+
+function finalizeAgentTodoStateForTask(task, outcome = 'completed') {
+    if (!task || (agentTodoState.taskId && agentTodoState.taskId !== task.id)) {
+        return;
+    }
+
+    agentTodoState.adjustingForSteer = false;
+    if (!agentTodoState.items.length) {
+        agentTodoState.phase = 'idle';
+        renderActiveTodoPanel();
+        return;
+    }
+
+    const progressLib = globalThis.AskPageAgentProgress;
+    agentTodoState.items = progressLib && typeof progressLib.finalizeTodoItemsOnTaskEnd === 'function'
+        ? progressLib.finalizeTodoItemsOnTaskEnd(agentTodoState.items, outcome)
+        : agentTodoState.items;
+    agentTodoState.phase = outcome === 'completed' ? 'completed' : 'stopped';
+    agentTodoState.collapsed = true;
+    renderActiveTodoPanel();
+}
+
+function computeAgentTodoSummary(items, phase) {
+    const progressLib = globalThis.AskPageAgentProgress;
+    if (progressLib && typeof progressLib.computeTodoSummary === 'function') {
+        return progressLib.computeTodoSummary(items, phase);
+    }
+    const list = Array.isArray(items) ? items : [];
+    const active = list.filter((item) => item?.status !== 'skipped');
+    const counted = active.length ? active : list;
+    const completed = counted.filter((item) => item?.status === 'completed').length;
+    const total = counted.length;
+    return {
+        total,
+        completed,
+        percent: total ? Math.round((completed / total) * 100) : 0,
+        currentItem: counted.find((item) => item?.status === 'in_progress') || counted.find((item) => item?.status === 'pending') || null,
+        hasItems: list.length > 0,
+        phase
+    };
+}
+
+function getTodoStatusIconSvg(status) {
+    if (status === 'completed') {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.8 8.3l2.7 2.7 5.7-5.8"/></svg>';
+    }
+    if (status === 'in_progress') {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5" stroke-dasharray="20 12"/></svg>';
+    }
+    if (status === 'stopped') {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="6" height="6" rx="1"/></svg>';
+    }
+    if (status === 'skipped') {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8h7"/></svg>';
+    }
+    return '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/></svg>';
+}
+
+function renderActiveTodoPanel() {
+    const panelId = typeof TODO_PANEL_ID !== 'undefined' ? TODO_PANEL_ID : 'askpage-todo-panel';
+    const panel = getActiveDialogElementById(panelId);
+    if (!panel || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        return;
+    }
+
+    const { phase, items, collapsed, adjustingForSteer, dismissed } = agentTodoState;
+    const hasItems = Array.isArray(items) && items.length > 0;
+    if (phase === 'idle' || dismissed || (!hasItems && !adjustingForSteer)) {
+        panel.hidden = true;
+        panel.classList.remove('is-compact');
+        panel.replaceChildren();
+        return;
+    }
+
+    panel.hidden = false;
+    panel.dataset.phase = phase;
+    const summary = computeAgentTodoSummary(items, phase);
+
+    // 剛送出 Steer 但模型尚未建立 TODO List 時，先顯示單行「調整計畫中」提示。
+    if (!hasItems && adjustingForSteer) {
+        panel.classList.add('is-compact');
+        const bar = document.createElement('div');
+        bar.className = 'askpage-todo-compact-bar';
+        const icon = document.createElement('span');
+        icon.className = 'askpage-todo-status-icon is-in-progress';
+        icon.innerHTML = getTodoStatusIconSvg('in_progress');
+        const text = document.createElement('span');
+        text.className = 'askpage-todo-compact-text';
+        text.textContent = getLocalizedText('todoAdjustingForSteer');
+        bar.appendChild(icon);
+        bar.appendChild(text);
+        panel.replaceChildren(bar);
+        return;
+    }
+
+    if (collapsed) {
+        panel.classList.add('is-compact');
+        const bar = document.createElement('div');
+        bar.className = 'askpage-todo-compact-bar';
+
+        const compactStatus = phase === 'completed'
+            ? 'completed'
+            : (phase === 'stopped' ? 'stopped' : 'in_progress');
+        const icon = document.createElement('span');
+        icon.className = `askpage-todo-status-icon is-${compactStatus.replace('_', '-')}`;
+        icon.innerHTML = getTodoStatusIconSvg(compactStatus);
+
+        const text = document.createElement('span');
+        text.className = 'askpage-todo-compact-text';
+        if (adjustingForSteer) {
+            text.textContent = getLocalizedText('todoAdjustingForSteer');
+        } else if (phase === 'running') {
+            const currentTitle = summary.currentItem?.title || getLocalizedText('todoPanelTitle');
+            text.textContent = getLocalizedText('todoCompactProgress', {
+                completed: summary.completed,
+                total: summary.total,
+                current: currentTitle
+            });
+        } else if (phase === 'completed') {
+            text.textContent = getLocalizedText('todoCompactCompleted', {
+                completed: summary.completed,
+                total: summary.total
+            });
+        } else {
+            text.textContent = getLocalizedText('todoCompactStopped', {
+                completed: summary.completed,
+                total: summary.total
+            });
+        }
+        text.title = text.textContent;
+
+        const miniTrack = document.createElement('div');
+        miniTrack.className = 'askpage-todo-mini-track';
+        const miniFill = document.createElement('div');
+        miniFill.className = 'askpage-todo-progress-fill';
+        miniFill.style.width = `${summary.percent}%`;
+        miniTrack.appendChild(miniFill);
+
+        const actions = document.createElement('div');
+        actions.className = 'askpage-todo-compact-actions';
+        const expandBtn = document.createElement('button');
+        expandBtn.type = 'button';
+        expandBtn.className = 'askpage-todo-toggle-btn';
+        expandBtn.textContent = getLocalizedText('todoExpandButton');
+        expandBtn.setAttribute('aria-expanded', 'false');
+        expandBtn.addEventListener('click', () => {
+            agentTodoState.collapsed = false;
+            agentTodoState.userCollapsedManually = false;
+            renderActiveTodoPanel();
+        });
+        actions.appendChild(expandBtn);
+
+        if (phase !== 'running') {
+            const dismissBtn = document.createElement('button');
+            dismissBtn.type = 'button';
+            dismissBtn.className = 'askpage-todo-dismiss-btn';
+            dismissBtn.textContent = '×';
+            const dismissLabel = getLocalizedText('todoDismissButton');
+            dismissBtn.title = dismissLabel;
+            dismissBtn.setAttribute('aria-label', dismissLabel);
+            dismissBtn.addEventListener('click', () => {
+                agentTodoState.dismissed = true;
+                renderActiveTodoPanel();
+            });
+            actions.appendChild(dismissBtn);
+        }
+
+        bar.appendChild(icon);
+        bar.appendChild(text);
+        bar.appendChild(miniTrack);
+        bar.appendChild(actions);
+        panel.replaceChildren(bar);
+        return;
+    }
+
+    panel.classList.remove('is-compact');
+    const card = document.createElement('div');
+    card.className = 'askpage-todo-card';
+
+    const header = document.createElement('div');
+    header.className = 'askpage-todo-header';
+
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'askpage-todo-title-group';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'askpage-todo-title';
+    titleEl.textContent = getLocalizedText('todoPanelTitle');
+    const countEl = document.createElement('span');
+    countEl.className = 'askpage-todo-count';
+    countEl.textContent = getLocalizedText('todoProgressCount', {
+        completed: summary.completed,
+        total: summary.total
+    });
+    titleGroup.appendChild(titleEl);
+    titleGroup.appendChild(countEl);
+
+    const headerActions = document.createElement('div');
+    headerActions.className = 'askpage-todo-header-actions';
+    const hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'askpage-todo-toggle-btn';
+    hideBtn.textContent = getLocalizedText('todoHideButton');
+    hideBtn.setAttribute('aria-expanded', 'true');
+    hideBtn.addEventListener('click', () => {
+        agentTodoState.collapsed = true;
+        agentTodoState.userCollapsedManually = true;
+        renderActiveTodoPanel();
+    });
+    headerActions.appendChild(hideBtn);
+
+    if (phase !== 'running') {
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'askpage-todo-dismiss-btn';
+        dismissBtn.textContent = '×';
+        const dismissLabel = getLocalizedText('todoDismissButton');
+        dismissBtn.title = dismissLabel;
+        dismissBtn.setAttribute('aria-label', dismissLabel);
+        dismissBtn.addEventListener('click', () => {
+            agentTodoState.dismissed = true;
+            renderActiveTodoPanel();
+        });
+        headerActions.appendChild(dismissBtn);
+    }
+
+    header.appendChild(titleGroup);
+    header.appendChild(headerActions);
+    card.appendChild(header);
+
+    const progressTrack = document.createElement('div');
+    progressTrack.className = 'askpage-todo-progress-track';
+    const progressFill = document.createElement('div');
+    progressFill.className = 'askpage-todo-progress-fill';
+    progressFill.style.width = `${summary.percent}%`;
+    progressTrack.appendChild(progressFill);
+    card.appendChild(progressTrack);
+
+    if (adjustingForSteer) {
+        const steerBanner = document.createElement('div');
+        steerBanner.className = 'askpage-todo-steer-banner';
+        const dot = document.createElement('span');
+        dot.className = 'askpage-todo-steer-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        const bannerText = document.createElement('span');
+        bannerText.textContent = getLocalizedText('todoAdjustingForSteer');
+        steerBanner.appendChild(dot);
+        steerBanner.appendChild(bannerText);
+        card.appendChild(steerBanner);
+    }
+
+    const listEl = document.createElement('ol');
+    listEl.className = 'askpage-todo-list';
+    items.forEach((item) => {
+        const row = document.createElement('li');
+        row.className = `askpage-todo-item is-${item.status.replace('_', '-')}`;
+        row.dataset.status = item.status;
+
+        const statusIcon = document.createElement('span');
+        statusIcon.className = `askpage-todo-status-icon is-${item.status.replace('_', '-')}`;
+        statusIcon.innerHTML = getTodoStatusIconSvg(item.status);
+
+        const labelEl = document.createElement('span');
+        labelEl.className = 'askpage-todo-item-title';
+        labelEl.textContent = item.title;
+
+        row.appendChild(statusIcon);
+        row.appendChild(labelEl);
+        listEl.appendChild(row);
+    });
+    card.appendChild(listEl);
+    panel.replaceChildren(card);
+}
+
+function getActiveAskTaskButtonMode(inputValue = null) {
+    if (!activeAskTask) {
+        return 'idle';
+    }
+    const resolvedValue = inputValue !== null && inputValue !== undefined
+        ? inputValue
+        : (getActiveDialogElementById('gemini-qna-input')?.value || '');
+    return String(resolvedValue).trim().length > 0 ? 'steer' : 'running';
+}
+
+function setAskTaskButtonState(button, stateOrIsRunning) {
     if (!button) {
         return;
     }
 
-    const labelKey = isRunning ? 'stopTask' : 'submitQuestion';
+    const mode = typeof stateOrIsRunning === 'string'
+        ? stateOrIsRunning
+        : (stateOrIsRunning ? 'running' : 'idle');
+    const isRunningStop = mode === 'running';
+    const isSteer = mode === 'steer';
+    const labelKey = isRunningStop ? 'stopTask' : (isSteer ? 'steerTask' : 'submitQuestion');
     const label = getLocalizedText(labelKey);
-    button.classList.toggle(ASK_TASK_STOP_BUTTON_CLASS, isRunning);
+    const steerButtonClass = typeof ASK_TASK_STEER_BUTTON_CLASS !== 'undefined'
+        ? ASK_TASK_STEER_BUTTON_CLASS
+        : 'askpage-submit-steer';
+    button.classList.toggle(ASK_TASK_STOP_BUTTON_CLASS, isRunningStop);
+    button.classList.toggle(steerButtonClass, isSteer);
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.setAttribute('aria-busy', isRunning ? 'true' : 'false');
-    button.dataset.askpageTaskState = isRunning ? 'running' : 'idle';
+    button.setAttribute('aria-busy', isRunningStop ? 'true' : 'false');
+    button.dataset.askpageTaskState = mode;
 }
 
 function refreshActiveAskTaskButton() {
     setAskTaskButtonState(
         getActiveDialogElementById('gemini-qna-btn'),
-        Boolean(activeAskTask)
+        getActiveAskTaskButtonMode()
     );
     refreshClearConversationButton();
 }
@@ -311,9 +703,14 @@ function beginAskTask() {
         id: ++askTaskSequence,
         controller,
         signal: controller.signal,
-        cancelRequested: false
+        cancelRequested: false,
+        steerBuffer: createTaskSteerBuffer(),
+        agentModeEnabled: false,
+        outcome: 'completed',
+        suppressCancelledNotice: false
     };
     activeAskTask = task;
+    resetAgentTodoStateForTask(task.id);
     refreshActiveAskTaskButton();
     return task;
 }
@@ -324,6 +721,7 @@ function cancelActiveAskTask() {
     }
 
     activeAskTask.cancelRequested = true;
+    activeAskTask.outcome = 'stopped';
     if (!activeAskTask.signal.aborted) {
         activeAskTask.controller.abort();
     }
@@ -335,7 +733,9 @@ function finishAskTask(task) {
         return;
     }
 
+    const outcome = task.cancelRequested ? 'stopped' : (task.outcome || 'completed');
     activeAskTask = null;
+    finalizeAgentTodoStateForTask(task, outcome);
     refreshActiveAskTaskButton();
 }
 
@@ -6359,6 +6759,9 @@ function buildSystemPrompt({
         isAgentMode
             ? 'For non-trivial form filling, inspect the form fields first before mutating them.'
             : '',
+        isAgentMode
+            ? 'Progress checklist (update_todo): Only when a task needs 2+ steps or modifies/interacts with the page, call update_todo first to create a short plain-language checklist for non-technical users (in the user\'s language; never include tool names, eN refs, CSS selectors, JSON, or code). Keep at most one item in_progress, update it as steps finish, and mark all done items completed before your final answer. Skip update_todo for simple one-turn questions. If you receive a [User steering update], immediately call update_todo first to adjust the checklist before running further page actions.'
+            : '',
         'Please format your answer using Markdown when appropriate.',
         getSystemPromptLanguageInstruction(),
         'Do not provide any additional explanations or disclaimers unless explicitly asked.',
@@ -6578,7 +6981,7 @@ const TOOL_SUMMARY_MESSAGE_MAX_CHARS = 200;
 // 避免重播失效的參照。
 function buildToolExecutionSummary(toolResults = []) {
     const entries = (Array.isArray(toolResults) ? toolResults : [])
-        .filter((entry) => entry && entry.name)
+        .filter((entry) => entry && entry.name && entry.name !== 'update_todo' && entry.skippedBySteer !== true)
         .slice(-TOOL_SUMMARY_MAX_ENTRIES);
     if (!entries.length) {
         return '';
@@ -6911,6 +7314,7 @@ function addConversationTurn(role, content, displayContent = content, options = 
         extraClassName: options.extraClassName || '',
         screenshotDataUrl: options.screenshotDataUrl || '',
         inputImageDataUrls: normalizeInputImageDataUrls(options.inputImageDataUrls),
+        ...(options.isSteer ? { isSteer: true } : {}),
         ...(options.geminiSteps ? { geminiSteps: options.geminiSteps } : {}),
         ...(options.anthropicBlocks ? { anthropicBlocks: options.anthropicBlocks } : {}),
         ...(options.toolSummary ? { toolSummary: String(options.toolSummary) } : {})
@@ -6960,6 +7364,7 @@ function clearConversationHistory() {
     // 對話已清空，舊 ref 不會再被引用；重新編號也讓相同頁面的快照內容一致，有利提示詞快取。
     resetAgentSnapshotRefRegistry();
     setAgentSnapshotSelectionRange(null);
+    clearAgentTodoState();
     refreshClearConversationButton();
 }
 
@@ -7064,6 +7469,12 @@ async function createDialog() {
 
     const dialog = document.createElement('div');
     dialog.id = 'gemini-qna-dialog';
+
+    const todoPanel = document.createElement('section');
+    todoPanel.id = TODO_PANEL_ID;
+    todoPanel.className = 'askpage-todo-panel';
+    todoPanel.setAttribute('aria-live', 'polite');
+    todoPanel.hidden = true;
 
     const messagesEl = document.createElement('div');
     messagesEl.id = DIALOG_MESSAGES_ID;
@@ -7768,6 +8179,7 @@ async function createDialog() {
     inputArea.appendChild(inputImageStripNotice);
     inputArea.appendChild(uploadImageInput);
     dialog.appendChild(providerHeader);
+    dialog.appendChild(todoPanel);
     dialog.appendChild(messagesEl);
     dialog.appendChild(inputArea);
     overlay.appendChild(dialog);
@@ -7875,6 +8287,9 @@ async function createDialog() {
         shadowRoot.querySelectorAll('[data-askpage-i18n-title="viewOriginalSize"]').forEach((image) => {
             image.title = getLocalizedText('viewOriginalSize');
         });
+        shadowRoot.querySelectorAll('.askpage-steer-badge').forEach((badge) => {
+            badge.textContent = getLocalizedText('steerBadgeLabel');
+        });
     }
     if (typeof AskPageI18n !== 'undefined' && typeof AskPageI18n.onLocaleChanged === 'function') {
         removeDialogLocaleListener = AskPageI18n.onLocaleChanged(() => {
@@ -7893,7 +8308,7 @@ async function createDialog() {
             clearConversationBtnText.textContent = getLocalizedText('clearConversation');
             input.placeholder = getLocalizedText('inputPlaceholder');
             applyComposerLabels();
-            setAskTaskButtonState(btn, Boolean(activeAskTask));
+            refreshActiveAskTaskButton();
             updateModeToggleButtons();
             updateProviderDisplay();
             if (dialogLocaleReady) {
@@ -7904,6 +8319,7 @@ async function createDialog() {
                     );
                 }
                 renderInputContextImages();
+                renderActiveTodoPanel();
                 refreshUsagePromptMessage();
                 if (input.value.startsWith('/')) {
                     refreshIntelliSuggestionsForValue(input.value);
@@ -7927,6 +8343,7 @@ async function createDialog() {
         autoScrollAnimationFrame: 0,
         elements: {
             [DIALOG_OVERLAY_ID]: overlay,
+            [TODO_PANEL_ID]: todoPanel,
             [DIALOG_MESSAGES_ID]: messagesEl,
             'gemini-qna-input': input,
             'gemini-qna-btn': btn,
@@ -7934,6 +8351,7 @@ async function createDialog() {
             'provider-display-model': providerDisplayModel
         }
     };
+    renderActiveTodoPanel();
 
     let dragState = null;
     let didDragDialog = false;
@@ -8463,6 +8881,7 @@ async function createDialog() {
                 extraClassName: turn.extraClassName,
                 screenshotDataUrl: turn.screenshotDataUrl || '',
                 inputImageDataUrls: turn.inputImageDataUrls || [],
+                isSteer: turn.isSteer === true,
                 turn
             });
         });
@@ -8689,6 +9108,7 @@ async function createDialog() {
             input.setSelectionRange(caretPosition, caretPosition);
         }
         updateSkillArgumentHint();
+        refreshActiveAskTaskButton();
     }
 
     function setInputImageNotice(message = '', level = 'info', source = null) {
@@ -9347,34 +9767,11 @@ async function createDialog() {
     }
 
     async function handleAsk() {
-        if (activeAskTask) {
-            return;
-        }
-        skillScreenshotRequested = false;
-
-        hideIntelliBox();
-        const executeSnippetCommand = getSnippetExecution(snippetState);
-        finalizeSnippetInput();
-        let question = input.value.trim();
-        let displayedQuestion = question;
-        const inputImageDataUrls = normalizeInputImageDataUrls(inputContextImageDataUrls);
-        if (!question) { return; }
-        const task = beginAskTask();
-        if (!task) {
-            return;
-        }
-
-        try {
-            if (executeSnippetCommand) {
-                await executeSnippetCommand();
-            }
-            resumeActiveMessagesAutoScroll(messagesEl);
-
-            if (question === '/clear') {
-                await resetConversation({ clearPromptHistory: true });
-                setInputValue('', { resetToSingleLine: true });
-                return;
-            }
+        async function resolveSubmissionPayload(rawQuestion, rawImages = [], { allowModeSwitch = true, signal = null } = {}) {
+            let question = rawQuestion;
+            let displayedQuestion = rawQuestion;
+            const inputImageDataUrls = normalizeInputImageDataUrls(rawImages);
+            skillScreenshotRequested = false;
 
             if (question.startsWith('/')) {
                 await ensureSkillsRuntime();
@@ -9385,7 +9782,7 @@ async function createDialog() {
 
             if (invokedCommand === '/summary' && !isSummarySkillEnabled()) {
                 rejectDisabledSkill(invokedCommand);
-                return;
+                return null;
             }
 
             if (invokedCommand === '/summary') {
@@ -9396,7 +9793,7 @@ async function createDialog() {
                 const summaryPromptTemplate = customPrompt || getLocalizedText('summaryPrompt');
                 if (templateRequiresMissingSelectedText(summaryPromptTemplate)) {
                     rejectForMissingSelectedText(question);
-                    return;
+                    return null;
                 }
                 const summaryBuiltinValues = getTemplateBuiltinValues();
                 const summaryResolution = resolveSkillPromptWithArguments('/summary', summaryPromptTemplate, skillArgs, summaryBuiltinValues);
@@ -9407,7 +9804,7 @@ async function createDialog() {
                     clearInputContextImages();
                     setInputValue('', { resetToSingleLine: true });
                     input.focus();
-                    return;
+                    return null;
                 }
                 question = summaryResolution.prompt;
                 displayedQuestion = question;
@@ -9421,7 +9818,7 @@ async function createDialog() {
                     : null;
                 if (matchedSkill && (!matchedSkill.enabled || matchedSkill.userInvocable === false)) {
                     rejectDisabledSkill(invokedCommand);
-                    return;
+                    return null;
                 }
                 const customCommand = matchedSkill
                     ? {
@@ -9436,7 +9833,7 @@ async function createDialog() {
                     const customPromptTemplate = customCommand.prompt || '';
                     if (templateRequiresMissingSelectedText(customPromptTemplate)) {
                         rejectForMissingSelectedText(question);
-                        return;
+                        return null;
                     }
                     const customBuiltinValues = getTemplateBuiltinValues();
                     const customResolution = resolveSkillPromptWithArguments(customCommand.cmd, customPromptTemplate, skillArgs, customBuiltinValues);
@@ -9447,9 +9844,13 @@ async function createDialog() {
                         clearInputContextImages();
                         setInputValue('', { resetToSingleLine: true });
                         input.focus();
-                        return;
+                        return null;
                     }
-                    await applyCustomCommandExecutionMode(customCommand);
+                    if (allowModeSwitch) {
+                        await applyCustomCommandExecutionMode(customCommand);
+                    } else {
+                        skillScreenshotRequested = customCommand.screenshotEnabled === true;
+                    }
                     await incrementCustomCommandUsage(customCommand.cmd);
                     // 以技能提示詞取代輸入，展開 ${SELECTED_TEXT} 等保留變數，並套用使用者補充的文字
                     question = customResolution.prompt;
@@ -9459,13 +9860,6 @@ async function createDialog() {
             // 找不到對應技能時不視為錯誤，直接把原始輸入當成一般提示詞送出，交由模型自行判斷語意
             }
 
-            promptHistory.push(question);
-            if (promptHistory.length > 100) { promptHistory.shift(); }
-            historyIndex = promptHistory.length;
-            await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
-
-            throwIfAskTaskCancelled(task);
-            const activeSelectedText = getActiveSelectedText(capturedSelectedText);
             // 第一張直接截圖以「目前可視範圍截圖」送出，其餘（含標注圖）當成附加圖片；
             // 技能要求截圖且使用者沒有自己附截圖時，才在送出當下自動截一張。
             const attachedViewportScreenshot = inputImageDataUrls.find((imageDataUrl) => screenshotImageKinds.get(imageDataUrl) === 'viewport') || null;
@@ -9474,9 +9868,129 @@ async function createDialog() {
                 inputImageDataUrls.splice(inputImageDataUrls.indexOf(attachedViewportScreenshot), 1);
             }
             const screenshotDataUrl = attachedViewportScreenshot
-                || (skillScreenshotRequested && !hasAttachedScreenshot ? await captureViewportScreenshot(task.signal) : null);
+                || (skillScreenshotRequested && !hasAttachedScreenshot ? await captureViewportScreenshot(signal) : null);
             skillScreenshotRequested = false;
+
+            return {
+                question,
+                displayedQuestion,
+                screenshotDataUrl,
+                inputImageDataUrls
+            };
+        }
+
+        hideIntelliBox();
+        const executeSnippetCommand = getSnippetExecution(snippetState);
+        finalizeSnippetInput();
+        const rawQuestion = input.value.trim();
+        const rawInputImages = normalizeInputImageDataUrls(inputContextImageDataUrls);
+        if (!rawQuestion) { return; }
+
+        let preresolvedPayload = null;
+
+        if (activeAskTask) {
+            const runningTask = activeAskTask;
+            if (rawQuestion === '/clear') {
+                runningTask.suppressCancelledNotice = true;
+                cancelActiveAskTask();
+                activeAskTask = null;
+                refreshActiveAskTaskButton();
+                await resetConversation({ clearPromptHistory: true });
+                setInputValue('', { resetToSingleLine: true });
+                input.focus();
+                return;
+            }
+
+            if (executeSnippetCommand) {
+                await executeSnippetCommand();
+            }
+            resumeActiveMessagesAutoScroll(messagesEl);
+
+            preresolvedPayload = await resolveSubmissionPayload(rawQuestion, rawInputImages, {
+                allowModeSwitch: false,
+                signal: runningTask.signal
+            });
+            if (!preresolvedPayload) {
+                return;
+            }
+
+            promptHistory.push(preresolvedPayload.question);
+            if (promptHistory.length > 100) { promptHistory.shift(); }
+            historyIndex = promptHistory.length;
+            await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
+
+            // 若在展開技能／截圖期間原任務還在執行，立即寫入 Steer 緩衝區；
+            // 若原任務剛好已結束，改走下方一般新任務流程，確保使用者指示不遺失。
+            if (activeAskTask === runningTask && !isAskTaskCancelled(runningTask)) {
+                const steerTurn = addConversationTurn('user', preresolvedPayload.question, preresolvedPayload.displayedQuestion, {
+                    screenshotDataUrl: preresolvedPayload.screenshotDataUrl,
+                    inputImageDataUrls: preresolvedPayload.inputImageDataUrls,
+                    extraClassName: 'askpage-msg-steer',
+                    isSteer: true
+                });
+                appendMessage('user', preresolvedPayload.displayedQuestion, {
+                    screenshotDataUrl: preresolvedPayload.screenshotDataUrl,
+                    inputImageDataUrls: preresolvedPayload.inputImageDataUrls,
+                    extraClassName: 'askpage-msg-steer',
+                    isSteer: true,
+                    turn: steerTurn
+                });
+                clearInputContextImages();
+                setInputValue('', { resetToSingleLine: true });
+                input.focus();
+                runningTask.steerBuffer.enqueue({
+                    question: preresolvedPayload.question,
+                    displayedQuestion: preresolvedPayload.displayedQuestion,
+                    screenshotDataUrl: preresolvedPayload.screenshotDataUrl,
+                    inputImageDataUrls: preresolvedPayload.inputImageDataUrls,
+                    turn: steerTurn
+                });
+                if (runningTask.agentModeEnabled) {
+                    markTodoPanelAdjustingForSteer(runningTask);
+                }
+                return;
+            }
+
+            if (activeAskTask && activeAskTask !== runningTask) {
+                return;
+            }
+        }
+
+        const task = beginAskTask();
+        if (!task) {
+            return;
+        }
+
+        try {
+            if (!preresolvedPayload) {
+                if (executeSnippetCommand) {
+                    await executeSnippetCommand();
+                }
+                resumeActiveMessagesAutoScroll(messagesEl);
+
+                if (rawQuestion === '/clear') {
+                    await resetConversation({ clearPromptHistory: true });
+                    setInputValue('', { resetToSingleLine: true });
+                    return;
+                }
+
+                preresolvedPayload = await resolveSubmissionPayload(rawQuestion, rawInputImages, {
+                    allowModeSwitch: true,
+                    signal: task.signal
+                });
+                if (!preresolvedPayload) {
+                    return;
+                }
+
+                promptHistory.push(preresolvedPayload.question);
+                if (promptHistory.length > 100) { promptHistory.shift(); }
+                historyIndex = promptHistory.length;
+                await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
+            }
+
+            const { question, displayedQuestion, screenshotDataUrl, inputImageDataUrls } = preresolvedPayload;
             throwIfAskTaskCancelled(task);
+            const activeSelectedText = getActiveSelectedText(capturedSelectedText);
             const userTurn = addConversationTurn('user', question, displayedQuestion, { screenshotDataUrl, inputImageDataUrls });
             appendMessage('user', displayedQuestion, { screenshotDataUrl, inputImageDataUrls, turn: userTurn });
             clearInputContextImages();
@@ -9486,6 +10000,7 @@ async function createDialog() {
         } catch (error) {
             if (!isAskTaskCancellationError(error) && canUpdateAskTaskUi(task)) {
                 console.error('[AskPage] Failed to handle question:', error);
+                task.outcome = 'error';
                 appendErrorMessageAndStore(getLocalizedText('errorPrefix', {
                     error: error.userMessage || error.message
                 }));
@@ -10042,6 +10557,7 @@ async function createDialog() {
     input.addEventListener('input', async () => {
         resizeQuestionInput();
         updateSkillArgumentHint();
+        refreshActiveAskTaskButton();
         if (snippetState) {
             syncSnippetFromInput();
             return;
@@ -10246,7 +10762,7 @@ async function createDialog() {
         }
     }, true);
     btn.addEventListener('click', () => {
-        if (activeAskTask) {
+        if (activeAskTask && !input.value.trim()) {
             cancelActiveAskTask();
             return;
         }
@@ -10397,15 +10913,23 @@ async function createDialog() {
 
             if (finalized) {
                 const existingIndex = conversationHistory.indexOf(streamedTurn);
-                if (existingIndex !== -1 && existingIndex !== conversationHistory.length - 1) {
+                if (existingIndex !== -1) {
                     conversationHistory.splice(existingIndex, 1);
-                    conversationHistory.push(streamedTurn);
-                } else if (existingIndex === -1) {
+                }
+                const insertBeforeIndex = historyOptions.insertBeforeTurn
+                    ? conversationHistory.indexOf(historyOptions.insertBeforeTurn)
+                    : -1;
+                if (insertBeforeIndex !== -1) {
+                    conversationHistory.splice(insertBeforeIndex, 0, streamedTurn);
+                } else {
                     conversationHistory.push(streamedTurn);
                 }
                 // 串流期間建立的回合要在結束時補上後設資料，否則下一輪對話會遺失 thinking block。
                 if (historyOptions.anthropicBlocks) {
                     streamedTurn.anthropicBlocks = historyOptions.anthropicBlocks;
+                }
+                if (historyOptions.geminiSteps) {
+                    streamedTurn.geminiSteps = historyOptions.geminiSteps;
                 }
                 if (historyOptions.toolSummary) {
                     streamedTurn.toolSummary = historyOptions.toolSummary;
@@ -10568,6 +11092,15 @@ async function createDialog() {
                 if (!activeElement) {
                     return null;
                 }
+                if (historyOptions.insertBeforeTurn) {
+                    const targetMessagesEl = getActiveMessagesElement(messagesEl);
+                    const anchorEl = targetMessagesEl?.children
+                        ? Array.from(targetMessagesEl.children).find((child) => child && child._askpageTurn === historyOptions.insertBeforeTurn)
+                        : null;
+                    if (anchorEl && typeof targetMessagesEl.insertBefore === 'function') {
+                        targetMessagesEl.insertBefore(activeElement, anchorEl);
+                    }
+                }
                 activeElement.classList.remove('askpage-streaming-answer');
                 render({ suppressCopyButton: false });
                 const targetMessagesEl = getActiveMessagesElement(messagesEl);
@@ -10581,6 +11114,16 @@ async function createDialog() {
                 isMessageTopPinned = true;
                 activeElement._askpageTurn = turn;
                 return activeElement;
+            },
+            reset() {
+                if (renderFrame) {
+                    cancelAnimationFrame(renderFrame);
+                    renderFrame = 0;
+                }
+                messageElement = null;
+                streamedTurn = null;
+                text = '';
+                isMessageTopPinned = false;
             },
             discard
         };
@@ -10957,15 +11500,92 @@ async function createDialog() {
         }
         element.classList.remove(
             'is-editing',
+            'askpage-msg-steer',
             'askpage-user-collapsible',
             'askpage-user-with-screenshot',
             'askpage-user-with-context-images'
         );
         element.innerHTML = '';
+        if (options.isSteer === true) {
+            element.classList.add('askpage-msg-steer');
+            const steerBadge = document.createElement('span');
+            steerBadge.className = 'askpage-steer-badge';
+            steerBadge.textContent = getLocalizedText('steerBadgeLabel');
+            element.appendChild(steerBadge);
+        }
         appendCollapsibleTextPreview(element, normalizedText);
         appendUserScreenshotThumbnail(element, options.screenshotDataUrl);
         appendUserInputImageGallery(element, options.inputImageDataUrls);
         appendUserMessageActions(element, normalizedText);
+    }
+
+    function insertConversationTurnBefore(role, content, displayContent = content, options = {}, beforeTurn = null) {
+        const turn = addConversationTurn(role, content, displayContent, options);
+        if (beforeTurn && turn !== beforeTurn) {
+            const addedIndex = conversationHistory.indexOf(turn);
+            const beforeIndex = conversationHistory.indexOf(beforeTurn);
+            if (addedIndex !== -1 && beforeIndex !== -1 && addedIndex > beforeIndex) {
+                conversationHistory.splice(addedIndex, 1);
+                conversationHistory.splice(beforeIndex, 0, turn);
+            }
+        }
+        return turn;
+    }
+
+    function insertMessageBeforeTurn(role, text, options = {}, historyOptions = {}, beforeTurn = null) {
+        if (!beforeTurn) {
+            return appendPersistentMessage(role, text, options, historyOptions);
+        }
+
+        const messageText = role === 'assistant' && !options.renderedHtml
+            ? getAssistantStoredText(text)
+            : text;
+        const turn = insertConversationTurnBefore(
+            role,
+            historyOptions.content ?? messageText,
+            historyOptions.displayContent ?? messageText,
+            {
+                renderedHtml: historyOptions.renderedHtml ?? options.renderedHtml,
+                includeInModelContext: historyOptions.includeInModelContext,
+                suppressCopyButton: options.suppressCopyButton,
+                extraClassName: options.extraClassName,
+                screenshotDataUrl: historyOptions.screenshotDataUrl ?? options.screenshotDataUrl,
+                geminiSteps: historyOptions.geminiSteps,
+                anthropicBlocks: historyOptions.anthropicBlocks,
+                toolSummary: historyOptions.toolSummary,
+                inputImageDataUrls: historyOptions.inputImageDataUrls ?? options.inputImageDataUrls
+            },
+            beforeTurn
+        );
+
+        const targetMessagesEl = getActiveMessagesElement(messagesEl);
+        if (!targetMessagesEl) {
+            return null;
+        }
+        const div = document.createElement('div');
+        div.className = role === 'user' ? 'gemini-msg-user' : 'gemini-msg-assistant';
+        div._askpageTurn = turn;
+        if (options.extraClassName) {
+            options.extraClassName
+                .split(/\s+/)
+                .filter(Boolean)
+                .forEach((className) => div.classList.add(className));
+        }
+        if (role === 'assistant') {
+            renderAssistantMessageElement(div, messageText, options);
+        } else {
+            renderUserMessageElement(div, messageText, options);
+        }
+
+        const anchorElement = targetMessagesEl.children
+            ? Array.from(targetMessagesEl.children).find((child) => child && child._askpageTurn === beforeTurn)
+            : null;
+        if (anchorElement && typeof targetMessagesEl.insertBefore === 'function') {
+            targetMessagesEl.insertBefore(div, anchorElement);
+        } else {
+            targetMessagesEl.appendChild(div);
+        }
+        return div;
     }
 
     function appendMessage(role, text, options = {}) {
@@ -11172,7 +11792,20 @@ async function createDialog() {
     }
 
     function updateToolTraceMessage(entry, toolResult, state) {
-        const toolTrace = buildToolTraceMessage(entry.traceId, entry.toolCall, toolResult, state);
+        if (!entry || entry.silent) {
+            return;
+        }
+        const effectiveResult = toolResult?.skippedBySteer
+            ? {
+                ...toolResult,
+                result: {
+                    ...(toolResult.result || {}),
+                    message: getLocalizedText('toolTraceSkippedBySteer')
+                }
+            }
+            : toolResult;
+        const effectiveState = toolResult?.skippedBySteer ? 'stopped' : state;
+        const toolTrace = buildToolTraceMessage(entry.traceId, entry.toolCall, effectiveResult, effectiveState);
         Object.assign(entry.turn, {
             content: toolTrace.text,
             displayContent: toolTrace.text,
@@ -11319,6 +11952,10 @@ async function createDialog() {
                 lastStatus = '';
                 finishStreamedReasoning();
                 toolCalls.forEach((toolCall) => {
+                    if (toolCall?.name === 'update_todo') {
+                        pendingToolTraces.push({ silent: true, toolCall });
+                        return;
+                    }
                     const traceId = createTraceId();
                     const toolTrace = buildToolTraceMessage(traceId, toolCall);
                     stepCount++;
@@ -11329,6 +11966,9 @@ async function createDialog() {
             reportToolResults(toolResults) {
                 toolResults.forEach((toolResult) => {
                     const entry = pendingToolTraces.shift();
+                    if (entry?.silent) {
+                        return;
+                    }
                     stepCount++;
                     if (entry) {
                         updateToolTraceMessage(entry, toolResult);
@@ -13120,7 +13760,10 @@ async function createDialog() {
                     },
                     required: ['code']
                 }
-            }
+            },
+            ...(globalThis.AskPageAgentProgress?.buildUpdateTodoToolDefinition
+                ? [globalThis.AskPageAgentProgress.buildUpdateTodoToolDefinition()]
+                : [])
         ];
     }
 
@@ -13857,6 +14500,34 @@ async function createDialog() {
                 };
             }
 
+            if (name === 'update_todo') {
+                const progressLib = globalThis.AskPageAgentProgress;
+                const normalizedItems = progressLib && typeof progressLib.normalizeTodoItems === 'function'
+                    ? progressLib.normalizeTodoItems(toolArgs.items)
+                    : (Array.isArray(toolArgs.items) ? toolArgs.items : []);
+                if (!normalizedItems.length) {
+                    return {
+                        id,
+                        name,
+                        result: createToolResult(false, 'items 參數至少需要一個非空白步驟。')
+                    };
+                }
+                if (typeof applyAgentTodoUpdate === 'function') {
+                    applyAgentTodoUpdate(normalizedItems, toolContext.task || null);
+                }
+                const summary = progressLib && typeof progressLib.computeTodoSummary === 'function'
+                    ? progressLib.computeTodoSummary(normalizedItems, 'running')
+                    : { completed: 0, total: normalizedItems.length };
+                return {
+                    id,
+                    name,
+                    result: createToolResult(true, `已更新進度清單（${summary.completed}/${summary.total} 完成）。`, {
+                        total: summary.total,
+                        completed: summary.completed
+                    })
+                };
+            }
+
             if (name === 'get_page_metadata') {
                 const metadata = collectPageMetadata();
                 return {
@@ -14378,11 +15049,26 @@ async function createDialog() {
     }
 
     // 每個工具完成就透過 onToolResult 回報，中途取消時已完成的工具才不會被當成未執行。
+    // 若使用者中途送出 Steer 引導，已開始的單一工具照常完成，尚未開始的同批次工具直接跳過。
     async function executeToolCalls(toolCalls, onToolStatus = () => {}, toolContext = {}, onToolResult = () => {}) {
         const results = [];
         const cancellationContext = toolContext.task || toolContext.signal;
         for (const [index, toolCall] of toolCalls.entries()) {
             throwIfAskTaskCancelled(cancellationContext);
+            if (toolContext.task?.steerBuffer?.hasPending()) {
+                const skippedToolResult = globalThis.AskPageAgentProgress?.buildSkippedBySteerToolResult
+                    ? globalThis.AskPageAgentProgress.buildSkippedBySteerToolResult(toolCall)
+                    : {
+                        id: toolCall?.id || '',
+                        name: toolCall?.name || '',
+                        durationMs: 0,
+                        skippedBySteer: true,
+                        result: createToolResult(false, 'Skipped because the user sent a new steering instruction.', { skippedBySteer: true })
+                    };
+                results.push(skippedToolResult);
+                onToolResult(skippedToolResult);
+                continue;
+            }
             onToolStatus({
                 name: toolCall.name,
                 index: index + 1,
@@ -15384,6 +16070,59 @@ async function createDialog() {
         return message;
     }
 
+    function drainSteerPayloadForTask(task, { agentModeEnabled = false, hasTodoList = false } = {}) {
+        if (!task?.steerBuffer?.hasPending()) {
+            return null;
+        }
+        const entries = task.steerBuffer.drain();
+        if (!entries.length) {
+            return null;
+        }
+        const progressLib = globalThis.AskPageAgentProgress;
+        const payload = progressLib && typeof progressLib.buildSteerPromptPayload === 'function'
+            ? progressLib.buildSteerPromptPayload(entries, { agentModeEnabled, hasTodoList })
+            : {
+                text: `[User steering update — follow this new instruction immediately]\n${entries.map((entry) => entry.question).join('\n')}`,
+                screenshotDataUrl: entries[entries.length - 1]?.screenshotDataUrl || null,
+                inputImageDataUrls: entries.flatMap((entry) => entry.inputImageDataUrls || [])
+            };
+        return { entries, payload };
+    }
+
+    function buildGeminiUserInputStepFromSteer(payload) {
+        const content = [{ type: 'text', text: payload.text }];
+        normalizeInputImageDataUrls(payload.inputImageDataUrls).forEach((imageDataUrl) => {
+            content.push({
+                type: 'image',
+                mime_type: getImageMimeTypeFromDataUrl(imageDataUrl),
+                data: imageDataUrl.split(',')[1]
+            });
+        });
+        if (payload.screenshotDataUrl) {
+            content.push({
+                type: 'image',
+                mime_type: getImageMimeTypeFromDataUrl(payload.screenshotDataUrl),
+                data: payload.screenshotDataUrl.split(',')[1]
+            });
+        }
+        return {
+            type: 'user_input',
+            content
+        };
+    }
+
+    function buildAnthropicSteerContentBlocks(payload) {
+        const rawContent = buildTextProviderUserContent(
+            payload.text,
+            payload.screenshotDataUrl,
+            payload.inputImageDataUrls
+        );
+        if (typeof rawContent === 'string') {
+            return [{ type: 'text', text: rawContent }];
+        }
+        return formatMessagesForAnthropic([{ role: 'user', content: rawContent }])[0].content;
+    }
+
     async function runOpenAIStyleToolLoop({
         providerLabel,
         initialMessages,
@@ -15398,6 +16137,7 @@ async function createDialog() {
         onTrace = () => {},
         onAnswerDelta = () => {},
         onReasoningDelta = () => {},
+        onIntermediateAnswer = null,
         initialMaxOutputTokens = DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS,
         retryMaxOutputTokens = DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS,
         compaction = null
@@ -15640,6 +16380,35 @@ async function createDialog() {
             }
 
             if (!toolCalls.length) {
+                if (task?.steerBuffer?.hasPending()) {
+                    const drainedSteer = drainSteerPayloadForTask(task, {
+                        agentModeEnabled: toolContext?.agentModeEnabled === true,
+                        hasTodoList: Boolean(agentTodoState?.items?.length)
+                    });
+                    if (drainedSteer) {
+                        const intermediateToolSummary = buildToolExecutionSummary(executedToolResults);
+                        await onIntermediateAnswer?.({
+                            answer: answerText,
+                            fallbackUsed,
+                            toolSummary: intermediateToolSummary,
+                            beforeTurn: drainedSteer.entries[0]?.turn || null
+                        });
+                        messages.push({
+                            role: 'assistant',
+                            content: answerText
+                        });
+                        messages.push({
+                            role: 'user',
+                            content: buildTextProviderUserContent(
+                                drainedSteer.payload.text,
+                                drainedSteer.payload.screenshotDataUrl,
+                                drainedSteer.payload.inputImageDataUrls
+                            )
+                        });
+                        executedToolResults.length = 0;
+                        continue;
+                    }
+                }
                 console.debug(`[AskPage] ${providerLabel} 已取得最終回覆，正在整理答案...`);
                 return {
                     answer: answerText,
@@ -15696,6 +16465,23 @@ async function createDialog() {
                 });
             });
             executedToolResults.push(...toolResults);
+
+            if (task?.steerBuffer?.hasPending()) {
+                const drainedSteer = drainSteerPayloadForTask(task, {
+                    agentModeEnabled: toolContext?.agentModeEnabled === true,
+                    hasTodoList: Boolean(agentTodoState?.items?.length)
+                });
+                if (drainedSteer) {
+                    messages.push({
+                        role: 'user',
+                        content: buildTextProviderUserContent(
+                            drainedSteer.payload.text,
+                            drainedSteer.payload.screenshotDataUrl,
+                            drainedSteer.payload.inputImageDataUrls
+                        )
+                    });
+                }
+            }
         }
 
         throw new Error(getLocalizedText('toolCallLimitExceeded'));
@@ -15718,6 +16504,8 @@ async function createDialog() {
         onTrace = () => {},
         onAnswerDelta = () => {},
         onReasoningDelta = () => {},
+        onIntermediateAnswer = null,
+        onPreSteerGeminiSteps = null,
         providerLabel = 'Gemini',
         providerId = '',
         onResetStreamedAnswer = null,
@@ -16036,6 +16824,23 @@ async function createDialog() {
             }
             generatedSteps.push(...steps);
             if (!functionCalls.length) {
+                if (task?.steerBuffer?.hasPending()) {
+                    const drainedSteer = drainSteerPayloadForTask(task, {
+                        agentModeEnabled,
+                        hasTodoList: Boolean(agentTodoState?.items?.length)
+                    });
+                    if (drainedSteer) {
+                        const intermediateSteps = generatedSteps.splice(0, generatedSteps.length);
+                        await onIntermediateAnswer?.({
+                            text: textResponse,
+                            steps: intermediateSteps,
+                            beforeTurn: drainedSteer.entries[0]?.turn || null
+                        });
+                        input.push(...steps);
+                        input.push(buildGeminiUserInputStepFromSteer(drainedSteer.payload));
+                        continue;
+                    }
+                }
                 return { text: textResponse, steps: generatedSteps };
             }
             input.push(...steps);
@@ -16083,6 +16888,18 @@ async function createDialog() {
             }));
             input.push(...resultSteps);
             generatedSteps.push(...resultSteps);
+
+            if (task?.steerBuffer?.hasPending()) {
+                const drainedSteer = drainSteerPayloadForTask(task, {
+                    agentModeEnabled,
+                    hasTodoList: Boolean(agentTodoState?.items?.length)
+                });
+                if (drainedSteer) {
+                    const preSteerSteps = generatedSteps.splice(0, generatedSteps.length);
+                    onPreSteerGeminiSteps?.(preSteerSteps, drainedSteer.entries[0]?.turn || null);
+                    input.push(buildGeminiUserInputStepFromSteer(drainedSteer.payload));
+                }
+            }
         }
 
         throw new Error(getLocalizedText('toolCallLimitExceeded'));
@@ -16148,6 +16965,32 @@ async function createDialog() {
                 providerLabel,
                 providerId: activeConfig?.id || '',
                 onResetStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                onIntermediateAnswer: (intermediate) => {
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediate.text, {
+                            geminiSteps: intermediate.steps,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediate.text, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, { geminiSteps: intermediate.steps }, intermediate.beforeTurn || null);
+                    }
+                },
+                onPreSteerGeminiSteps: (preSteerSteps, beforeTurn) => {
+                    if (!Array.isArray(preSteerSteps) || !preSteerSteps.length) {
+                        return;
+                    }
+                    insertConversationTurnBefore('assistant', '', '', {
+                        includeInModelContext: true,
+                        hiddenFromUi: true,
+                        suppressCopyButton: true,
+                        geminiSteps: preSteerSteps
+                    }, beforeTurn || null);
+                },
                 signal: taskContext?.signal,
                 task: taskContext,
                 toolContext: {
@@ -16170,14 +17013,23 @@ async function createDialog() {
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
+                }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
                 }
                 appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error('[AskPage] Gemini API call failed:', error);
@@ -16367,7 +17219,22 @@ async function createDialog() {
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
-                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta })
+                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onIntermediateAnswer: (intermediate) => {
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediate.answer, {
+                            toolSummary: intermediate.toolSummary,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediate.answer, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, { toolSummary: intermediate.toolSummary }, intermediate.beforeTurn || null);
+                    }
+                }
             });
 
             throwIfAskTaskCancelled(taskContext);
@@ -16384,14 +17251,23 @@ async function createDialog() {
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
+                }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
                 }
                 appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error('[AskPage] OpenAI API call failed:', error);
@@ -16607,7 +17483,22 @@ async function createDialog() {
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
-                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta })
+                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onIntermediateAnswer: (intermediate) => {
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediate.answer, {
+                            toolSummary: intermediate.toolSummary,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediate.answer, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, { toolSummary: intermediate.toolSummary }, intermediate.beforeTurn || null);
+                    }
+                }
             });
 
             throwIfAskTaskCancelled(taskContext);
@@ -16624,14 +17515,23 @@ async function createDialog() {
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
+                }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
                 }
                 appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error('[AskPage] Azure OpenAI API call failed:', error);
@@ -16860,7 +17760,28 @@ async function createDialog() {
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
-                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta })
+                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onIntermediateAnswer: (intermediate) => {
+                    const intermediateFinalAnswer = intermediate.fallbackUsed
+                        ? getLocalizedText('endpointToolFallbackMessage', {
+                            provider: providerLabel,
+                            answer: intermediate.answer
+                        })
+                        : intermediate.answer;
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediateFinalAnswer, {
+                            toolSummary: intermediate.toolSummary,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediateFinalAnswer, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, { toolSummary: intermediate.toolSummary }, intermediate.beforeTurn || null);
+                    }
+                }
             });
 
             throwIfAskTaskCancelled(taskContext);
@@ -16883,14 +17804,23 @@ async function createDialog() {
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
+                }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
                 }
                 appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error(`[AskPage] ${providerLabel} API call failed:`, error);
@@ -16906,40 +17836,64 @@ async function createDialog() {
         }
     }
 
+    function toAnthropicContentBlockArray(content) {
+        if (Array.isArray(content)) {
+            return content.map((item) => {
+                if (typeof item === 'string') {
+                    return { type: 'text', text: item };
+                }
+                if (item.type === 'text') {
+                    const textBlock = { type: 'text', text: item.text };
+                    if (Array.isArray(item.citations) && item.citations.length) {
+                        textBlock.citations = item.citations;
+                    }
+                    return textBlock;
+                }
+                if (item.type === 'image_url') {
+                    const url = item.image_url?.url || '';
+                    const match = url.match(/^data:(image\/[a-zA-Z+.-]+);base64,(.+)$/);
+                    if (match) {
+                        return {
+                            type: 'image',
+                            source: {
+                                type: 'base64',
+                                media_type: match[1],
+                                data: match[2]
+                            }
+                        };
+                    }
+                }
+                return item;
+            });
+        }
+        return [{ type: 'text', text: String(content ?? '') }];
+    }
+
     function formatMessagesForAnthropic(messages) {
-        return messages.map(msg => {
+        const formatted = [];
+        for (const msg of messages) {
             let content = msg.content;
             if (Array.isArray(content)) {
-                content = content.map(item => {
-                    if (item.type === 'text') {
-                        const textBlock = { type: 'text', text: item.text };
-                        if (Array.isArray(item.citations) && item.citations.length) {
-                            textBlock.citations = item.citations;
-                        }
-                        return textBlock;
-                    }
-                    if (item.type === 'image_url') {
-                        const url = item.image_url?.url || '';
-                        const match = url.match(/^data:(image\/[a-zA-Z+.-]+);base64,(.+)$/);
-                        if (match) {
-                            return {
-                                type: 'image',
-                                source: {
-                                    type: 'base64',
-                                    media_type: match[1],
-                                    data: match[2]
-                                }
-                            };
-                        }
-                    }
-                    return item;
-                });
+                content = toAnthropicContentBlockArray(content);
             }
-            return {
+            const prev = formatted[formatted.length - 1];
+            // Steer 在工具途中插入使用者訊息時，下一輪新對話可能出現相鄰的 user 回合；
+            // 合併為同一則 user 訊息（tool_result 在前），避免 Anthropic API 回傳 400。
+            if (prev && prev.role === 'user' && msg.role === 'user') {
+                const prevBlocks = toAnthropicContentBlockArray(prev.content);
+                const nextBlocks = toAnthropicContentBlockArray(content);
+                const combined = [...prevBlocks, ...nextBlocks];
+                const toolResultsFirst = combined.filter((block) => block?.type === 'tool_result');
+                const otherBlocks = combined.filter((block) => block?.type !== 'tool_result');
+                prev.content = [...toolResultsFirst, ...otherBlocks];
+                continue;
+            }
+            formatted.push({
                 role: msg.role,
-                content: content
-            };
-        });
+                content
+            });
+        }
+        return formatted;
     }
 
     // Anthropic 串流回應的事件順序為 message_start → content_block_* → message_delta → message_stop。
@@ -17073,6 +18027,7 @@ async function createDialog() {
         initialUseTools = true,
         onStatusUpdate = () => {},
         onTrace = () => {},
+        onIntermediateAnswer = null,
         compaction = null
     }) {
         const messages = initialMessages.map((message) => ({ ...message }));
@@ -17330,6 +18285,37 @@ async function createDialog() {
                     assistantBlocks.push(block);
                 }
 
+                if (task?.steerBuffer?.hasPending()) {
+                    const drainedSteer = drainSteerPayloadForTask(task, {
+                        agentModeEnabled: toolContext?.agentModeEnabled === true,
+                        hasTodoList: Boolean(agentTodoState?.items?.length)
+                    });
+                    if (drainedSteer) {
+                        const intermediateToolSummary = buildToolExecutionSummary(executedToolResults);
+                        await onIntermediateAnswer?.({
+                            answer: answerText,
+                            thinkingBlocks,
+                            citations: [...collectedCitations],
+                            assistantBlocks,
+                            toolSummary: intermediateToolSummary,
+                            fallbackUsed,
+                            beforeTurn: drainedSteer.entries[0]?.turn || null
+                        });
+                        messages.push({
+                            role: 'assistant',
+                            content: buildAnthropicAssistantBlocks(contentBlocks)
+                        });
+                        messages.push({
+                            role: 'user',
+                            content: buildAnthropicSteerContentBlocks(drainedSteer.payload)
+                        });
+                        executedToolResults.length = 0;
+                        collectedCitations.length = 0;
+                        collectedCitationUrls.clear();
+                        continue;
+                    }
+                }
+
                 return {
                     answer: answerText,
                     thinkingBlocks,
@@ -17391,9 +18377,19 @@ async function createDialog() {
             })));
 
             executedToolResults.push(...toolResults);
+            const userTurnContentBlocks = toolResults.map((toolResult) => buildAnthropicToolResultBlock(toolResult));
+            if (task?.steerBuffer?.hasPending()) {
+                const drainedSteer = drainSteerPayloadForTask(task, {
+                    agentModeEnabled: toolContext?.agentModeEnabled === true,
+                    hasTodoList: Boolean(agentTodoState?.items?.length)
+                });
+                if (drainedSteer) {
+                    userTurnContentBlocks.push(...buildAnthropicSteerContentBlocks(drainedSteer.payload));
+                }
+            }
             messages.push({
                 role: 'user',
-                content: toolResults.map((toolResult) => buildAnthropicToolResultBlock(toolResult))
+                content: userTurnContentBlocks
             });
         }
 
@@ -17532,6 +18528,27 @@ async function createDialog() {
                 },
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
+                onIntermediateAnswer: (intermediate) => {
+                    const intermediateFinalAnswer = appendAnthropicWebSearchSources(intermediate.answer, intermediate.citations);
+                    const intermediateBlocks = intermediate.assistantBlocks || [];
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediateFinalAnswer, {
+                            anthropicBlocks: intermediateBlocks,
+                            toolSummary: intermediate.toolSummary,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediateFinalAnswer, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, {
+                            anthropicBlocks: intermediateBlocks,
+                            toolSummary: intermediate.toolSummary
+                        }, intermediate.beforeTurn || null);
+                    }
+                },
                 buildRequestBody: (currentMessages, useTools, requestOverrides = {}) => {
                     const effectiveSystemPrompt = requestOverrides.systemPrompt ?? systemPrompt;
                     const effectiveMaxTokens = requestOverrides.maxOutputTokens ?? maxOutputTokens;
@@ -17637,14 +18654,23 @@ async function createDialog() {
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
+                }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
                 }
                 appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error('[AskPage] Anthropic API call failed:', error);
@@ -17681,6 +18707,9 @@ async function createDialog() {
             getAgentGlowEffectEnabled(),
             getAgentGlowColor()
         ]);
+        if (taskContext) {
+            taskContext.agentModeEnabled = agentModeEnabled;
+        }
         const shouldShowAgentGlow = agentModeEnabled && agentGlowEffectEnabled;
 
         if (shouldShowAgentGlow) {

@@ -18,6 +18,7 @@ assert.strictEqual(classifyToolRisk('get_page_metadata'), TOOL_RISK.READ_ONLY);
 assert.strictEqual(classifyToolRisk('inspect_selection'), TOOL_RISK.READ_ONLY);
 assert.strictEqual(classifyToolRisk('inspect_form_fields'), TOOL_RISK.READ_ONLY);
 assert.strictEqual(classifyToolRisk('web_search'), TOOL_RISK.READ_ONLY);
+assert.strictEqual(classifyToolRisk('update_todo'), TOOL_RISK.READ_ONLY);
 assert.strictEqual(classifyToolRisk('click'), TOOL_RISK.EXTERNAL_SIDE_EFFECT);
 // type / select_option / fill_form_fields 會派發 input / change / blur 事件，
 // checkbox 與 radio 更是呼叫原生 .click()，頁面若綁了自動送出就會產生外部副作用。

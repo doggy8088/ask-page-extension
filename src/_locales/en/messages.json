@@ -523,5 +523,17 @@
     "skillImportReadFailed": { "message": "Import failed: the file could not be read." },
     "commandNameTooLong": { "message": "The skill name can be up to 64 characters." },
     "skillDisabled": { "message": "The $skill$ skill is disabled. Enable it again under Skill management in settings.", "placeholders": { "skill": { "content": "$1" } } },
-    "builtInSkillsCopyHeading": { "message": "Built-in skills:" }
+    "builtInSkillsCopyHeading": { "message": "Built-in skills:" },
+    "steerTask": { "message": "Send steering instruction" },
+    "steerBadgeLabel": { "message": "Steer" },
+    "todoPanelTitle": { "message": "Task progress" },
+    "todoProgressCount": { "message": "$completed$ / $total$ completed", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoCompactProgress": { "message": "Progress $completed$/$total$ · $current$", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" }, "current": { "content": "$3" } } },
+    "todoCompactCompleted": { "message": "Completed $completed$/$total$ tasks", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoCompactStopped": { "message": "Stopped · $completed$/$total$ done", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoAdjustingForSteer": { "message": "New instruction received, updating plan…" },
+    "todoHideButton": { "message": "Hide" },
+    "todoExpandButton": { "message": "Expand" },
+    "todoDismissButton": { "message": "Dismiss progress bar" },
+    "toolTraceSkippedBySteer": { "message": "Skipped due to new instruction" }
 }

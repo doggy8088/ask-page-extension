@@ -523,5 +523,17 @@
     "skillImportReadFailed": { "message": "导入失败：无法读取文件" },
     "commandNameTooLong": { "message": "技能名称最多 64 个字符" },
     "skillDisabled": { "message": "技能 $skill$ 已停用，可到设置页的“技能管理”重新启用。", "placeholders": { "skill": { "content": "$1" } } },
-    "builtInSkillsCopyHeading": { "message": "内置技能：" }
+    "builtInSkillsCopyHeading": { "message": "内置技能：" },
+    "steerTask": { "message": "发送引导" },
+    "steerBadgeLabel": { "message": "引导" },
+    "todoPanelTitle": { "message": "任务进度" },
+    "todoProgressCount": { "message": "已完成 $completed$ / $total$ 项", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoCompactProgress": { "message": "进度 $completed$/$total$ · $current$", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" }, "current": { "content": "$3" } } },
+    "todoCompactCompleted": { "message": "已完成 $completed$/$total$ 项任务", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoCompactStopped": { "message": "已停止 · 完成 $completed$/$total$ 项", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoAdjustingForSteer": { "message": "已收到新指示，正在调整计划…" },
+    "todoHideButton": { "message": "隐藏" },
+    "todoExpandButton": { "message": "展开" },
+    "todoDismissButton": { "message": "关闭进度条" },
+    "toolTraceSkippedBySteer": { "message": "已因新引导跳过" }
 }

@@ -83,5 +83,6 @@ assert.ok(sandbox.AskPageToolGovernance, 'tool-governance 模組應掛到全域'
 assert.ok(sandbox.AskPageAnthropicTools, 'anthropic-tools 模組應掛到全域');
 assert.ok(sandbox.AskPageContextCompaction, 'context-compaction 模組應掛到全域');
 assert.ok(sandbox.AskPageSkills, 'skill-schema 模組應掛到全域');
+assert.ok(sandbox.AskPageAgentProgress, 'agent-progress 模組應掛到全域');
 
 console.log('content-script-scope: ok');

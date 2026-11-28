@@ -1,0 +1,584 @@
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const rootDir = path.resolve(__dirname, '..');
+const contentScript = fs.readFileSync(path.join(rootDir, 'src', 'content.js'), 'utf8');
+const styleSheet = fs.readFileSync(path.join(rootDir, 'src', 'style.css'), 'utf8');
+const zhTwCatalog = JSON.parse(fs.readFileSync(path.join(rootDir, 'src', '_locales', 'zh_TW', 'messages.json'), 'utf8'));
+const agentProgress = require('../src/lib/agent-progress.js');
+const anthropicToolsModule = require('../src/lib/anthropic-tools.js');
+
+function sliceSource(startMarker, endMarker) {
+    const start = contentScript.indexOf(startMarker);
+    assert.notStrictEqual(start, -1, `找不到 ${startMarker}`);
+    const end = contentScript.indexOf(endMarker, start);
+    assert.notStrictEqual(end, -1, `找不到 ${endMarker}`);
+    return contentScript.slice(start, end);
+}
+
+function createFakeClassList() {
+    const classes = new Set();
+    return {
+        add(...names) { names.forEach((n) => n && classes.add(n)); },
+        remove(...names) { names.forEach((n) => classes.delete(n)); },
+        toggle(name, force) {
+            const next = force === undefined ? !classes.has(name) : Boolean(force);
+            if (next) { classes.add(name); } else { classes.delete(name); }
+            return next;
+        },
+        contains(name) { return classes.has(name); }
+    };
+}
+
+function getLocalizedText(key, substitutions = {}) {
+    const message = zhTwCatalog[key]?.message || key;
+    return message.replace(/\$([A-Za-z][A-Za-z0-9_]*)\$/g, (match, name) => substitutions[name] ?? match);
+}
+
+// ============================================================================
+// 1. agent-progress.js 純邏輯單元測試
+// ============================================================================
+{
+    const {
+        TODO_TOOL_NAME,
+        TODO_STATUS,
+        normalizeTodoItems,
+        computeTodoSummary,
+        finalizeTodoItemsOnTaskEnd,
+        createSteerBuffer,
+        buildSteerPromptPayload,
+        buildSkippedBySteerToolResult,
+        buildUpdateTodoToolDefinition
+    } = agentProgress;
+
+    const toolDef = buildUpdateTodoToolDefinition();
+    assert.strictEqual(toolDef.name, TODO_TOOL_NAME);
+    assert.deepStrictEqual(toolDef.parameters.required, ['items']);
+
+    // 正規化：容錯別名、多餘空白、同時最多一項 in_progress、過濾空白項目
+    const normalized = normalizeTodoItems([
+        { title: '  確認\n頁面上   的表格  ', status: 'done' },
+        { text: '讀取資料並整理重點', status: 'active' },
+        { label: '填入表單欄位', status: 'in_progress' },
+        { content: '略過這項', status: 'cancelled' },
+        { title: '   ', status: 'pending' },
+        null
+    ]);
+    assert.strictEqual(normalized.length, 4);
+    assert.strictEqual(normalized[0].status, TODO_STATUS.COMPLETED);
+    assert.strictEqual(normalized[0].title, '確認 頁面上 的表格');
+    assert.strictEqual(normalized[1].status, TODO_STATUS.IN_PROGRESS);
+    assert.strictEqual(normalized[2].status, TODO_STATUS.PENDING, '同一時刻只保留第一項 in_progress');
+    assert.strictEqual(normalized[3].status, TODO_STATUS.SKIPPED);
+    assert.strictEqual(normalized[0].id, 'todo-1');
+
+    // 進度統計：排除 skipped，計算百分比與目前步驟
+    const summary = computeTodoSummary(normalized, 'running');
+    assert.strictEqual(summary.total, 3);
+    assert.strictEqual(summary.completed, 1);
+    assert.strictEqual(summary.skipped, 1);
+    assert.strictEqual(summary.percent, 33);
+    assert.strictEqual(summary.currentItem.title, '讀取資料並整理重點');
+
+    // 任務結束收尾：completed 將進行中轉為 completed；stopped 將進行中轉為 stopped
+    const completedFinal = finalizeTodoItemsOnTaskEnd(normalized, 'completed');
+    assert.strictEqual(completedFinal[1].status, TODO_STATUS.COMPLETED);
+    const stoppedFinal = finalizeTodoItemsOnTaskEnd(normalized, 'stopped');
+    assert.strictEqual(stoppedFinal[1].status, TODO_STATUS.STOPPED);
+
+    // Steer buffer FIFO 與 payload 組裝
+    const buffer = createSteerBuffer();
+    assert.strictEqual(buffer.hasPending(), false);
+    assert.strictEqual(buffer.enqueue({ question: '   ' }), 0);
+    buffer.enqueue({
+        question: '改用英文摘要',
+        screenshotDataUrl: 'data:image/png;base64,AAA',
+        inputImageDataUrls: ['data:image/png;base64,IMG1']
+    });
+    buffer.enqueue({
+        question: '並且列出三個重點',
+        screenshotDataUrl: 'data:image/png;base64,BBB',
+        inputImageDataUrls: ['data:image/png;base64,IMG2']
+    });
+    assert.strictEqual(buffer.hasPending(), true);
+    assert.strictEqual(buffer.peekCount(), 2);
+
+    const drained = buffer.drain();
+    assert.strictEqual(drained.length, 2);
+    assert.strictEqual(buffer.hasPending(), false);
+
+    const agentPayload = buildSteerPromptPayload(drained, { agentModeEnabled: true, hasTodoList: true });
+    assert.match(agentPayload.text, /\[User steering update/);
+    assert.match(agentPayload.text, /1\. 改用英文摘要/);
+    assert.match(agentPayload.text, /2\. 並且列出三個重點/);
+    assert.match(agentPayload.text, /update_todo/);
+    assert.strictEqual(agentPayload.screenshotDataUrl, 'data:image/png;base64,BBB');
+    assert.deepStrictEqual(agentPayload.inputImageDataUrls, [
+        'data:image/png;base64,IMG1',
+        'data:image/png;base64,IMG2',
+        'data:image/png;base64,AAA'
+    ]);
+
+    const inquiryPayload = buildSteerPromptPayload([drained[0]], { agentModeEnabled: false, hasTodoList: false });
+    assert.doesNotMatch(inquiryPayload.text, /update_todo/, '詢問模式不應要求呼叫 update_todo');
+
+    const skippedResult = buildSkippedBySteerToolResult({ id: 'call_2', name: 'click' });
+    assert.strictEqual(skippedResult.id, 'call_2');
+    assert.strictEqual(skippedResult.skippedBySteer, true);
+    assert.strictEqual(skippedResult.result.skipped, true);
+}
+
+// ============================================================================
+// 2. 送出 / 停止 / 引導 三態按鈕切換測試
+// ============================================================================
+{
+    const btnSandbox = {
+        console,
+        ASK_TASK_STOP_BUTTON_CLASS: 'askpage-submit-stop',
+        ASK_TASK_STEER_BUTTON_CLASS: 'askpage-submit-steer',
+        activeAskTask: null,
+        inputValue: '',
+        getLocalizedText,
+        getActiveDialogElementById(id) {
+            if (id === 'gemini-qna-input') {
+                return { value: btnSandbox.inputValue };
+            }
+            return null;
+        }
+    };
+    vm.createContext(btnSandbox);
+    vm.runInContext(`
+    ${sliceSource('function getActiveAskTaskButtonMode(', 'function refreshClearConversationButton(')}
+    this.getActiveAskTaskButtonMode = getActiveAskTaskButtonMode;
+    this.setAskTaskButtonState = setAskTaskButtonState;
+    `, btnSandbox, { filename: 'content.js' });
+
+    const fakeBtn = {
+        classList: createFakeClassList(),
+        title: '',
+        dataset: {},
+        attrs: {},
+        setAttribute(k, v) { this.attrs[k] = v; }
+    };
+
+    assert.strictEqual(btnSandbox.getActiveAskTaskButtonMode(), 'idle');
+    btnSandbox.setAskTaskButtonState(fakeBtn, btnSandbox.getActiveAskTaskButtonMode());
+    assert.strictEqual(fakeBtn.dataset.askpageTaskState, 'idle');
+    assert.strictEqual(fakeBtn.classList.contains('askpage-submit-stop'), false);
+    assert.strictEqual(fakeBtn.classList.contains('askpage-submit-steer'), false);
+
+    btnSandbox.activeAskTask = { id: 1 };
+    btnSandbox.inputValue = '   ';
+    assert.strictEqual(btnSandbox.getActiveAskTaskButtonMode(), 'running');
+    btnSandbox.setAskTaskButtonState(fakeBtn, btnSandbox.getActiveAskTaskButtonMode());
+    assert.strictEqual(fakeBtn.dataset.askpageTaskState, 'running');
+    assert.strictEqual(fakeBtn.classList.contains('askpage-submit-stop'), true);
+    assert.strictEqual(fakeBtn.classList.contains('askpage-submit-steer'), false);
+    assert.strictEqual(fakeBtn.attrs['aria-busy'], 'true');
+
+    btnSandbox.inputValue = '改查第二個分頁';
+    assert.strictEqual(btnSandbox.getActiveAskTaskButtonMode(), 'steer');
+    btnSandbox.setAskTaskButtonState(fakeBtn, btnSandbox.getActiveAskTaskButtonMode());
+    assert.strictEqual(fakeBtn.dataset.askpageTaskState, 'steer');
+    assert.strictEqual(fakeBtn.classList.contains('askpage-submit-stop'), false);
+    assert.strictEqual(fakeBtn.classList.contains('askpage-submit-steer'), true);
+    assert.strictEqual(fakeBtn.title, '送出引導');
+    assert.strictEqual(fakeBtn.attrs['aria-busy'], 'false');
+}
+
+// ============================================================================
+// 3. update_todo 靜默軌跡、skippedBySteer 顯示與 ToolSummary 過濾測試
+// ============================================================================
+{
+    const history = [];
+    const traceSandbox = {
+        console,
+        performance,
+        conversationHistory: history,
+        messagesEl: null,
+        getLocalizedText,
+        formatToolDisplayName: (name) => name || '未知工具',
+        truncateToolText: (v, max = 400) => String(v || '').slice(0, max),
+        getJsonPreview: (v) => JSON.stringify(v, null, 2),
+        renderMarkdown: (md) => `<p>${md}</p>`,
+        containsLocalizedMessageTemplate: () => false,
+        isCompletionTraceMessage: (text) => text.startsWith('✅'),
+        createApiTokenUsageAccumulator: () => ({}),
+        getActiveMessagesElement: () => null,
+        scrollActiveMessagesToBottom() {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame() {},
+        renderAssistantMessageElement() {},
+        appendMessage() {},
+        addConversationTurn(role, content, displayContent, options = {}) {
+            const turn = { role, content, displayContent, ...options };
+            history.push(turn);
+            return turn;
+        }
+    };
+    traceSandbox.appendPersistentMessage = (role, text, options = {}, historyOptions = {}) => {
+        traceSandbox.addConversationTurn(role, text, text, { ...historyOptions, extraClassName: options.extraClassName });
+    };
+    vm.createContext(traceSandbox);
+    vm.runInContext(`
+    ${sliceSource('function escapeHtml(', 'function getSafeMarkdownCodeLanguageClass(')}
+    ${sliceSource('const TOOL_SUMMARY_MAX_ENTRIES = 12;', 'function buildTextProviderTurnMessage(')}
+    ${sliceSource('    function appendAgentTraceMessage(', '    function formatElapsedDuration(')}
+    ${sliceSource('    function formatConversationStyleStatus(', '    const TOOL_TRACE_ICON_PATHS')}
+    ${sliceSource('    const TOOL_TRACE_ICON_PATHS', '    function createExecutionTraceReporter(')}
+    ${sliceSource('    function createExecutionTraceReporter()', '    function logAgentExecutionCompletion(')}
+    this.createExecutionTraceReporter = createExecutionTraceReporter;
+    this.buildToolExecutionSummary = buildToolExecutionSummary;
+    `, traceSandbox, { filename: 'content.js' });
+
+    const reporter = traceSandbox.createExecutionTraceReporter();
+    reporter.reportToolCalls([
+        { id: 't1', name: 'update_todo', args: { items: [{ title: '步驟一', status: 'in_progress' }] } },
+        { id: 't2', name: 'read_page', args: { mode: 'text' } },
+        { id: 't3', name: 'click', args: { ref: 'e5' } }
+    ]);
+    // 只有 read_page 與 click 進對話紀錄，update_todo 完全靜默
+    assert.strictEqual(history.length, 2, 'update_todo 不可在對話區建立工具軌跡列');
+
+    reporter.reportToolResults([
+        { id: 't1', name: 'update_todo', durationMs: 2, result: { success: true, message: 'ok' } },
+        { id: 't2', name: 'read_page', durationMs: 10, result: { success: true, message: '已讀取' } },
+        agentProgress.buildSkippedBySteerToolResult({ id: 't3', name: 'click' })
+    ]);
+    assert.match(history[0].renderedHtml, /data-state="success"/);
+    assert.match(history[1].renderedHtml, /data-state="stopped"/);
+    assert.match(history[1].renderedHtml, /已因新引導跳過/);
+
+    const summary = traceSandbox.buildToolExecutionSummary([
+        { name: 'update_todo', result: { success: true, message: 'ok' } },
+        { name: 'read_page', result: { success: true, message: '已讀取' } },
+        agentProgress.buildSkippedBySteerToolResult({ id: 't3', name: 'click' })
+    ]);
+    assert.match(summary, /read_page: success/);
+    assert.doesNotMatch(summary, /update_todo/);
+    assert.doesNotMatch(summary, /click/);
+}
+
+// ============================================================================
+// 4. executeToolCalls + 三大工具迴圈 Steer 柔和邊界整合測試
+// ============================================================================
+(async () => {
+    const plain = (v) => JSON.parse(JSON.stringify(v));
+
+    // 4a. OpenAI-style loop：工具批次途中 Steer + 非工具回覆後 Steer
+    {
+        const steerBuffer = agentProgress.createSteerBuffer();
+        const task = { id: 10, steerBuffer, cancelRequested: false };
+        const executedCalls = [];
+        const loopRequests = [];
+        const intermediateAnswers = [];
+
+        const sandbox = {
+            console: { log() {}, warn() {}, error() {}, debug() {} },
+            performance,
+            DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS: 32768,
+            AskPageAgentProgress: agentProgress,
+            AskPageAnthropicTools: anthropicToolsModule,
+            agentTodoState: { items: [] },
+            getLocalizedText,
+            getToolCallMaxRounds: async () => 8,
+            loadAgentToolOutputLimits: async () => {},
+            throwIfAskTaskCancelled() {},
+            formatRoundStatus: (r, msg) => msg,
+            formatToolDisplayName: (n) => n,
+            formatToolNameList: (names) => names.join(', '),
+            parseToolArguments: (raw) => JSON.parse(raw || '{}'),
+            getModelToolResultText: (result) => JSON.stringify(result),
+            buildTextProviderUserContent: (q) => q,
+            normalizeInputImageDataUrls: (arr) => Array.isArray(arr) ? arr : [],
+            getImageMimeTypeFromDataUrl: () => 'image/png',
+            getOpenAIPrimaryChoice: (res) => res.choices[0],
+            getOpenAIFinishReason: (c) => c.finish_reason || 'stop',
+            getOpenAIRefusalText: () => '',
+            getOpenAIReasoningSummaries: () => [],
+            isOpenAIStyleRetriableEmptyResponse: () => false,
+            planOpenAIStyleEmptyResponseRetry: () => 'retry-empty',
+            buildOpenAIStyleEmptyResponseMessage: () => 'empty',
+            isLikelyToolUnsupportedError: () => false,
+            sendRequestWithPromptCacheKeyFallback: async (sendFn, body) => await sendFn(body),
+            createToolResult: (success, message, data = {}) => ({ success, message, data }),
+            executeToolCall: async (toolCall) => {
+                executedCalls.push(toolCall.name);
+                if (toolCall.name === 'read_page') {
+                    // 在第一個工具執行期間送入 Steer，第二個工具 (click) 必須被跳過！
+                    steerBuffer.enqueue({ question: '不要點送出，改只列出欄位', turn: { id: 'steer-1' } });
+                }
+                return { id: toolCall.id, name: toolCall.name, result: { success: true, message: `ran ${toolCall.name}` } };
+            },
+            globalThis: null
+        };
+        sandbox.globalThis = sandbox;
+        vm.createContext(sandbox);
+        vm.runInContext(`
+        ${sliceSource('const TOOL_SUMMARY_MAX_ENTRIES = 12;', 'function buildTextProviderTurnMessage(')}
+        ${sliceSource('    async function executeToolCalls(', '    function getAssistantMessageText(')}
+        ${sliceSource('    function getAssistantMessageText(', '    function toResponsesMessageContent(')}
+        ${sliceSource('    function formatRoundStatus(', '    async function runGeminiToolLoop(')}
+        this.runOpenAIStyleToolLoop = runOpenAIStyleToolLoop;
+        `, sandbox, { filename: 'content.js' });
+
+        const responses = [
+            // Round 0: 回傳兩個工具，第 1 個執行時送入 Steer -> 第 2 個被跳過
+            {
+                choices: [{
+                    message: {
+                        role: 'assistant',
+                        tool_calls: [
+                            { id: 'c1', function: { name: 'read_page', arguments: '{}' } },
+                            { id: 'c2', function: { name: 'click', arguments: '{"ref":"e1"}' } }
+                        ]
+                    }
+                }]
+            },
+            // Round 1: 回傳純文字回覆，但在這輪進行中又收到一個非工具階段的 Steer
+            {
+                choices: [{
+                    message: { role: 'assistant', content: '欄位已整理完畢。' }
+                }]
+            },
+            // Round 2: 回覆新的 Steer 後收工
+            {
+                choices: [{
+                    message: { role: 'assistant', content: '已補充英文版欄位名稱。' }
+                }]
+            }
+        ];
+
+        const result = await sandbox.runOpenAIStyleToolLoop({
+            providerLabel: 'OpenAI',
+            initialMessages: [{ role: 'user', content: '填寫表單並送出' }],
+            task,
+            toolContext: { agentModeEnabled: true },
+            buildRequestBody: (msgs) => {
+                loopRequests.push(plain(msgs));
+                return { messages: msgs };
+            },
+            sendRequest: async () => {
+                const res = responses.shift();
+                if (responses.length === 1) {
+                    // 在 Round 1 回應送達前模擬使用者在模型回覆期間輸入第二個 Steer
+                    steerBuffer.enqueue({ question: '請順便附英文欄位名稱', turn: { id: 'steer-2' } });
+                }
+                return res;
+            },
+            onIntermediateAnswer: (info) => intermediateAnswers.push(info)
+        });
+
+        assert.deepStrictEqual(executedCalls, ['read_page'], 'click 應在執行前被 Steer 跳過');
+        assert.strictEqual(loopRequests.length, 3);
+
+        // Round 1 的訊息應包含 tool(c1), tool(c2 skippedBySteer), user(steer-1)
+        const round1Msgs = loopRequests[1];
+        assert.strictEqual(round1Msgs[2].role, 'tool');
+        assert.strictEqual(round1Msgs[3].role, 'tool');
+        assert.strictEqual(JSON.parse(round1Msgs[3].content).skipped, true);
+        assert.strictEqual(round1Msgs[4].role, 'user');
+        assert.match(round1Msgs[4].content, /不要點送出，改只列出欄位/);
+
+        // Round 1 結束時的非工具回覆應先觸發 onIntermediateAnswer 再接續 Round 2
+        assert.strictEqual(intermediateAnswers.length, 1);
+        assert.strictEqual(intermediateAnswers[0].answer, '欄位已整理完畢。');
+        assert.strictEqual(intermediateAnswers[0].beforeTurn.id, 'steer-2');
+        assert.strictEqual(result.answer, '已補充英文版欄位名稱。');
+    }
+
+    // 4b. Anthropic loop + formatMessagesForAnthropic 連續 user 合併保護
+    {
+        const steerBuffer = agentProgress.createSteerBuffer();
+        const task = { id: 11, steerBuffer, cancelRequested: false };
+        const requestBodies = [];
+
+        const sandbox = {
+            console: { log() {}, warn() {}, error() {}, debug() {} },
+            performance,
+            DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS: 32768,
+            AskPageAgentProgress: agentProgress,
+            AskPageAnthropicTools: anthropicToolsModule,
+            agentTodoState: { items: [{ id: '1', title: '步驟', status: 'in_progress' }] },
+            getLocalizedText,
+            getToolCallMaxRounds: async () => 5,
+            loadAgentToolOutputLimits: async () => {},
+            throwIfAskTaskCancelled() {},
+            formatRoundStatus: (r, msg) => msg,
+            formatToolDisplayName: (n) => n,
+            formatToolNameList: (names) => names.join(', '),
+            parseToolArguments: (raw) => anthropicToolsModule.parseAnthropicToolInput(raw),
+            isLikelyToolUnsupportedError: () => false,
+            buildTextProviderUserContent: (q) => q,
+            normalizeInputImageDataUrls: (arr) => Array.isArray(arr) ? arr : [],
+            buildAnthropicThinkingBlocks: anthropicToolsModule.buildAnthropicThinkingBlocks,
+            buildAnthropicAssistantBlocks: anthropicToolsModule.buildAnthropicAssistantBlocks,
+            buildAnthropicToolResultBlock: anthropicToolsModule.buildAnthropicToolResultBlock,
+            collectAnthropicWebSearchCitations: anthropicToolsModule.collectAnthropicWebSearchCitations,
+            executeToolCalls: async (calls) => {
+                steerBuffer.enqueue({ question: '只看標題就好', turn: { id: 'a-steer-1' } });
+                return [{ id: calls[0].id, name: calls[0].name, durationMs: 3, result: { success: true, message: 'done' } }];
+            },
+            globalThis: null
+        };
+        sandbox.globalThis = sandbox;
+        vm.createContext(sandbox);
+        vm.runInContext(`
+        ${sliceSource('const TOOL_SUMMARY_MAX_ENTRIES = 12;', 'function buildTextProviderTurnMessage(')}
+        ${sliceSource('    function toAnthropicContentBlockArray(', '    function createAnthropicStreamAccumulator(')}
+        ${sliceSource('    function drainSteerPayloadForTask(', '    async function runOpenAIStyleToolLoop(')}
+        ${sliceSource('    async function runAnthropicToolLoop(', '    async function askAnthropic(')}
+        this.runAnthropicToolLoop = runAnthropicToolLoop;
+        this.formatMessagesForAnthropic = formatMessagesForAnthropic;
+        `, sandbox, { filename: 'content.js' });
+
+        // 跨回合連續 user 訊息合併測試
+        const merged = plain(sandbox.formatMessagesForAnthropic([
+            { role: 'user', content: '第一個問題' },
+            { role: 'user', content: '中途插進來的引導' },
+            { role: 'assistant', content: '整合回覆' }
+        ]));
+        assert.strictEqual(merged.length, 2, '相鄰 user 訊息應合併為單一 user 訊息');
+        assert.strictEqual(merged[0].role, 'user');
+        assert.deepStrictEqual(merged[0].content, [
+            { type: 'text', text: '第一個問題' },
+            { type: 'text', text: '中途插進來的引導' }
+        ]);
+
+        const responses = [
+            {
+                content: [{ type: 'tool_use', id: 'tu_1', name: 'read_page', input: {} }],
+                usage: {}
+            },
+            {
+                content: [{ type: 'text', text: '已依新引導整理標題。' }],
+                usage: {}
+            }
+        ];
+        const result = await sandbox.runAnthropicToolLoop({
+            providerLabel: 'Anthropic',
+            initialMessages: [{ role: 'user', content: '讀這頁' }],
+            task,
+            toolContext: { agentModeEnabled: true },
+            buildRequestBody: (msgs) => {
+                requestBodies.push(plain(msgs));
+                return { messages: msgs };
+            },
+            sendRequest: async () => responses.shift()
+        });
+
+        assert.strictEqual(result.answer, '已依新引導整理標題。');
+        const round1Msgs = requestBodies[1];
+        assert.strictEqual(round1Msgs.length, 3);
+        assert.strictEqual(round1Msgs[2].role, 'user', 'tool_result 與 steer 應在同一個 user 訊息中');
+        assert.strictEqual(round1Msgs[2].content[0].type, 'tool_result');
+        assert.strictEqual(round1Msgs[2].content[1].type, 'text');
+        assert.match(round1Msgs[2].content[1].text, /只看標題就好/);
+    }
+
+    // 4c. Gemini loop：function_result 後注入 user_input 與 pre-steer steps 拆分
+    {
+        const steerBuffer = agentProgress.createSteerBuffer();
+        const task = { id: 12, steerBuffer, cancelRequested: false };
+        const geminiRequests = [];
+        const preSteerCallbacks = [];
+
+        const sandbox = {
+            console: { log() {}, warn() {}, error() {}, debug() {} },
+            performance,
+            DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS: 32768,
+            AskPageAgentProgress: agentProgress,
+            conversationHistory: [],
+            agentTodoState: { items: [] },
+            GEMINI_INTERACTIONS_URL: 'https://generativelanguage.googleapis.com/v1beta/interactions',
+            GEMINI_API_REVISION: '2026-05-20',
+            getRetryAfterMilliseconds: () => null,
+            createHttpError: (status, statusText, body, message) => new Error(message || statusText),
+            formatRetryDelay: () => '1s',
+            getLocalizedText,
+            getPageConversationContext: async () => ({
+                contextMode: 'snapshot',
+                conversationContextText: 'Page Context',
+                systemPrompt: 'System'
+            }),
+            buildGeminiConversationSteps: () => [{ type: 'user_input', content: [{ type: 'text', text: '幫我查頁面' }] }],
+            createGeminiServiceWorkerFetch: () => async () => ({}),
+            getGeminiMaxOutputTokens: () => 8192,
+            getToolCallMaxRounds: async () => 5,
+            loadAgentToolOutputLimits: async () => {},
+            throwIfAskTaskCancelled() {},
+            formatRoundStatus: (r, msg) => msg,
+            formatToolDisplayName: (n) => n,
+            formatToolNameList: (names) => names.join(', '),
+            getGeminiToolDefinitions: () => [{ type: 'function', name: 'read_page', description: 'read', parameters: { type: 'object', properties: {} } }],
+            buildGeminiThinkingConfig: () => ({}),
+            getGeminiTextContent: (c) => (Array.isArray(c) ? c.map((p) => p.text || '').join('') : ''),
+            getGeminiInteractionText: (res) => (res.steps || []).filter((s) => s.type === 'text').map((s) => s.text).join(''),
+            buildGeminiEmptyResponseMessage: () => 'empty',
+            isGeminiFreeTierQuotaError: () => false,
+            buildModelToolResultPayload: (r) => r,
+            normalizeInputImageDataUrls: (arr) => Array.isArray(arr) ? arr : [],
+            getImageMimeTypeFromDataUrl: () => 'image/png',
+            buildTextProviderUserContent: (q) => q,
+            fetchJsonWithRetry: async ({ options }) => {
+                geminiRequests.push(JSON.parse(options.body));
+                return geminiResponses.shift();
+            },
+            executeToolCalls: async (calls) => {
+                steerBuffer.enqueue({ question: '改成只取前 3 筆', turn: { id: 'g-steer-1' } });
+                return [{ id: calls[0].id, name: calls[0].name, durationMs: 4, result: { success: true, message: 'ok' } }];
+            },
+            globalThis: null
+        };
+        sandbox.globalThis = sandbox;
+        vm.createContext(sandbox);
+        vm.runInContext(`
+        ${sliceSource('    function toAnthropicContentBlockArray(', '    function createAnthropicStreamAccumulator(')}
+        ${sliceSource('    function drainSteerPayloadForTask(', '    async function runOpenAIStyleToolLoop(')}
+        ${sliceSource('    async function runGeminiToolLoop(', '    async function askGemini(')}
+        this.runGeminiToolLoop = runGeminiToolLoop;
+        `, sandbox, { filename: 'content.js' });
+
+        const geminiResponses = [
+            {
+                status: 'requires_action',
+                steps: [{ type: 'function_call', id: 'fc_1', name: 'read_page', arguments: { mode: 'text' } }]
+            },
+            {
+                status: 'completed',
+                steps: [{ type: 'text', text: '這是前 3 筆結果。' }]
+            }
+        ];
+
+        const result = await sandbox.runGeminiToolLoop({
+            apiKey: 'test-key',
+            selectedModel: 'gemini-3.5-flash',
+            agentModeEnabled: true,
+            task,
+            onPreSteerGeminiSteps: (steps, beforeTurn) => preSteerCallbacks.push({ steps, beforeTurn })
+        });
+
+        assert.strictEqual(result.text, '這是前 3 筆結果。');
+        assert.strictEqual(preSteerCallbacks.length, 1, 'Gemini 工具途中 Steer 應先持久化 pre-steer steps');
+        assert.strictEqual(preSteerCallbacks[0].beforeTurn.id, 'g-steer-1');
+        assert.strictEqual(result.steps.length, 1, '回傳 steps 應只含 Steer 之後的步驟避免錯序');
+        assert.strictEqual(geminiRequests.length, 2);
+        const secondInput = geminiRequests[1].input;
+        assert.strictEqual(secondInput[secondInput.length - 1].type, 'user_input');
+        assert.match(secondInput[secondInput.length - 1].content[0].text, /改成只取前 3 筆/);
+    }
+
+    // 確認 CSS 規則齊備
+    assert.match(styleSheet, /#askpage-todo-panel\b/);
+    assert.match(styleSheet, /#gemini-qna-btn\.askpage-submit-steer\b/);
+    assert.match(styleSheet, /\.askpage-steer-badge\b/);
+
+    console.log('agent-steering-and-todo: ok');
+})().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

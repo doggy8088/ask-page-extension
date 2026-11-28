@@ -523,5 +523,17 @@
     "skillImportReadFailed": { "message": "インポート失敗：ファイルを読み込めません。" },
     "commandNameTooLong": { "message": "スキル名は最大 64 文字です。" },
     "skillDisabled": { "message": "スキル $skill$ は無効です。設定の「スキル管理」で再度有効にできます。", "placeholders": { "skill": { "content": "$1" } } },
-    "builtInSkillsCopyHeading": { "message": "組み込みスキル：" }
+    "builtInSkillsCopyHeading": { "message": "組み込みスキル：" },
+    "steerTask": { "message": "指示を送信" },
+    "steerBadgeLabel": { "message": "指示" },
+    "todoPanelTitle": { "message": "タスクの進捗" },
+    "todoProgressCount": { "message": "$completed$ / $total$ 完了", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoCompactProgress": { "message": "進捗 $completed$/$total$・$current$", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" }, "current": { "content": "$3" } } },
+    "todoCompactCompleted": { "message": "$completed$/$total$ 件のタスクを完了", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoCompactStopped": { "message": "停止しました・$completed$/$total$ 完了", "placeholders": { "completed": { "content": "$1" }, "total": { "content": "$2" } } },
+    "todoAdjustingForSteer": { "message": "新しい指示を受け取りました。計画を調整しています…" },
+    "todoHideButton": { "message": "非表示" },
+    "todoExpandButton": { "message": "展開" },
+    "todoDismissButton": { "message": "進捗バーを閉じる" },
+    "toolTraceSkippedBySteer": { "message": "新しい指示によりスキップ" }
 }
