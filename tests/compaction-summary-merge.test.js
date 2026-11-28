@@ -186,10 +186,10 @@ async function run() {
     assert.match(fallbackResult.summaryText, /整理第 3 節/, '規則摘要也要保留舊摘要內容');
     assert.match(fallbackResult.summaryText, /User: 第一個新問題/, '規則摘要要納入新內容');
 
-    // 8. 提示規則：合併模式要說明「不得重複、不得丟棄仍有效的目標」。
+    // 8. 提示規則：合併模式要說明「不得重複，且超出長度時按優先序取捨」。
     const merged = compactor.buildCompactionPrompt('User: x', PREVIOUS);
     assert.match(merged.systemPrompt, /Merge it with the new history into ONE summary/);
-    assert.match(merged.systemPrompt, /never drop an earlier goal or constraint/);
+    assert.match(merged.systemPrompt, /never drop the GOAL and never drop the NEXT line/);
     const plain = compactor.buildCompactionPrompt('User: x');
     assert.doesNotMatch(plain.systemPrompt, /Merge it with the new history/);
     assert.match(plain.userPrompt, /^Compact the following/);

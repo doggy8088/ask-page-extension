@@ -139,6 +139,7 @@ this.logCompactionDiagnostic = logCompactionDiagnostic;
         beforeTokens: 90000,
         afterTokens: 21000,
         usedLlmSummary: true,
+        summaryCondensed: false,
         compactableItemCount: 7,
         summaryChars: 4,
         isOverflowRecovery: true,
@@ -150,7 +151,8 @@ this.logCompactionDiagnostic = logCompactionDiagnostic;
     assert.match(prompt.systemPrompt, /Never invent or infer details/);
     assert.match(prompt.systemPrompt, /write "unknown"/);
     assert.match(prompt.systemPrompt, /element refs exactly as written/);
-    assert.match(prompt.systemPrompt, /Goals, Facts, Tool calls, Pending/);
+    assert.match(prompt.systemPrompt, /GOAL:.*NEXT:.*CONSTRAINTS:.*STATE:.*OPEN:/);
+    assert.match(prompt.systemPrompt, /Length budget: at most 2400 tokens/);
     assert.match(prompt.userPrompt, /User: 測試$/);
 
     // 語系字串齊備。

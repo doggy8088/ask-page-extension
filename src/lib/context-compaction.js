@@ -1119,6 +1119,28 @@ const AskPageContextCompaction = (() => {
         return lines;
     }
 
+    // 摘要模型看不到被逐字保留的尾巴，容易把「已經做完的事」寫成待辦，
+    // 或與尾巴互相矛盾（摘要說要做 X，尾巴已顯示 X 完成）。
+    // 這裡把尾巴的開頭（縫合處）與結尾（最新狀態）取樣成一小段隨提示送出。
+    function buildRetainedTailExcerpt(format, keptTailUnits = [], maxTokens = 400) {
+        if (!Array.isArray(keptTailUnits) || keptTailUnits.length === 0) {
+            return '';
+        }
+        const lines = [];
+        for (const unit of keptTailUnits) {
+            for (const line of serializeUnitLines(format, unit, 600)) {
+                if (line) {
+                    lines.push(line);
+                }
+            }
+        }
+        const joined = lines.join('\n').trim();
+        if (!joined) {
+            return '';
+        }
+        return trimTextToTokenBudget(joined, Math.max(160, Math.floor(maxTokens)), '...[retained context sampled]...');
+    }
+
     function buildCompactionTranscript(format, units = [], maxTranscriptTokens = 16000) {
         if (!units.length) {
             return '';
@@ -1236,35 +1258,58 @@ const AskPageContextCompaction = (() => {
         return { items: keptItems, summaryText: bodies.join('\n\n').trim() };
     }
 
-    function buildCompactionPrompt(transcript = '', previousSummary = '') {
+    // 摘要提示必須自己講清楚長度預算：模型的輸出上限是硬切的，
+    // 沒有預算時它會寫到被切掉，而被切掉的正好是排在最後的最新狀態。
+    function buildCompactionPrompt(transcript = '', previousSummary = '', options = {}) {
         const trimmedPrevious = String(previousSummary || '').trim();
+        const trimmedRetained = String(options.retainedTailExcerpt || '').trim();
+        const budgetTokens = Math.max(256, Math.floor(Number(options.maxSummaryTokens) || 2400));
+        const budgetWords = Math.max(150, Math.floor(budgetTokens * 0.7));
         const rules = [
             'You are a conversation context compactor.',
-            'Summarize the provided conversation history and tool-execution trace into a concise, accurate continuity summary so the assistant can seamlessly resume work.',
-            'Preserve, quoting values verbatim:',
-            '1. The user\'s core goals, constraints, and instructions.',
-            '2. Facts discovered from the page, extracted values, URLs, and active element refs (e.g., e12).',
-            '3. Completed tool calls with their names, key arguments, and outcomes or failures.',
-            '4. Pending steps, blockers, and current state.',
+            'Rewrite the provided conversation history and tool-execution trace into a compact continuity brief so the assistant can resume work without re-reading it.',
+            `Length budget: at most ${budgetTokens} tokens (about ${budgetWords} English words, or ${budgetTokens} CJK characters). Do not pad: a short history should produce a much shorter brief.`,
+            'Hard limit: anything beyond that budget is cut off and the end of your reply is lost first, so write the most important lines first.',
+            'Output these sections in this exact order, most important first:',
+            'GOAL: 1 line, what the user is trying to achieve right now.',
+            'NEXT: 1 line, the immediate next action.',
+            'CONSTRAINTS: up to 4 lines, instructions and limits that still bind later work.',
+            'STATE: up to 6 lines, verified facts, extracted values, URLs, and active element refs (e.g., e12), plus completed tool calls with their names and their outcome or failure.',
+            'OPEN: up to 3 lines, unresolved questions, blockers, and failed attempts with the reason.',
             'Rules:',
             '- Never invent or infer details. If the transcript does not show something, write "unknown".',
             '- Keep tool names, argument values, URLs, and element refs exactly as written.',
-            '- Use short bullet sections: Goals, Facts, Tool calls, Pending.',
+            '- One short line per item. No preamble, no narration, no role labels such as "User:".',
             '- Do not mention the compaction, the transcript, or yourself; output only the summary.'
         ];
         if (trimmedPrevious) {
             rules.push(
-                '- A previous summary is given. Merge it with the new history into ONE summary:',
-                'keep details that are still relevant, update anything that changed,',
-                'never repeat the same fact twice, and never drop an earlier goal or constraint that still applies.'
+                '- A previous summary is given. Merge it with the new history into ONE summary of the same length limit:',
+                'keep details that still apply, update anything that changed, and never repeat the same fact twice.',
+                '- When the merged result does not fit, drop the least actionable CONSTRAINTS, STATE, or OPEN lines first;',
+                'never drop the GOAL and never drop the NEXT line.',
+                '- If the previous summary uses different headings, map its content onto these sections.'
+            );
+        }
+        if (trimmedRetained) {
+            rules.push(
+                '- The block marked ALREADY_RETAINED is the recent tail that stays after your summary, though it may be trimmed further for length.',
+                'Do not restate it, do not list it as pending work, and do not contradict it.'
             );
         }
         rules.push('Write in the same language as the user conversation.');
 
-        const userPrompt = trimmedPrevious
-            ? `Previous summary to merge:\n\n${trimmedPrevious}\n\nNew conversation and tool execution history:\n\n${transcript}`
-            : `Compact the following earlier conversation and tool execution history:\n\n${transcript}`;
-        return { systemPrompt: rules.join(' '), userPrompt };
+        const sections = [];
+        if (trimmedPrevious) {
+            sections.push(`Previous summary to merge:\n\n${trimmedPrevious}`);
+            sections.push(`New conversation and tool execution history:\n\n${transcript}`);
+        } else {
+            sections.push(`Compact the following earlier conversation and tool execution history:\n\n${transcript}`);
+        }
+        if (trimmedRetained) {
+            sections.push(`ALREADY_RETAINED (recent tail kept after your summary; do not restate or contradict):\n\n${trimmedRetained}`);
+        }
+        return { systemPrompt: rules.join(' '), userPrompt: sections.join('\n\n') };
     }
 
     function buildDeterministicCompactionSummary(format, units = [], maxSummaryTokens = 2000) {
@@ -1549,6 +1594,7 @@ const AskPageContextCompaction = (() => {
 
         let summaryText = '';
         let usedLlmSummary = false;
+        let summaryCondensed = false;
         const keptTailItemsRaw = partition.keptTailUnits.flat();
 
         if (partition.compactableUnits.length > 0) {
@@ -1560,8 +1606,14 @@ const AskPageContextCompaction = (() => {
             const transcript = buildCompactionTranscript(format, partition.compactableUnits, transcriptBudget);
 
             if (typeof requestSummary === 'function' && safeWindow >= MIN_EFFECTIVE_CONTEXT_WINDOW && overflowAttempt <= 2 && transcript) {
-                const { systemPrompt: compactionSystemPrompt, userPrompt: compactionUserPrompt } = buildCompactionPrompt(transcript, previousSummaryText);
-                const summaryMaxOutputTokens = Math.min(4096, Math.max(512, Math.floor(safeWindow * 0.18)));
+                const retainedTailExcerpt = buildRetainedTailExcerpt(format, partition.keptTailUnits);
+                const { systemPrompt: compactionSystemPrompt, userPrompt: compactionUserPrompt } = buildCompactionPrompt(transcript, previousSummaryText, {
+                    retainedTailExcerpt,
+                    maxSummaryTokens
+                });
+                // 輸出上限跟著提示的長度預算走（預算 × 1.3），不要另外用視窗比例，
+                // 否則提示叫模型寫 2400、API 卻允許寫到 4096，摘要會被無聲寫爆。
+                const summaryMaxOutputTokens = Math.min(4096, Math.max(512, Math.ceil(maxSummaryTokens * 1.3)));
                 try {
                     if (typeof throwIfCancelled === 'function') {
                         throwIfCancelled();
@@ -1577,6 +1629,13 @@ const AskPageContextCompaction = (() => {
                     if (typeof llmSummary === 'string' && llmSummary.trim()) {
                         summaryText = llmSummary.trim();
                         usedLlmSummary = true;
+                        const summaryLimit = Math.max(256, Math.ceil(maxSummaryTokens * 1.15));
+                        if (estimateTextTokens(summaryText) > summaryLimit) {
+                            // 模型沒遵守長度預算時用保留頭尾的方式壓回上限，
+                            // 避免一份未受控長度的摘要進入每一次後續請求。
+                            summaryText = trimTextToTokenBudget(summaryText, summaryLimit, '...[summary condensed]...');
+                            summaryCondensed = true;
+                        }
                     }
                 } catch (error) {
                     if (error?.name === 'AbortError') {
@@ -1669,7 +1728,8 @@ const AskPageContextCompaction = (() => {
             beforeTokens,
             afterTokens,
             maxOutputTokens: nextMaxOutputTokens,
-            usedLlmSummary
+            usedLlmSummary,
+            summaryCondensed
         };
     }
 
@@ -1730,6 +1790,7 @@ const AskPageContextCompaction = (() => {
         groupAtomicUnits,
         partitionForCompaction,
         buildCompactionTranscript,
+        buildRetainedTailExcerpt,
         buildCompactionPrompt,
         buildDeterministicCompactionSummary,
         formatCompactionSummaryBlock,

@@ -11627,6 +11627,7 @@ async function createDialog() {
             beforeTokens: Number(compacted.beforeTokens) || 0,
             afterTokens: Number(compacted.afterTokens) || 0,
             usedLlmSummary: compacted.usedLlmSummary === true,
+            summaryCondensed: compacted.summaryCondensed === true,
             compactableItemCount: Number(compacted.compactableItemCount) || 0,
             summaryChars: String(compacted.summaryText || '').length,
             isOverflowRecovery,
