@@ -307,7 +307,9 @@ function createEmptyAgentTodoState() {
         collapsed: false,
         userCollapsedManually: false,
         adjustingForSteer: false,
-        dismissed: false
+        dismissed: false,
+        lastScrollTargetKey: '',
+        userScrolledList: false
     };
 }
 
@@ -347,7 +349,9 @@ function applyAgentTodoUpdate(rawItems, task = null) {
         collapsed: isSameTask ? agentTodoState.userCollapsedManually : false,
         userCollapsedManually: isSameTask ? agentTodoState.userCollapsedManually : false,
         adjustingForSteer: false,
-        dismissed: false
+        dismissed: false,
+        lastScrollTargetKey: isSameTask ? agentTodoState.lastScrollTargetKey : '',
+        userScrolledList: isSameTask ? agentTodoState.userScrolledList : false
     };
     renderActiveTodoPanel();
     return normalizedItems;
@@ -427,6 +431,90 @@ function getTodoStatusIconSvg(status) {
         return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8h7"/></svg>';
     }
     return '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/></svg>';
+}
+
+function findAgentTodoScrollTargetIndex(items = [], phase = 'running') {
+    const progressLib = globalThis.AskPageAgentProgress;
+    if (progressLib && typeof progressLib.findTodoScrollTargetIndex === 'function') {
+        return progressLib.findTodoScrollTargetIndex(items, phase);
+    }
+    if (!Array.isArray(items) || !items.length) {
+        return -1;
+    }
+    const inProgressIndex = items.findIndex((item) => item?.status === 'in_progress');
+    if (inProgressIndex >= 0) {
+        return inProgressIndex;
+    }
+    if (phase === 'stopped') {
+        const stoppedIndex = items.findIndex((item) => item?.status === 'stopped');
+        if (stoppedIndex >= 0) {
+            return stoppedIndex;
+        }
+    }
+    if (phase === 'running') {
+        const pendingIndex = items.findIndex((item) => item?.status === 'pending');
+        if (pendingIndex >= 0) {
+            return pendingIndex;
+        }
+        for (let i = items.length - 1; i >= 0; i--) {
+            if (items[i]?.status === 'completed') {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+function scrollTodoRowIntoListView(listEl, targetRow) {
+    if (!listEl || !targetRow) {
+        return 0;
+    }
+    let itemTop = 0;
+    let itemHeight = 0;
+    let containerHeight = Number(listEl.clientHeight) || 0;
+    const scrollHeight = Number(listEl.scrollHeight) || 0;
+
+    if (typeof listEl.getBoundingClientRect === 'function' && typeof targetRow.getBoundingClientRect === 'function') {
+        const listRect = listEl.getBoundingClientRect();
+        const rowRect = targetRow.getBoundingClientRect();
+        if (listRect && rowRect && listRect.height > 0 && rowRect.height > 0) {
+            itemTop = (Number(listEl.scrollTop) || 0) + (rowRect.top - listRect.top);
+            itemHeight = rowRect.height;
+            if (!containerHeight) {
+                containerHeight = listRect.height;
+            }
+        } else {
+            itemTop = Number(targetRow.offsetTop) || 0;
+            itemHeight = Number(targetRow.offsetHeight) || 0;
+        }
+    } else {
+        itemTop = Number(targetRow.offsetTop) || 0;
+        itemHeight = Number(targetRow.offsetHeight) || 0;
+    }
+
+    const progressLib = globalThis.AskPageAgentProgress;
+    let nextScrollTop = 0;
+    if (progressLib && typeof progressLib.computeTodoScrollTop === 'function') {
+        nextScrollTop = progressLib.computeTodoScrollTop({
+            itemTop,
+            itemHeight,
+            containerHeight,
+            scrollHeight
+        });
+    } else {
+        const safeContainerHeight = Math.max(0, Number(containerHeight) || 0);
+        const safeScrollHeight = Math.max(0, Number(scrollHeight) || 0);
+        const maxScrollTop = Math.max(0, safeScrollHeight - safeContainerHeight);
+        if (safeContainerHeight > 0 && maxScrollTop > 0) {
+            const safeItemTop = Math.max(0, Number(itemTop) || 0);
+            const safeItemHeight = Math.max(0, Number(itemHeight) || 0);
+            const centered = Math.round(safeItemTop - Math.max(0, (safeContainerHeight - safeItemHeight) / 2));
+            nextScrollTop = Math.max(0, Math.min(maxScrollTop, centered));
+        }
+    }
+
+    listEl.scrollTop = nextScrollTop;
+    return nextScrollTop;
 }
 
 function renderActiveTodoPanel() {
@@ -519,6 +607,7 @@ function renderActiveTodoPanel() {
         expandBtn.addEventListener('click', () => {
             agentTodoState.collapsed = false;
             agentTodoState.userCollapsedManually = false;
+            agentTodoState.userScrolledList = false;
             renderActiveTodoPanel();
         });
         actions.appendChild(expandBtn);
@@ -545,6 +634,11 @@ function renderActiveTodoPanel() {
         panel.replaceChildren(bar);
         return;
     }
+
+    const previousListEl = typeof panel.querySelector === 'function'
+        ? panel.querySelector('.askpage-todo-list')
+        : null;
+    const previousScrollTop = previousListEl ? (Number(previousListEl.scrollTop) || 0) : null;
 
     panel.classList.remove('is-compact');
     const card = document.createElement('div');
@@ -621,11 +715,32 @@ function renderActiveTodoPanel() {
         card.appendChild(steerBanner);
     }
 
+    const targetIndex = findAgentTodoScrollTargetIndex(items, phase);
+    const targetItem = targetIndex >= 0 ? items[targetIndex] : null;
+    const targetKey = targetItem ? `${phase}:${targetIndex}:${targetItem.status}:${targetItem.title}` : '';
+    const shouldPreserveUserScroll = Boolean(
+        previousListEl
+        && agentTodoState.userScrolledList
+        && targetKey === agentTodoState.lastScrollTargetKey
+    );
+    const shouldAutoScroll = targetIndex >= 0 && !shouldPreserveUserScroll;
+    agentTodoState.lastScrollTargetKey = targetKey;
+    if (shouldAutoScroll) {
+        agentTodoState.userScrolledList = false;
+    }
+
     const listEl = document.createElement('ol');
     listEl.className = 'askpage-todo-list';
-    items.forEach((item) => {
+    let targetRow = null;
+    items.forEach((item, index) => {
         const row = document.createElement('li');
         row.className = `askpage-todo-item is-${item.status.replace('_', '-')}`;
+        if (index === targetIndex) {
+            targetRow = row;
+            if (shouldAutoScroll) {
+                row.classList.add('is-scroll-target');
+            }
+        }
         row.dataset.status = item.status;
 
         const statusIcon = document.createElement('span');
@@ -642,6 +757,32 @@ function renderActiveTodoPanel() {
     });
     card.appendChild(listEl);
     panel.replaceChildren(card);
+
+    let lastProgrammaticScrollTop = 0;
+    if (typeof listEl.addEventListener === 'function') {
+        listEl.addEventListener('scroll', () => {
+            if (Math.abs((Number(listEl.scrollTop) || 0) - lastProgrammaticScrollTop) > 2) {
+                agentTodoState.userScrolledList = true;
+            }
+        }, { passive: true });
+    }
+
+    if (shouldAutoScroll && targetRow) {
+        const applyTargetScroll = () => {
+            lastProgrammaticScrollTop = scrollTodoRowIntoListView(listEl, targetRow);
+        };
+        applyTargetScroll();
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+                if ((typeof panel.contains !== 'function' || panel.contains(listEl)) && !agentTodoState.userScrolledList) {
+                    applyTargetScroll();
+                }
+            });
+        }
+    } else if (shouldPreserveUserScroll && previousScrollTop !== null) {
+        lastProgrammaticScrollTop = previousScrollTop;
+        listEl.scrollTop = previousScrollTop;
+    }
 }
 
 function getActiveAskTaskButtonMode(inputValue = null) {

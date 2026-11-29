@@ -197,6 +197,47 @@
         }));
     }
 
+    function findTodoScrollTargetIndex(items = [], phase = 'running') {
+        if (!Array.isArray(items) || !items.length) {
+            return -1;
+        }
+        const inProgressIndex = items.findIndex((item) => item?.status === TODO_STATUS.IN_PROGRESS);
+        if (inProgressIndex >= 0) {
+            return inProgressIndex;
+        }
+        if (phase === 'stopped') {
+            const stoppedIndex = items.findIndex((item) => item?.status === TODO_STATUS.STOPPED);
+            if (stoppedIndex >= 0) {
+                return stoppedIndex;
+            }
+        }
+        if (phase === 'running') {
+            const pendingIndex = items.findIndex((item) => item?.status === TODO_STATUS.PENDING);
+            if (pendingIndex >= 0) {
+                return pendingIndex;
+            }
+            for (let i = items.length - 1; i >= 0; i--) {
+                if (items[i]?.status === TODO_STATUS.COMPLETED) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    function computeTodoScrollTop({ itemTop = 0, itemHeight = 0, containerHeight = 0, scrollHeight = 0 } = {}) {
+        const safeContainerHeight = Math.max(0, Number(containerHeight) || 0);
+        const safeScrollHeight = Math.max(0, Number(scrollHeight) || 0);
+        const maxScrollTop = Math.max(0, safeScrollHeight - safeContainerHeight);
+        if (safeContainerHeight <= 0 || maxScrollTop <= 0) {
+            return 0;
+        }
+        const safeItemTop = Math.max(0, Number(itemTop) || 0);
+        const safeItemHeight = Math.max(0, Number(itemHeight) || 0);
+        const centered = Math.round(safeItemTop - Math.max(0, (safeContainerHeight - safeItemHeight) / 2));
+        return Math.max(0, Math.min(maxScrollTop, centered));
+    }
+
     function createSteerBuffer() {
         const queue = [];
 
@@ -309,6 +350,8 @@
         normalizeTodoItems,
         computeTodoSummary,
         finalizeTodoItemsOnTaskEnd,
+        findTodoScrollTargetIndex,
+        computeTodoScrollTop,
         createSteerBuffer,
         buildSteerPromptPayload,
         buildSkippedBySteerToolResult

@@ -2859,6 +2859,7 @@
 }
 
 .askpage-todo-list {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2899,6 +2900,10 @@
 
 .askpage-todo-item.is-stopped {
   color: #fcd34d;
+}
+
+.askpage-todo-item.is-scroll-target {
+  scroll-initial-target: nearest;
 }
 
 .askpage-todo-item-title {

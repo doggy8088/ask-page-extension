@@ -49,6 +49,8 @@ function getLocalizedText(key, substitutions = {}) {
         normalizeTodoItems,
         computeTodoSummary,
         finalizeTodoItemsOnTaskEnd,
+        findTodoScrollTargetIndex,
+        computeTodoScrollTop,
         createSteerBuffer,
         buildSteerPromptPayload,
         buildSkippedBySteerToolResult,
@@ -130,6 +132,39 @@ function getLocalizedText(key, substitutions = {}) {
     assert.strictEqual(skippedResult.id, 'call_2');
     assert.strictEqual(skippedResult.skippedBySteer, true);
     assert.strictEqual(skippedResult.result.skipped, true);
+
+    // 捲動目標優先順序：in_progress > stopped > pending (running) > 最後一項 completed (running) > completed phase (-1)
+    assert.strictEqual(findTodoScrollTargetIndex([], 'running'), -1);
+    assert.strictEqual(findTodoScrollTargetIndex([
+        { title: '1', status: TODO_STATUS.COMPLETED },
+        { title: '2', status: TODO_STATUS.IN_PROGRESS },
+        { title: '3', status: TODO_STATUS.PENDING }
+    ], 'running'), 1);
+    assert.strictEqual(findTodoScrollTargetIndex([
+        { title: '1', status: TODO_STATUS.COMPLETED },
+        { title: '2', status: TODO_STATUS.STOPPED },
+        { title: '3', status: TODO_STATUS.PENDING }
+    ], 'stopped'), 1);
+    assert.strictEqual(findTodoScrollTargetIndex([
+        { title: '1', status: TODO_STATUS.COMPLETED },
+        { title: '2', status: TODO_STATUS.PENDING }
+    ], 'running'), 1);
+    assert.strictEqual(findTodoScrollTargetIndex([
+        { title: '1', status: TODO_STATUS.COMPLETED },
+        { title: '2', status: TODO_STATUS.COMPLETED },
+        { title: '3', status: TODO_STATUS.COMPLETED }
+    ], 'running'), 2);
+    assert.strictEqual(findTodoScrollTargetIndex([
+        { title: '1', status: TODO_STATUS.COMPLETED },
+        { title: '2', status: TODO_STATUS.COMPLETED }
+    ], 'completed'), -1);
+
+    // 捲動位置置中與邊界夾限
+    assert.strictEqual(computeTodoScrollTop({ itemTop: 60, itemHeight: 28, containerHeight: 176, scrollHeight: 160 }), 0);
+    assert.strictEqual(computeTodoScrollTop({ itemTop: 0, itemHeight: 28, containerHeight: 176, scrollHeight: 284 }), 0);
+    assert.strictEqual(computeTodoScrollTop({ itemTop: 192, itemHeight: 28, containerHeight: 176, scrollHeight: 284 }), 108);
+    assert.strictEqual(computeTodoScrollTop({ itemTop: 120, itemHeight: 28, containerHeight: 176, scrollHeight: 400 }), 46);
+    assert.strictEqual(computeTodoScrollTop({ itemTop: 120, itemHeight: 220, containerHeight: 176, scrollHeight: 400 }), 120);
 }
 
 // ============================================================================
@@ -572,8 +607,157 @@ function getLocalizedText(key, substitutions = {}) {
         assert.match(secondInput[secondInput.length - 1].content[0].text, /改成只取前 3 筆/);
     }
 
+    // 5. TODO 清單自動捲動：進行中步驟置中、尊重手動捲動、切換下一步後重新自動捲動
+    {
+        function createFakeTodoDom() {
+            const createElement = (tagName) => {
+                const listeners = new Map();
+                const el = {
+                    tagName: tagName.toUpperCase(),
+                    className: '',
+                    classList: createFakeClassList(),
+                    dataset: {},
+                    style: {},
+                    children: [],
+                    hidden: false,
+                    textContent: '',
+                    innerHTML: '',
+                    title: '',
+                    _scrollTop: 0,
+                    _attrs: {},
+                    clientHeight: 0,
+                    scrollHeight: 0,
+                    offsetTop: 0,
+                    offsetHeight: 28,
+                    setAttribute(name, value) { this._attrs[name] = String(value); },
+                    getAttribute(name) { return this._attrs[name]; },
+                    appendChild(child) {
+                        this.children.push(child);
+                        child.parentNode = this;
+                        if (this.className === 'askpage-todo-list') {
+                            const index = this.children.length - 1;
+                            child.offsetTop = index * 32;
+                            child.offsetHeight = 28;
+                            this.clientHeight = 176;
+                            this.scrollHeight = Math.max(0, this.children.length * 32 - 4);
+                        }
+                        return child;
+                    },
+                    replaceChildren(...nodes) {
+                        this.children = [];
+                        nodes.forEach((node) => this.appendChild(node));
+                    },
+                    addEventListener(type, handler) {
+                        if (!listeners.has(type)) { listeners.set(type, []); }
+                        listeners.get(type).push(handler);
+                    },
+                    dispatchEvent(event) {
+                        (listeners.get(event.type) || []).forEach((fn) => fn(event));
+                    },
+                    querySelector(selector) {
+                        if (selector !== '.askpage-todo-list') {
+                            return null;
+                        }
+                        const stack = [...this.children];
+                        while (stack.length) {
+                            const node = stack.shift();
+                            if (node.className === 'askpage-todo-list') {
+                                return node;
+                            }
+                            if (Array.isArray(node.children)) {
+                                stack.push(...node.children);
+                            }
+                        }
+                        return null;
+                    },
+                    contains(target) {
+                        if (target === this) { return true; }
+                        const stack = [...this.children];
+                        while (stack.length) {
+                            const node = stack.shift();
+                            if (node === target) { return true; }
+                            if (Array.isArray(node.children)) {
+                                stack.push(...node.children);
+                            }
+                        }
+                        return false;
+                    }
+                };
+                Object.defineProperty(el, 'scrollTop', {
+                    get() { return this._scrollTop; },
+                    set(val) { this._scrollTop = Number(val) || 0; }
+                });
+                return el;
+            };
+
+            const panel = createElement('div');
+            panel.id = 'askpage-todo-panel';
+            return {
+                panel,
+                document: { createElement }
+            };
+        }
+
+        const { panel, document: fakeDoc } = createFakeTodoDom();
+        const rafQueue = [];
+        const scrollSandbox = {
+            console,
+            AskPageAgentProgress: agentProgress,
+            document: fakeDoc,
+            getLocalizedText,
+            getActiveDialogElementById: (id) => (id === 'askpage-todo-panel' ? panel : null),
+            requestAnimationFrame: (cb) => {
+                rafQueue.push(cb);
+                return rafQueue.length;
+            }
+        };
+        scrollSandbox.globalThis = scrollSandbox;
+        vm.createContext(scrollSandbox);
+        vm.runInContext(`
+        let activeAskTask = { id: 1 };
+        ${sliceSource('function createEmptyAgentTodoState()', 'function getActiveAskTaskButtonMode(')}
+        this.applyAgentTodoUpdate = applyAgentTodoUpdate;
+        this.markTodoPanelAdjustingForSteer = markTodoPanelAdjustingForSteer;
+        this.renderActiveTodoPanel = renderActiveTodoPanel;
+        `, scrollSandbox, { filename: 'content.js' });
+
+        const makeNineItems = (activeIdx) => Array.from({ length: 9 }, (_, i) => ({
+            title: `步驟 ${i + 1}`,
+            status: i < activeIdx ? 'completed' : (i === activeIdx ? 'in_progress' : 'pending')
+        }));
+
+        // 5a. 第 7 項 (index 6, offsetTop 192) 應被標記為 is-scroll-target 且自動捲動至置中 (maxScrollTop 108)
+        scrollSandbox.applyAgentTodoUpdate(makeNineItems(6), scrollSandbox.activeAskTask);
+        const listEl1 = panel.querySelector('.askpage-todo-list');
+        assert.ok(listEl1);
+        assert.strictEqual(listEl1.children[6].classList.contains('is-scroll-target'), true);
+        assert.strictEqual(listEl1.children[0].classList.contains('is-scroll-target'), false);
+        assert.strictEqual(listEl1.scrollTop, 108, '長清單進行到第 7 項時應自動捲動讓目前步驟進入可視範圍');
+
+        // 5b. 使用者手動向上捲回頂部後，若仍停留在同一進行中步驟並重繪（例如顯示 Steer 橫幅），應保留使用者的 scrollTop
+        listEl1.scrollTop = 0;
+        listEl1.dispatchEvent({ type: 'scroll' });
+        scrollSandbox.markTodoPanelAdjustingForSteer(scrollSandbox.activeAskTask);
+        const listEl2 = panel.querySelector('.askpage-todo-list');
+        assert.strictEqual(listEl2.scrollTop, 0, '同一步驟下重繪應尊重使用者手動捲動位置');
+        assert.strictEqual(listEl2.children[6].classList.contains('is-scroll-target'), false);
+
+        // 5c. 推進到第 8 項 (index 7) 時應重置手動鎖定並重新自動捲動到新的進行中步驟
+        scrollSandbox.applyAgentTodoUpdate(makeNineItems(7), scrollSandbox.activeAskTask);
+        const listEl3 = panel.querySelector('.askpage-todo-list');
+        assert.strictEqual(listEl3.children[7].classList.contains('is-scroll-target'), true);
+        assert.strictEqual(listEl3.scrollTop, 108, '切換到下一個進行中步驟應重新自動捲動到可視範圍');
+
+        // 執行排隊的 requestAnimationFrame 回呼確認不會拋錯
+        while (rafQueue.length) {
+            rafQueue.shift()();
+        }
+    }
+
     // 確認 CSS 規則齊備
     assert.match(styleSheet, /#askpage-todo-panel\b/);
+    assert.match(styleSheet, /\.askpage-todo-list\s*\{[^}]*position:\s*relative;/);
+    assert.match(styleSheet, /\.askpage-todo-item\.is-scroll-target\s*\{[^}]*scroll-initial-target:\s*nearest;/);
     assert.match(styleSheet, /#gemini-qna-btn\.askpage-submit-steer\b/);
     assert.match(styleSheet, /\.askpage-steer-badge\b/);
 
