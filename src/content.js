@@ -3469,6 +3469,28 @@ function getMegaMenuSecondStep(capability) {
     return capability.kind === 'budget' ? 'slider' : 'levels';
 }
 
+// 最近一次繪製的提供者與模型；回到頁面焦點時用來判斷設定頁是否已改過。
+let renderedProviderModelSignature = '';
+
+function getProviderModelSignature(activeConfig) {
+    return `${activeConfig?.id || ''}\u0000${activeConfig?.activeModel || ''}`;
+}
+
+// 設定頁可能在別的頁籤改了提供者模型；對話框開著時重讀設定，只有變更才重繪。
+async function syncProviderDisplayWithStoredSettings() {
+    if (!getActiveDialogOverlay()) {
+        return false;
+    }
+
+    const activeConfig = await getActiveProviderConfig();
+    if (getProviderModelSignature(activeConfig) === renderedProviderModelSignature) {
+        return false;
+    }
+
+    await updateProviderDisplay();
+    return true;
+}
+
 // Update provider display in dialog
 async function updateProviderDisplay() {
     const activeConfig = await getActiveProviderConfig();
@@ -3481,6 +3503,8 @@ async function updateProviderDisplay() {
         displayName = getProviderDialogDisplayName(activeConfig);
         model = activeConfig.activeModel;
     }
+
+    renderedProviderModelSignature = getProviderModelSignature(activeConfig);
 
     if (questionInput) {
         questionInput.placeholder = getLocalizedText('inputUsingProvider', {
@@ -9208,6 +9232,8 @@ async function createDialog() {
         clearDialogDimTimer();
         window.removeEventListener('keydown', escapeKeyListener, true);
         window.removeEventListener('keydown', clearShortcutListener, true);
+        window.removeEventListener('focus', syncProviderOnFocus);
+        document.removeEventListener('visibilitychange', syncProviderOnFocus);
         shadowRoot.removeEventListener('keydown', escapeKeyListener, true);
         shadowRoot.removeEventListener('keydown', clearShortcutListener, true);
         dialogKeyIsolation?.clearTargetResolver(resolveDialogKeyTarget);
@@ -9327,6 +9353,26 @@ async function createDialog() {
     };
     window.addEventListener('keydown', clearShortcutListener, true);
     shadowRoot.addEventListener('keydown', clearShortcutListener, true);
+
+    // 使用者可能切到設定頁改提供者模型再切回本頁；回到焦點時比對設定，有變更就同步標題列與推理強度。
+    let providerSyncInFlight = false;
+    const syncProviderOnFocus = async () => {
+        if (providerSyncInFlight || document.visibilityState === 'hidden') {
+            return;
+        }
+        providerSyncInFlight = true;
+        try {
+            if (await syncProviderDisplayWithStoredSettings()) {
+                closeModelMegaMenu();
+            }
+        } catch (error) {
+            console.warn('[AskPage] Failed to sync provider settings on focus:', error);
+        } finally {
+            providerSyncInFlight = false;
+        }
+    };
+    window.addEventListener('focus', syncProviderOnFocus);
+    document.addEventListener('visibilitychange', syncProviderOnFocus);
 
     promptHistory = JSON.parse(await getValue(PROMPT_HISTORY_STORAGE, '[]'));
     historyIndex = promptHistory.length;
