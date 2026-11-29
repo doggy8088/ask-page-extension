@@ -390,7 +390,7 @@ function toPlainValue(value) {
 
     assert.doesNotMatch(contentScript, /cachedContents|explicitCacheName|geminiCacheEntries/);
     // 工具迴圈可能只為技能開啟；頁面工具與 google_search 判斷仍以代理模式為準。
-    assert.match(contentScript, /const tools = getGeminiToolDefinitions\(selectedModel, agentModeEnabled, googleSearchEnabled, includeSkillTools\)/);
+    assert.match(contentScript, /const tools = getGeminiToolDefinitions\(\n\s+selectedModel,\n\s+includeLearnTools \? false : agentModeEnabled,\n\s+googleSearchEnabled,\n\s+includeLearnTools \? false : includeSkillTools,\n\s+includeLearnTools\n\s+\)/);
     assert.match(contentScript, /\.\.\.buildGeminiConversationSteps\(\)/);
     assert.match(contentScript, /delete fallbackRequestBody\.prompt_cache_key/);
 

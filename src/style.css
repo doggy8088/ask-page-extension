@@ -3260,6 +3260,176 @@
   font-weight: 700;
 }
 
+/* --------------------------------------------------
+    /learn 技能草稿卡
+    模型只產生草稿；使用者按下「建立技能」才會寫入技能管理。
+-------------------------------------------------- */
+#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft {
+  padding: 14px 16px;
+  background: #f6f8ff;
+  border-color: #d8dff5;
+  border-left-color: #3949ab;
+  box-shadow: none;
+}
+
+#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft p,
+#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft li,
+#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft dd {
+  color: #28325c;
+  font-weight: 400;
+}
+
+.askpage-learn-card {
+  display: grid;
+  gap: 10px;
+  color: #28325c;
+  font-weight: 400;
+}
+
+.askpage-learn-card-heading {
+  color: #26326b;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.askpage-learn-card-subtitle {
+  margin-top: -6px;
+  color: #7c8cbf;
+  font-size: 12px;
+}
+
+.askpage-learn-card-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.askpage-learn-card-fields dt {
+  color: #7c8cbf;
+  white-space: nowrap;
+}
+
+.askpage-learn-card-fields dd {
+  margin: 0;
+  color: #28325c;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.askpage-learn-card-description {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.askpage-learn-card-body {
+  background: #ffffff;
+  border: 1px solid #dde3f5;
+  border-radius: 8px;
+}
+
+.askpage-learn-card-body summary {
+  padding: 6px 10px;
+  color: #45539a;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.askpage-learn-card-body pre {
+  margin: 0;
+  padding: 8px 10px 10px;
+  border-top: 1px solid #e8ecfa;
+  color: #3b4568;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.askpage-learn-card-evidence {
+  color: #7c8cbf;
+  font-size: 12px;
+}
+
+.askpage-learn-card-evidence-title {
+  font-weight: 600;
+}
+
+.askpage-learn-card-evidence ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.askpage-learn-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.askpage-learn-card-button {
+  padding: 6px 14px;
+  background: #ffffff;
+  border: 1px solid #cdd6ee;
+  border-radius: 8px;
+  color: #3b4568;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.askpage-learn-card-button:hover:not(:disabled) {
+  background: #eef1ff;
+  border-color: #b9c5ea;
+}
+
+.askpage-learn-card-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.askpage-learn-card-primary {
+  background: #3949ab;
+  border-color: #3949ab;
+  color: #ffffff;
+}
+
+.askpage-learn-card-primary:hover:not(:disabled) {
+  background: #303f9f;
+  border-color: #303f9f;
+}
+
+.askpage-learn-card-status {
+  color: #45539a;
+  font-size: 12.5px;
+}
+
+.askpage-learn-card-status[data-state="success"] {
+  color: #1b5e20;
+}
+
+.askpage-learn-card-status[data-state="error"] {
+  color: #b3261e;
+}
+
+.askpage-learn-card--created .askpage-learn-card-body,
+.askpage-learn-card--discarded .askpage-learn-card-body,
+.askpage-learn-card--discarded .askpage-learn-card-description {
+  opacity: 0.6;
+}
+
+@media (max-width: 720px) {
+  .askpage-learn-card-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .askpage-learn-card-fields dt {
+    white-space: normal;
+  }
+}
+
 @media (max-width: 720px) {
   #gemini-qna-dialog {
     width: calc(100vw - 18px);

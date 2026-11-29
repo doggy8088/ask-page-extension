@@ -230,6 +230,8 @@
 
     globalThis.AskPageDebug = Object.freeze({
         ready, record, registerSecret, exportData,
+        // /learn 的軌跡收集器需要同一套脫敏規則；對外公開唯讀參考，不改變既有 debug 紀錄行為。
+        redactText,
         recordTrace(...args) {
             try {
                 recordTrace(...args);

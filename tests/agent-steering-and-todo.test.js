@@ -888,6 +888,7 @@ function getLocalizedText(key, substitutions = {}) {
             isOpenAIStyleRetriableEmptyResponse: () => false,
             planOpenAIStyleEmptyResponseRetry: () => 'retry-empty',
             buildOpenAIStyleEmptyResponseMessage: () => 'empty',
+            collectLearnTrace() {},
             isLikelyToolUnsupportedError: () => false,
             sendRequestWithPromptCacheKeyFallback: async (sendFn, body, _onRetry, handlers) => await sendFn(body, _onRetry, handlers),
             executeToolCalls: async (calls, _onStatus, _ctx, onResult) => calls.map((call) => {

@@ -234,7 +234,7 @@ const autoSkills = Skills.getAutoSkills(skills);
     const initialUseToolsLines = [...contentSource.matchAll(/initialUseTools: (agentModeEnabled[^,\n]*)/g)].map((match) => match[1]);
     assert.strictEqual(initialUseToolsLines.length, 4, 'OpenAI、Azure、相容端點、Anthropic 四個呼叫端');
     initialUseToolsLines.forEach((line) => assert.match(line, /\|\| hasAutoSkills\(\)$/, `有自動技能時開啟工具：${line}`));
-    assert.match(contentSource, /enableTools: agentModeEnabled \|\| skillToolsEnabled,\n\s+agentModeEnabled,\n\s+includeSkillTools: skillToolsEnabled,/);
+    assert.match(contentSource, /enableTools: learnMode \? true : \(agentModeEnabled \|\| skillToolsEnabled\),\n\s+agentModeEnabled,\n\s+includeSkillTools: learnMode \? false : skillToolsEnabled,\n\s+includeLearnTools: learnMode,/);
     const responsesBodies = [...contentSource.matchAll(/buildResponsesApiRequestBody\(messages, \{[^}]*\}/g)].map((match) => match[0]);
     assert.strictEqual(responsesBodies.length, 3);
     responsesBodies.forEach((body) => assert.match(body, /toolOptions/, 'Responses API 必須帶 toolOptions'));

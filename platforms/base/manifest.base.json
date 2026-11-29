@@ -49,6 +49,7 @@
         "lib/agent-progress.js",
         "agent-glow.js",
         "lib/debug-logger.js",
+        "lib/learn-context.js",
         "content.js"
       ]
     },

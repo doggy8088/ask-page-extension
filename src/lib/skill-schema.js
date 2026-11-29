@@ -30,7 +30,8 @@
     });
 
     // /screenshot、/agent 已不是技能，但仍保留為禁用的觸發名稱，避免使用者混淆。
-    const RESERVED_COMMANDS = Object.freeze(['/clear', '/summary', '/screenshot', '/agent']);
+    // /learn 是從工具軌跡產生技能的內建指令，同樣不可被自訂技能覆蓋。
+    const RESERVED_COMMANDS = Object.freeze(['/clear', '/summary', '/screenshot', '/agent', '/learn']);
 
     const ASKPAGE_METADATA_KEYS = Object.freeze({
         command: 'askpage-command',

@@ -856,6 +856,113 @@ function refreshClearConversationButton() {
     }
 }
 
+// ---------- /learn：目前頁面工作階段的工具軌跡 ----------
+// 只存在內容腳本記憶體：換頁、重新整理、重新載入擴充功能或清除對話都會消失，
+// 也刻意不寫入 chrome.storage.session / local。真正的「保存」只有使用者按下
+// 草稿卡的「建立技能」時才會發生。
+let learnTraceStore = null;
+let activeLearnTaskId = null;
+const learnDrafts = new Map();
+let learnDraftSequence = 0;
+
+function getLearnTraceStore() {
+    const library = globalThis.AskPageLearnContext;
+    if (!library) {
+        return null;
+    }
+    if (!learnTraceStore) {
+        learnTraceStore = library.createTraceStore({
+            pageUrl: getCurrentPageUrl(),
+            now: Date.now()
+        });
+    }
+    return learnTraceStore;
+}
+
+function resetLearnTraceStore() {
+    if (learnTraceStore) {
+        globalThis.AskPageLearnContext?.resetTraceStore?.(learnTraceStore);
+    }
+    learnDrafts.clear();
+    activeLearnTaskId = null;
+}
+
+// 收集器永遠不拋錯：軌跡只是加分項，不能影響對話本身。
+function collectLearnTrace(traceEvent) {
+    const library = globalThis.AskPageLearnContext;
+    const store = getLearnTraceStore();
+    if (!library || !store || activeLearnTaskId === null || !traceEvent) {
+        return;
+    }
+    try {
+        if (traceEvent.type === 'tool-call') {
+            library.recordToolCalls(store, activeLearnTaskId, {
+                round: traceEvent.round,
+                toolCalls: traceEvent.toolCalls || []
+            });
+        } else if (traceEvent.type === 'tool-result') {
+            library.recordToolResults(store, activeLearnTaskId, {
+                round: traceEvent.round,
+                toolResults: traceEvent.toolResults || []
+            });
+        }
+    } catch (error) {
+        console.warn('[AskPage] Failed to record learn trace:', error);
+    }
+}
+
+function isLearnModeEnabled(task) {
+    return Boolean(task && task.learnMode === true);
+}
+
+// 內容腳本唯一會寫入 ASKPAGE_SKILLS 的地方：只有使用者按下草稿卡的「建立技能」才會走到這裡。
+// 設定頁的 saveSkills 寫的是陣列（不是 JSON 字串），這裡必須一致。
+async function createSkillFromLearnDraft(draft) {
+    const library = getSkillsLibrary();
+    if (!library || !draft) {
+        return { ok: false, reason: 'skills-library-unavailable' };
+    }
+    try {
+        const stored = await chrome.storage.local.get([library.SKILLS_STORAGE_KEY]);
+        const raw = stored?.[library.SKILLS_STORAGE_KEY];
+        const existing = library.normalizeSkills(Array.isArray(raw) ? raw : []);
+
+        const command = library.normalizeSkillCommand(draft.command);
+        // 寫入前重讀：設定頁可能在這段期間新增了同一個觸發名稱。
+        if (library.findSkillByCommand(existing, command, { includeDisabled: true })
+            || library.findSkillByName(existing, draft.name, { includeDisabled: true })) {
+            return { ok: false, reason: 'conflict' };
+        }
+
+        const name = library.makeUniqueSkillName(
+            library.slugifySkillName(draft.name || command),
+            existing.map((skill) => skill.name)
+        );
+        const skill = library.normalizeSkill({
+            name,
+            command,
+            description: draft.description,
+            instructions: draft.instructions,
+            invocation: draft.invocation,
+            enabled: true,
+            userInvocable: true,
+            askpage: {
+                mode: draft.mode,
+                urlPrefix: draft.urlPrefix
+            }
+        });
+        if (!skill) {
+            return { ok: false, reason: 'invalid' };
+        }
+        await chrome.storage.local.set({ [library.SKILLS_STORAGE_KEY]: [...existing, skill] });
+        // chrome.storage.onChanged 會讓技能快取失效，/ 自動完成下一次就會看到新技能。
+        return { ok: true, skill };
+    } catch (error) {
+        console.error('[AskPage] Failed to save learned skill:', error);
+        return { ok: false, reason: 'storage-failed', error: error?.message || String(error) };
+    }
+}
+
 function beginAskTask() {
     if (activeAskTask) {
         return null;
@@ -7641,6 +7748,8 @@ function clearConversationHistory() {
     resetAgentSnapshotRefRegistry();
     setAgentSnapshotSelectionRange(null);
     clearAgentTodoState();
+    // 清除對話等於結束這次頁面工作階段，/learn 的軌跡與草稿一起丟掉。
+    resetLearnTraceStore();
     refreshClearConversationButton();
 }
 
@@ -8414,6 +8523,7 @@ async function createDialog() {
         if (isSummarySkillEnabled()) {
             builtInCommands.push({ cmd: '/summary', desc: getLocalizedText('commandSummaryPage'), template: summaryTemplate, hasVariables: extractTemplateVariables(summaryTemplate, builtinValues).length > 0, showVariableLabels: summaryShowVariableLabels === true, autoSubmit: summaryAutoSubmit === true });
         }
+        builtInCommands.push({ cmd: '/learn', desc: getLocalizedText('commandLearnSkills') });
 
         const customCommandsForIntellisense = getUserInvocableSkills().map((skill) => {
             const description = getSkillsLibrary().getSkillDescription(skill);
@@ -8936,6 +9046,7 @@ async function createDialog() {
         if (options.summaryEnabled !== false) {
             lines.push(`- /summary - ${getLocalizedText('commandSummaryPage')}`);
         }
+        lines.push(`- /learn - ${getLocalizedText('commandLearnSkills')}`);
         return `**${getLocalizedText('builtInSkillsCopyHeading')}**\n${lines.join('\n')}`;
     }
 
@@ -9002,6 +9113,7 @@ async function createDialog() {
                     <ul class="askpage-usage-command-list">
                         ${createUsageCommandHtml('/clear', getLocalizedText('clearHistoryShortcut'))}
                         ${options.summaryEnabled !== false ? createUsageCommandHtml('/summary', getLocalizedText('commandSummaryPage')) : ''}
+                        ${createUsageCommandHtml('/learn', getLocalizedText('commandLearnSkills'))}
                     </ul>
                 </div>
                 ${customCommandItems}
@@ -9096,6 +9208,13 @@ async function createDialog() {
                     console.error('[AskPage] Failed to open options page:', error);
                     appendMessage('assistant', getLocalizedText('openOptionsFailedMessage'));
                 }
+            });
+        });
+        container.querySelectorAll('[data-askpage-learn-action]').forEach((element) => {
+            element.addEventListener('click', async (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                await handleLearnCardAction(element.getAttribute('data-askpage-learn-action'), element);
             });
         });
     }
@@ -10082,6 +10201,156 @@ async function createDialog() {
         input.focus();
     }
 
+    // ---------- /learn 的技能草稿卡 ----------
+
+    function getLearnDraftModeText(mode) {
+        if (mode === 'agent') {
+            return getLocalizedText('modeAgent');
+        }
+        if (mode === 'inquiry') {
+            return getLocalizedText('modeInquiry');
+        }
+        return getLocalizedText('modeUnspecified');
+    }
+
+    // 卡片上的每一個字都來自模型輸出，一律先 escapeHtml。
+    function buildLearnDraftCardHtml(draft) {
+        const fields = [
+            [getLocalizedText('learnDraftCommandLabel'), `<code>${escapeHtml(draft.command)}</code>`],
+            [getLocalizedText('learnDraftNameLabel'), escapeHtml(draft.name)],
+            [getLocalizedText('learnDraftModeLabel'), escapeHtml(getLearnDraftModeText(draft.mode))],
+            [getLocalizedText('learnDraftScopeLabel'), escapeHtml(draft.urlPrefix || getLocalizedText('learnDraftScopeAll'))]
+        ];
+        const fieldHtml = fields
+            .map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${value}</dd>`)
+            .join('');
+        const evidenceHtml = (Array.isArray(draft.evidence) ? draft.evidence : [])
+            .slice(0, 6)
+            .map((item) => {
+                const round = item.round ? ` · R${escapeHtml(String(item.round))}` : '';
+                const reason = item.reason ? ` — ${escapeHtml(item.reason)}` : '';
+                return `<li>#${escapeHtml(String(item.taskId))}${round}${reason}</li>`;
+            })
+            .join('');
+        const evidenceSection = evidenceHtml
+            ? `<div class="askpage-learn-card-evidence"><span class="askpage-learn-card-evidence-title">${escapeHtml(getLocalizedText('learnDraftEvidenceLabel'))}</span><ul>${evidenceHtml}</ul></div>`
+            : '';
+
+        return `
+            <div class="askpage-learn-card" data-askpage-learn-card="true" data-askpage-learn-draft-id="${escapeHtml(draft.draftId)}">
+                <div class="askpage-learn-card-heading">${escapeHtml(getLocalizedText('learnDraftCardTitle'))}</div>
+                <div class="askpage-learn-card-subtitle">${escapeHtml(getLocalizedText('learnDraftCardSubtitle'))}</div>
+                <dl class="askpage-learn-card-fields">${fieldHtml}</dl>
+                <p class="askpage-learn-card-description">${escapeHtml(draft.description)}</p>
+                <details class="askpage-learn-card-body">
+                    <summary>${escapeHtml(getLocalizedText('learnDraftCardBodyLabel'))}</summary>
+                    <pre>${escapeHtml(draft.instructions)}</pre>
+                </details>
+                ${evidenceSection}
+                <div class="askpage-learn-card-actions">
+                    <button type="button" class="askpage-learn-card-button askpage-learn-card-primary" data-askpage-learn-action="create">${escapeHtml(getLocalizedText('learnDraftCreateButton'))}</button>
+                    <button type="button" class="askpage-learn-card-button" data-askpage-learn-action="edit">${escapeHtml(getLocalizedText('learnDraftEditButton'))}</button>
+                    <button type="button" class="askpage-learn-card-button" data-askpage-learn-action="discard">${escapeHtml(getLocalizedText('learnDraftDiscardButton'))}</button>
+                </div>
+                <div class="askpage-learn-card-status" hidden></div>
+            </div>
+        `;
+    }
+
+    // 任務結束後才貼卡片：串流途中貼會打斷版面，而且草稿可能還在更新。
+    function postLearnDraftCard(task) {
+        const session = task && task.learnSession;
+        const draft = session && session.draft;
+        if (!draft || session.draftPosted) {
+            return;
+        }
+        session.draftPosted = true;
+        if (!canUpdateAskTaskUi(task)) {
+            return;
+        }
+        const renderedHtml = buildLearnDraftCardHtml(draft);
+        appendPersistentMessage('assistant', `${getLocalizedText('learnDraftCardTitle')} ${draft.command}`, {
+            renderedHtml,
+            suppressCopyButton: true,
+            extraClassName: 'askpage-msg-learn-draft',
+            autoScrollMode: 'bottom'
+        }, {
+            renderedHtml,
+            includeInModelContext: false
+        });
+    }
+
+    async function handleLearnCardAction(action, element) {
+        const card = element.closest('[data-askpage-learn-card]');
+        if (!card) {
+            return;
+        }
+        const draftId = card.getAttribute('data-askpage-learn-draft-id') || '';
+        const draft = learnDrafts.get(draftId);
+        const statusElement = card.querySelector('.askpage-learn-card-status');
+        const showStatus = (text, state) => {
+            if (!statusElement) {
+                return;
+            }
+            statusElement.hidden = false;
+            statusElement.textContent = text;
+            statusElement.dataset.state = state || 'info';
+        };
+        const disableAllButEdit = () => {
+            card.querySelectorAll('[data-askpage-learn-action]').forEach((button) => {
+                if (button.getAttribute('data-askpage-learn-action') !== 'edit') {
+                    button.disabled = true;
+                }
+            });
+        };
+
+        if (action === 'edit') {
+            try {
+                await requestOpenOptionsPage('commands');
+            } catch (error) {
+                console.error('[AskPage] Failed to open options page:', error);
+                showStatus(getLocalizedText('openOptionsFailedMessage'), 'error');
+            }
+            return;
+        }
+
+        if (action === 'discard') {
+            learnDrafts.delete(draftId);
+            card.classList.add('askpage-learn-card--discarded');
+            disableAllButEdit();
+            showStatus(getLocalizedText('learnDraftDiscardMessage'), 'info');
+            return;
+        }
+
+        if (action !== 'create' || !draft) {
+            return;
+        }
+        if (card.dataset.askpageLearnBusy === 'true') {
+            return;
+        }
+        card.dataset.askpageLearnBusy = 'true';
+
+        const result = await createSkillFromLearnDraft(draft);
+        if (result.ok) {
+            learnDrafts.delete(draftId);
+            card.classList.add('askpage-learn-card--created');
+            disableAllButEdit();
+            card.querySelectorAll('[data-askpage-learn-action="edit"]').forEach((button) => {
+                button.disabled = true;
+            });
+            showStatus(getLocalizedText('learnDraftCreatedMessage', { command: result.skill.command }), 'success');
+        } else if (result.reason === 'conflict') {
+            // 衝突時保留「在設定頁調整」，讓使用者自己決定怎麼處理既有技能。
+            disableAllButEdit();
+            showStatus(getLocalizedText('learnDraftConflictMessage', { command: draft.command }), 'error');
+        } else {
+            showStatus(getLocalizedText('learnDraftSaveFailedMessage', {
+                error: result.error || result.reason || 'unknown'
+            }), 'error');
+        }
+        delete card.dataset.askpageLearnBusy;
+    }
+
     async function handleAsk() {
         async function resolveSubmissionPayload(rawQuestion, rawImages = [], { allowModeSwitch = true, signal = null } = {}) {
             let question = rawQuestion;
@@ -10095,6 +10364,39 @@ async function createDialog() {
 
             // 「/技能名稱 補充文字」：以第一個空白前的名稱比對技能，補充文字依序填入變數或接在提示詞最後面
             const { command: invokedCommand, args: skillArgs } = splitSkillInvocation(question);
+
+            // /learn：讀取本次頁面工作階段的工具軌跡，讓模型整理成技能草稿。
+            // 沒有軌跡就直接回覆，不消耗模型額度；有軌跡時把內部提示詞當 question，
+            // 使用者原文留給畫面與 ↑ 歷史使用，任務結束後再把該回合還原成原文。
+            if (invokedCommand === '/learn') {
+                if (typeof AskPageI18n !== 'undefined') {
+                    await AskPageI18n.ready;
+                }
+                const learnLibrary = globalThis.AskPageLearnContext;
+                const learnStore = getLearnTraceStore();
+                const learnSummary = learnLibrary
+                    ? learnLibrary.summarizeStore(learnStore)
+                    : { taskCount: 0, eventCount: 0 };
+                if (!learnLibrary || !learnSummary.taskCount || !learnSummary.eventCount) {
+                    appendMessage('user', rawQuestion);
+                    appendMessage('assistant', getLocalizedText('learnNoTraceMessage'));
+                    clearInputContextImages();
+                    setInputValue('', { resetToSingleLine: true });
+                    input.focus();
+                    return null;
+                }
+                return {
+                    question: learnLibrary.buildLearnPrompt(learnStore, {
+                        focus: skillArgs || '',
+                        existingSkills: getRuntimeSkills(),
+                        pageUrl: getCurrentPageUrl()
+                    }),
+                    displayedQuestion: rawQuestion,
+                    screenshotDataUrl: null,
+                    inputImageDataUrls: [],
+                    learnRequested: true
+                };
+            }
 
             if (invokedCommand === '/summary' && !isSummarySkillEnabled()) {
                 rejectDisabledSkill(invokedCommand);
@@ -10208,6 +10510,11 @@ async function createDialog() {
 
         let preresolvedPayload = null;
 
+        // /learn 的 question 是整份內部提示詞；↑ 歷史要留使用者原文。
+        function getPromptHistoryEntry(payload) {
+            return payload && payload.learnRequested ? payload.displayedQuestion : payload?.question;
+        }
+
         if (activeAskTask) {
             const runningTask = activeAskTask;
             if (rawQuestion === '/clear') {
@@ -10233,7 +10540,7 @@ async function createDialog() {
                 return;
             }
 
-            promptHistory.push(preresolvedPayload.question);
+            promptHistory.push(getPromptHistoryEntry(preresolvedPayload));
             if (promptHistory.length > 100) { promptHistory.shift(); }
             historyIndex = promptHistory.length;
             await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
@@ -10283,6 +10590,7 @@ async function createDialog() {
         if (!task) {
             return;
         }
+        let learnUserTurn = null;
 
         try {
             if (!preresolvedPayload) {
@@ -10304,7 +10612,7 @@ async function createDialog() {
                     return;
                 }
 
-                promptHistory.push(preresolvedPayload.question);
+                promptHistory.push(getPromptHistoryEntry(preresolvedPayload));
                 if (promptHistory.length > 100) { promptHistory.shift(); }
                 historyIndex = promptHistory.length;
                 await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
@@ -10312,8 +10620,14 @@ async function createDialog() {
 
             const { question, displayedQuestion, screenshotDataUrl, inputImageDataUrls } = preresolvedPayload;
             throwIfAskTaskCancelled(task);
+            if (preresolvedPayload.learnRequested) {
+                task.learnMode = true;
+                task.displayedQuestion = displayedQuestion;
+                task.learnSession = { draft: null };
+            }
             const activeSelectedText = getActiveSelectedText(capturedSelectedText);
             const userTurn = addConversationTurn('user', question, displayedQuestion, { screenshotDataUrl, inputImageDataUrls });
+            learnUserTurn = userTurn;
             appendMessage('user', displayedQuestion, {
                 screenshotDataUrl,
                 inputImageDataUrls,
@@ -10336,6 +10650,12 @@ async function createDialog() {
                 }));
             }
         } finally {
+            // /learn 的回合內容是內部提示詞，任務結束後換回使用者原文，
+            // 避免下一輪把整份提示詞（含軌跡摘要）當成對話內容重送。
+            if (learnUserTurn && preresolvedPayload?.learnRequested) {
+                learnUserTurn.content = preresolvedPayload.displayedQuestion;
+            }
+            postLearnDraftCard(task);
             finishAskTask(task);
         }
     }
@@ -12747,6 +13067,8 @@ async function createDialog() {
         }
 
         globalThis.AskPageDebug?.recordTrace(providerLabel, traceEvent);
+        // /learn 的軌跡收集：與除錯紀錄分開，不受除錯開關影響，也不送給頁面。
+        collectLearnTrace(traceEvent);
 
         if (traceEvent.type === 'status') {
             traceReporter.reportStatus(traceEvent.text);
@@ -15176,6 +15498,78 @@ async function createDialog() {
     }
 
     // 既有工具實作。治理層包在 executeToolCall 外層，這裡不自行判斷風險。
+    // ---------- /learn 的兩個工具 ----------
+
+    // 頁面預算：getModelToolResultText 會把工具結果再 JSON.stringify 一次，回傳字串中的
+    // 每個 " 都會變成 \"。以 1.4 倍膨脹係數加固定欄位開銷回推安全頁面大小。
+    function getLearnPageBudgetChars() {
+        const maxToolChars = Math.max(
+            MIN_TOOL_RESULT_MAX_CHARS,
+            Math.min(toolResultMaxChars, TOOL_RESULT_PREVIEW_MAX_CHARS)
+        );
+        return Math.max(400, Math.floor((maxToolChars - 1024) / 1.4));
+    }
+
+    function getLearnRuntimeSkills() {
+        return Array.isArray(skillsRuntime?.skills) ? skillsRuntime.skills : [];
+    }
+
+    function buildInspectLearningContextResult(toolArgs = {}) {
+        const library = globalThis.AskPageLearnContext;
+        if (!library) {
+            return createToolResult(false, '學習軌跡模組未載入，無法讀取工具軌跡。');
+        }
+        const store = getLearnTraceStore();
+        const summary = library.summarizeStore(store);
+        if (!summary.taskCount) {
+            return createToolResult(false, '目前頁面工作階段還沒有任何工具呼叫紀錄。');
+        }
+        const scope = toolArgs.scope === 'task' ? 'task' : 'overview';
+        const options = {
+            cursor: typeof toolArgs.cursor === 'string' ? toolArgs.cursor : '',
+            limit: toolArgs.limit,
+            maxChars: getLearnPageBudgetChars()
+        };
+        const page = scope === 'task'
+            ? library.renderTaskDetail(store, toolArgs.task_id, options)
+            : library.renderOverview(store, options);
+        return createToolResult(
+            true,
+            page.truncated ? '已回傳部分軌跡，請用 nextCursor 續讀。' : '已回傳軌跡。',
+            // data.payload 是緊湊 JSON 字串：不縮排、不含換行，把二次序列化的膨脹壓到最小。
+            { payload: page.text, truncated: page.truncated === true, nextCursor: page.nextCursor || '' }
+        );
+    }
+
+    function buildProposeSkillResult(toolArgs = {}, toolContext = {}) {
+        const library = globalThis.AskPageLearnContext;
+        if (!library) {
+            return createToolResult(false, '學習模組未載入，無法建立技能草稿。');
+        }
+        const validation = library.validateSkillProposal(toolArgs, {
+            existingSkills: getLearnRuntimeSkills(),
+            store: getLearnTraceStore()
+        });
+        if (!validation.ok) {
+            return createToolResult(false, `技能草稿未通過驗證：${validation.errors.join('; ')}`, {
+                errors: validation.errors
+            });
+        }
+        const draft = validation.draft;
+        draft.draftId = `learn-${++learnDraftSequence}`;
+        learnDrafts.set(draft.draftId, draft);
+        const task = toolContext.task;
+        if (task) {
+            task.learnSession = task.learnSession || { draft: null };
+            task.learnSession.draft = draft;
+        }
+        return createToolResult(
+            true,
+            `已建立技能草稿 ${draft.command}；要等使用者按下「建立技能」才會寫入技能管理。`,
+            { draftId: draft.draftId, name: draft.name, command: draft.command }
+        );
+    }
+
     async function executeToolCallUngoverned({ id = '', name = '', args = {} }, toolContext = {}) {
         const cancellationContext = toolContext.task || toolContext.signal;
         throwIfAskTaskCancelled(cancellationContext);
@@ -15193,6 +15587,22 @@ async function createDialog() {
         }
 
         try {
+            if (name === 'inspect_learning_context') {
+                return {
+                    id,
+                    name,
+                    result: buildInspectLearningContextResult(toolArgs)
+                };
+            }
+
+            if (name === 'propose_skill') {
+                return {
+                    id,
+                    name,
+                    result: buildProposeSkillResult(toolArgs, toolContext)
+                };
+            }
+
             if (name === 'web_search') {
                 return {
                     id,
@@ -15563,8 +15973,10 @@ async function createDialog() {
         const { id = '', name = '', args = {} } = toolCall || {};
         const governance = globalThis.AskPageToolGovernance;
 
-        // 詢問模式只提供技能與網路搜尋工具；模型若仍呼叫頁面工具（例如被頁面內容誘導），直接拒絕不執行。
-        if (toolContext.agentModeEnabled === false && name !== 'load_skill' && name !== 'web_search') {
+        // 詢問模式只提供技能、網路搜尋與 /learn 的軌跡工具；模型若仍呼叫頁面工具
+        // （例如被頁面內容誘導），直接拒絕不執行。
+        const isLearnTool = globalThis.AskPageLearnContext?.LEARN_TOOL_NAMES?.includes?.(name) === true;
+        if (toolContext.agentModeEnabled === false && name !== 'load_skill' && name !== 'web_search' && !isLearnTool) {
             return {
                 id,
                 name,
@@ -15671,7 +16083,12 @@ async function createDialog() {
         });
     }
 
-    function getToolDefinitionsForRequest({ includePageTools = true, includeWebSearch = false, includeSkillTools = false } = {}) {
+    function getToolDefinitionsForRequest({
+        includePageTools = true,
+        includeWebSearch = false,
+        includeSkillTools = false,
+        includeLearnTools = false
+    } = {}) {
         // 所有 provider 共用同一份風險標註，確保模型看到一致的工具描述。
         const annotateRisk = (tool) => {
             const policy = globalThis.AskPageToolPolicy?.buildToolPolicy?.(tool.name);
@@ -15692,7 +16109,26 @@ async function createDialog() {
         if (includeSkillTools && hasAutoSkills()) {
             tools.push(annotateRisk(getSkillsLibrary().buildLoadSkillToolDefinition()));
         }
+        // /learn 專用工具：只讀軌跡與產生記憶體草稿，不會寫入技能管理。
+        if (includeLearnTools) {
+            const learnLibrary = globalThis.AskPageLearnContext;
+            if (learnLibrary) {
+                tools.push(...learnLibrary.buildLearnToolDefinitions().map(annotateRisk));
+            }
+        }
         return tools;
+    }
+
+    // learn 模式完全覆寫一般工具組合：不讀頁面、不改頁面、不做網站搜尋，
+    // 只留下兩個 learn 工具，讓 /learn 不可能在分析過程中產生副作用。
+    function buildTaskToolOptions(taskContext, base = {}) {
+        const learnMode = isLearnModeEnabled(taskContext);
+        return {
+            includePageTools: learnMode ? false : base.includePageTools !== false,
+            includeWebSearch: learnMode ? false : base.includeWebSearch === true,
+            includeSkillTools: learnMode ? false : base.includeSkillTools === true,
+            includeLearnTools: learnMode
+        };
     }
 
     // Anthropic 的工具 schema 用 input_schema 取代 JSON Schema 的 parameters，
@@ -15723,12 +16159,13 @@ async function createDialog() {
         }));
     }
 
-    function getGeminiToolDefinitions(model = '', includePageTools = false, googleSearchEnabled = false, includeSkillTools = false) {
-        const functionTools = includePageTools || includeSkillTools
+    function getGeminiToolDefinitions(model = '', includePageTools = false, googleSearchEnabled = false, includeSkillTools = false, includeLearnTools = false) {
+        const functionTools = includePageTools || includeSkillTools || includeLearnTools
             ? getToolDefinitionsForRequest({
                 includePageTools,
                 includeWebSearch: false,
-                includeSkillTools
+                includeSkillTools,
+                includeLearnTools
             }).map((tool) => ({
                 type: 'function',
                 name: tool.name,
@@ -17246,6 +17683,7 @@ async function createDialog() {
         // 工具迴圈可能只為了技能而開啟；頁面上下文與頁面工具仍以代理模式為準。
         agentModeEnabled = enableTools,
         includeSkillTools = false,
+        includeLearnTools = false,
         googleSearchEnabled = false,
         streamingEnabled = false,
         onStatusUpdate = () => {},
@@ -17473,7 +17911,14 @@ async function createDialog() {
                     ...buildGeminiThinkingConfig(selectedModel, reasoningValue, true)
                 }
             };
-            const tools = getGeminiToolDefinitions(selectedModel, agentModeEnabled, googleSearchEnabled, includeSkillTools);
+            // learn 模式只留兩個軌跡工具：頁面工具歸零，技能工具也一併關掉。
+            const tools = getGeminiToolDefinitions(
+                selectedModel,
+                includeLearnTools ? false : agentModeEnabled,
+                googleSearchEnabled,
+                includeLearnTools ? false : includeSkillTools,
+                includeLearnTools
+            );
             const hasGoogleSearchTool = tools.some((tool) => tool?.type === 'google_search');
             if (tools.length) {
                 requestBody.tools = tools;
@@ -17717,6 +18162,7 @@ async function createDialog() {
 
         const agentModeEnabled = await getAgentModeEnabled();
         const skillToolsEnabled = hasAutoSkills();
+        const learnMode = isLearnModeEnabled(taskContext);
         const streamingEnabled = isStreamingSupported('gemini', selectedModel);
         const streamedAnswer = streamingEnabled ? createStreamingAssistantMessageRenderer() : null;
         console.log('[AskPage] Gemini streaming enabled:', streamingEnabled, 'model:', selectedModel);
@@ -17729,9 +18175,10 @@ async function createDialog() {
                 capturedSelectedText,
                 screenshotDataUrl,
                 inputImageDataUrls,
-                enableTools: agentModeEnabled || skillToolsEnabled,
+                enableTools: learnMode ? true : (agentModeEnabled || skillToolsEnabled),
                 agentModeEnabled,
-                includeSkillTools: skillToolsEnabled,
+                includeSkillTools: learnMode ? false : skillToolsEnabled,
+                includeLearnTools: learnMode,
                 googleSearchEnabled: !!activeConfig?.googleSearchEnabled,
                 streamingEnabled,
                 onStatusUpdate: handleStatusUpdate,
@@ -17868,10 +18315,10 @@ async function createDialog() {
         const supportsTemperature = !isReasoningModel(selectedModel);
         const maxOutputTokens = getOpenAIStyleMaxOutputTokens(selectedModel);
         const useResponsesApi = shouldUseResponsesApi(selectedModel);
-        const toolOptions = {
+        const toolOptions = buildTaskToolOptions(taskContext, {
             includePageTools: agentModeEnabled,
             includeSkillTools: true
-        };
+        });
         console.log('[AskPage] OpenAI max output tokens:', maxOutputTokens, 'model:', selectedModel, 'responses_api:', useResponsesApi, 'reasoning_effort:', reasoningEffort || 'default', 'streaming:', streamingEnabled);
 
         try {
@@ -18132,10 +18579,10 @@ async function createDialog() {
         const useResponsesApi = shouldUseResponsesApi(deployment);
         const azureApiVersionForRequest = useResponsesApi ? getAzureResponsesApiVersion(apiVersion) : apiVersion;
         console.log('[AskPage] Azure OpenAI max output tokens:', maxOutputTokens, 'deployment:', deployment, 'responses_api:', useResponsesApi, 'reasoning_effort:', effectiveReasoningEffort || 'default', 'streaming:', streamingEnabled);
-        const toolOptions = {
+        const toolOptions = buildTaskToolOptions(taskContext, {
             includePageTools: agentModeEnabled,
             includeSkillTools: true
-        };
+        });
         const azureEndpoint = endpoint.trim().replace(/\/$/, '');
         const apiUrl = useResponsesApi
             ? `${azureEndpoint}/openai/v1/responses?api-version=${azureApiVersionForRequest}`
@@ -18413,11 +18860,11 @@ async function createDialog() {
             : (cleanEndpoint.endsWith('/chat/completions') ? cleanEndpoint : `${cleanEndpoint}/chat/completions`);
         const maxOutputTokens = getOpenAIStyleMaxOutputTokens(selectedModel);
         const webSearchEnabled = providerType === 'ollama-cloud' && !!activeConfig?.webSearchEnabled;
-        const toolOptions = {
+        const toolOptions = buildTaskToolOptions(taskContext, {
             includePageTools: agentModeEnabled,
             includeWebSearch: webSearchEnabled,
             includeSkillTools: true
-        };
+        });
         console.log(`[AskPage] ${providerLabel} max output tokens:`, maxOutputTokens, 'model:', selectedModel || '(unspecified)', 'responses_api:', useResponsesApi, 'reasoning_effort:', reasoningEffort || 'default', 'streaming:', streamingEnabled);
 
         const sendRawRequest = async (requestBody, onRetry, streamHandlers = {}) => {
@@ -19409,11 +19856,12 @@ async function createDialog() {
                     }
 
                     if (useTools) {
-                        const tools = getAnthropicToolDefinitions({
+                        const tools = getAnthropicToolDefinitions(buildTaskToolOptions(taskContext, {
                             includePageTools: agentModeEnabled,
                             includeSkillTools: true
-                        });
-                        if (anthropicWebSearchEnabled) {
+                        }));
+                        // learn 模式不做網站搜尋，只留軌跡工具。
+                        if (anthropicWebSearchEnabled && !isLearnModeEnabled(taskContext)) {
                             tools.push(buildAnthropicWebSearchTool());
                         }
                         if (tools.length) {
@@ -19557,6 +20005,19 @@ async function createDialog() {
             showAgentGlowEffect(agentGlowColor);
         }
 
+        // 每個任務都在軌跡上開一段；失敗或中止也要收尾，否則 /learn 會看到永遠 running 的任務。
+        const learnTaskRecord = globalThis.AskPageLearnContext?.beginTask?.(getLearnTraceStore(), {
+            id: taskContext?.id,
+            provider: activeConfig.type,
+            model: activeConfig.activeModel,
+            // learn 任務的 question 是整份提示詞，不能當提問摘要；改用 task.displayedQuestion。
+            // 內嵌編輯入口沒有 displayedQuestion，退回 askAI 的 question 參數（就是使用者原文）。
+            question: isLearnModeEnabled(taskContext) ? '' : (taskContext?.displayedQuestion || question || ''),
+            agentModeEnabled,
+            now: Date.now()
+        });
+        activeLearnTaskId = learnTaskRecord ? learnTaskRecord.id : null;
+
         try {
             if (activeConfig.type === 'openai') {
                 await askOpenAI(capturedSelectedText, screenshotDataUrl, inputImageDataUrls, taskContext);
@@ -19570,6 +20031,11 @@ async function createDialog() {
                 await askGemini(question, capturedSelectedText, screenshotDataUrl, inputImageDataUrls, taskContext);
             }
         } finally {
+            globalThis.AskPageLearnContext?.endTask?.(getLearnTraceStore(), learnTaskRecord?.id, {
+                outcome: taskContext?.cancelRequested ? 'stopped' : (taskContext?.outcome || 'completed'),
+                now: Date.now()
+            });
+            activeLearnTaskId = null;
             if (shouldShowAgentGlow) {
                 hideAgentGlowEffect();
             }

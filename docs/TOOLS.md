@@ -11,12 +11,13 @@
 
 ### 1. 內建斜線指令
 
-以下兩個指令是程式內建、固定存在的指令（原本的 `/screenshot`、`/agent` 已移除，改用對話框的截圖按鈕與模式切換按鈕）：
+以下三個指令是程式內建、固定存在的指令（原本的 `/screenshot`、`/agent` 已移除，改用對話框的截圖按鈕與模式切換按鈕）：
 
 | 指令 | 說明 | 是否送到 LLM | 備註 |
 | --- | --- | --- | --- |
-| `/clear` | 清除提問歷史紀錄 | 否 | 會清掉目前對話狀態與歷史 |
+| `/clear` | 清除提問歷史紀錄 | 否 | 會清掉目前對話狀態、歷史與 `/learn` 的工具軌跡 |
 | `/summary` | 總結本頁內容 | 是 | 實際會展開成摘要提示詞送給模型；可在技能管理頁停用 |
+| `/learn` | 從這次工作階段學習並建立技能 | 是 | 實際會展開成「檢視軌跡」提示詞送給模型；沒有軌跡時直接回覆、不呼叫模型 |
 
 ### 2. 自訂斜線指令
 
@@ -101,6 +102,42 @@ Ollama Cloud 另有可選的 `web_search` 工具。使用者在 Ollama Cloud pro
 | `name` | `string` | 必填，系統提示 Available skills 清單中的技能 `name`（不是 `/技能名稱`） |
 
 僅明確調用或已停用的技能一律拒絕載入。詢問模式下模型若呼叫其他頁面工具，AskPage 會直接拒絕而不執行。
+
+### 0-3. `inspect_learning_context`
+
+- **用途**：讀取目前頁面工作階段的工具呼叫軌跡。`scope="overview"` 回傳各任務的失敗摘要（呼叫數、失敗數、被治理層阻擋數、因中止而略過數、沒有對應結果的孤兒呼叫、重複呼叫與錯誤訊息）；`scope="task"` 回傳單一任務逐筆的工具呼叫與結果
+- **適用模式**：只在 `/learn` 回合送出。其他回合這兩個學習工具不會出現在工具清單中
+- **風險分類**：`read-only`
+- **參數**：
+
+| 參數 | 型別 | 說明 |
+| --- | --- | --- |
+| `scope` | `string` | 必填，`overview`（預設）或 `task` |
+| `task_id` | `integer` | `scope="task"` 時必填 |
+| `cursor` | `string` | 上一頁回傳的 `nextCursor`，用於續讀 |
+| `limit` | `integer` | 本頁最多幾筆事件，預設 12，最大 30 |
+
+回傳的 `data.payload` 是緊湊 JSON 字串（不縮排、不含換行），避免被工具結果格式化流程二次序列化撐大。內容有界：`truncated=true` 時用 `nextCursor` 續讀。沒有任何軌跡時回傳 `success: false`，不會編造內容。
+
+### 0-4. `propose_skill`
+
+- **用途**：提出一份 Agent Skill 草稿給使用者確認。**不會寫入技能管理**：草稿只放在內容腳本記憶體，等使用者按下草稿卡的「建立技能」才建立
+- **適用模式**：只在 `/learn` 回合送出
+- **風險分類**：`read-only`（不寫入任何儲存空間）
+- **參數**：
+
+| 參數 | 型別 | 說明 |
+| --- | --- | --- |
+| `name` | `string` | 必填，kebab-case 名稱，例如 `fill-checkout-form` |
+| `command` | `string` | 觸發名稱，省略時由 `name` 推導為 `/name` |
+| `description` | `string` | 必填，一句話說明做什麼、何時該用 |
+| `instructions` | `string` | 必填，`SKILL.md` 的 Markdown 本文 |
+| `mode` | `string` | `agent`（預設）或 `inquiry` |
+| `invocation` | `string` | `auto`（預設）或 `explicit` |
+| `url_prefix` | `string` | 只有站點特定時才填，留空表示所有網站 |
+| `evidence` | `array` | 必填，至少一筆，格式為 `{ task_id, round, reason }` |
+
+驗證失敗（觸發名稱是保留指令如 `/learn`、與既有技能撞名或撞觸發名稱、`evidence` 指向不存在的任務、本文過長等）會回傳 `success: false` 與具體的 `errors`，修正後可重新呼叫。同一個 `/learn` 回合只需要呼叫一次。
 
 ### 1. `get_page_metadata`
 

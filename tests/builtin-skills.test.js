@@ -78,6 +78,7 @@ Object.assign(sandbox, {
     appendMessage(role, text) { messages.push({ role, text }); },
     appendErrorMessageAndStore(text) { messages.push({ role: 'error', text }); },
     appendUsagePromptMessage: async () => {},
+    postLearnDraftCard() {},
     hasPendingAnnotatedScreenshotContext: () => false,
     applyCustomCommandExecutionMode: async (command) => { modeCalls.push(command); },
     askAI: async (question) => { askCalls.push(question); },
@@ -122,7 +123,7 @@ async function ask(question) {
     // ---------- / 自動完成 ----------
     await setStorage({ ASKPAGE_SKILLS: skillRecords });
     let commands = [...(await api.getIntelliCommands()).map((command) => command.cmd)];
-    assert.deepStrictEqual(commands, ['/clear', '/summary', '/翻譯', '/secret'], '停用技能不進自動完成');
+    assert.deepStrictEqual(commands, ['/clear', '/summary', '/learn', '/翻譯', '/secret'], '停用技能不進自動完成');
     assert.ok(!commands.includes('/screenshot') && !commands.includes('/agent'), '/screenshot、/agent 已移除');
     const translateItem = (await api.getIntelliCommands()).find((command) => command.cmd === '/翻譯');
     assert.strictEqual(translateItem.desc, 'Translate text', '描述使用 description');
@@ -130,23 +131,25 @@ async function ask(question) {
 
     await setStorage({ ASKPAGE_SKILLS: skillRecords, CUSTOM_SUMMARY_ENABLED: false });
     commands = [...(await api.getIntelliCommands()).map((command) => command.cmd)];
-    assert.deepStrictEqual(commands, ['/clear', '/翻譯', '/secret'], '/summary 停用後不進自動完成');
+    assert.deepStrictEqual(commands, ['/clear', '/learn', '/翻譯', '/secret'], '/summary 停用後不進自動完成');
 
     // ---------- 使用說明與複製文字 ----------
     const enabledHtml = api.buildUsageCommandsHtml([], { summaryEnabled: true });
     assert.ok(enabledHtml.includes('data-askpage-command="/clear"'));
     assert.ok(enabledHtml.includes('data-askpage-command="/summary"'));
+    assert.ok(enabledHtml.includes('data-askpage-command="/learn"'));
     const disabledHtml = api.buildUsageCommandsHtml([], { summaryEnabled: false });
     assert.ok(disabledHtml.includes('data-askpage-command="/clear"'));
     assert.ok(!disabledHtml.includes('/summary'));
+    assert.ok(disabledHtml.includes('data-askpage-command="/learn"'));
     for (const html of [enabledHtml, disabledHtml]) {
         assert.ok(!html.includes('/screenshot') && !html.includes('/agent'));
     }
 
     const enabledCopy = api.buildPromptCommandListCopyText({ summaryEnabled: true });
-    assert.strictEqual(enabledCopy, '**內建技能：**\n- /clear - 清除歷史紀錄（Ctrl+L）\n- /summary - 總結本頁內容');
+    assert.strictEqual(enabledCopy, '**內建技能：**\n- /clear - 清除歷史紀錄（Ctrl+L）\n- /summary - 總結本頁內容\n- /learn - 從本次工作階段學習並建立技能');
     const disabledCopy = api.buildPromptCommandListCopyText({ summaryEnabled: false });
-    assert.strictEqual(disabledCopy, '**內建技能：**\n- /clear - 清除歷史紀錄（Ctrl+L）');
+    assert.strictEqual(disabledCopy, '**內建技能：**\n- /clear - 清除歷史紀錄（Ctrl+L）\n- /learn - 從本次工作階段學習並建立技能');
 
     const customCopy = api.buildCustomCommandListCopyText([{ cmd: '/翻譯', desc: 'Translate text' }]);
     assert.match(customCopy, /- \/翻譯 - Translate text/);

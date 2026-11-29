@@ -511,7 +511,8 @@ const CUSTOM_COMMAND_PREVIEW_LENGTH = 50;
 // 內建技能：不進 ASKPAGE_SKILLS、不可刪除；/clear 沒有停用開關，/summary 可停用
 const BUILT_IN_COMMANDS = [
     { cmd: '/clear', descKey: 'commandClearHistory', builtin: true },
-    { cmd: '/summary', descKey: 'commandSummaryPage', builtin: true, editable: true, toggleable: true, enabled: true }
+    { cmd: '/summary', descKey: 'commandSummaryPage', builtin: true, editable: true, toggleable: true, enabled: true },
+    { cmd: '/learn', descKey: 'commandLearnSkills', builtin: true }
 ];
 
 const SKILL_COMMAND_ERROR_KEYS = {

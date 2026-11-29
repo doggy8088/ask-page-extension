@@ -90,12 +90,30 @@ frontmatter 解析支援 BOM、CRLF、`key: value`、一層縮排的 map 或清�
 
 - `/clear`：清除對話與提問歷史，沒有停用開關。
 - `/summary`：總結整個頁面，可編輯提示詞，也可在技能管理頁停用（存在 `CUSTOM_SUMMARY_ENABLED`）。
+- `/learn`：讀取這次頁面工作階段的工具呼叫軌跡，產生技能草稿卡，使用者按下「建立技能」才會寫入，沒有停用開關。
 
-內建技能不屬於 Agent Skills，不會出現在模型的技能清單。`/clear`、`/summary`、`/screenshot`、`/agent` 都不能當成自訂技能名稱。
+內建技能不屬於 Agent Skills，不會出現在模型的技能清單。`/clear`、`/summary`、`/learn`、`/screenshot`、`/agent` 都不能當成自訂技能名稱。
+
+## 用 `/learn` 產生技能草稿
+
+`/learn` 把「剛才那輪代理任務哪裡做錯了」變成一份可重用的技能。整個流程刻意分成兩個階段：
+
+1. **模型檢視軌跡**：模型只拿到兩個唯讀工具，`inspect_learning_context` 讀軌跡、`propose_skill` 提出草稿。該回合頁面操作、網頁搜尋與 `load_skill` 全部關閉，模型不可能在學習途中改動頁面或載入其他技能。
+2. **使用者確認**：草稿放在內容腳本記憶體的 `learnDrafts`，卡片貼在對話裡（`includeInModelContext: false`，下一輪不會把卡片內容重送給模型）。只有按下「建立技能」才會走 `createSkillFromLearnDraft` 寫入 `ASKPAGE_SKILLS`。
+
+寫入時會重新讀取 `ASKPAGE_SKILLS` 再比對一次：如果設定頁在這段期間新增了同名的技能或相同的觸發名稱，草稿不會覆蓋任何東西，卡片只會顯示衝突訊息並保留「在設定頁編輯」。
+
+軌跡的有界設計：
+
+- 只存在內容腳本記憶體，不寫入 `chrome.storage.session` 或 `local`；換頁、重新整理、重新載入擴充功能或清除對話就消失。
+- 最多 20 個任務、每個任務 60 筆事件、總量約 120k 字元。額滿時成功事件只計數，額度優先留給失敗事件。
+- 記錄前先脫敏，單一參數截斷在 400 字元，整組參數超過 1200 字元時只留下鍵名。
+- 工具回傳只記 `data` 的鍵名與長度，頁面內容、截圖、選取文字都不進軌跡。
+- `propose_skill` 的 `evidence` 必須指向真實存在的任務與回合，否則退件。
 
 ## 儲存與遷移
 
-- 技能存在 `chrome.storage.local` 的 `ASKPAGE_SKILLS`，只有設定頁會寫入；內容腳本只讀取，並在這個 key 變更時立即重新載入，下一輪提問就會套用新的目錄與開關。
+- 技能存在 `chrome.storage.local` 的 `ASKPAGE_SKILLS`。內容腳本只讀取，唯一例外是使用者按下 `/learn` 草稿卡的「建立技能」時會寫入一筆；其餘寫入都發生在設定頁。內容腳本會在這個 key 變更時立即重新載入，下一輪提問就會套用新的目錄與開關。
 - 升級後第一次開啟設定頁時，舊版 `CUSTOM_COMMANDS` 會轉成「僅明確調用」的技能並寫入 `ASKPAGE_SKILLS`，行為與升級前相同。中文技能名稱會產生穩定的 `skill-xxxxxx` 作為 `name`。舊版沒有開頭 `/` 的指令也會正確轉換。`CUSTOM_COMMANDS` 原值保留不刪。
 - 開啟設定頁時，`ASKPAGE_SKILLS` 中的舊格式紀錄會自動修正並寫回：技能名稱補上開頭的 `/`（全形 `／` 也會轉換），缺少或不符規則的 `name` 重新產生，重複的 `name` 加上後綴。技能名稱重複時只保留第一筆。資料原本就符合格式時不會寫入。
 - 設定頁還沒開啟過時，內容腳本會在記憶體中以同樣規則轉換舊資料，不寫回 storage。
@@ -108,3 +126,4 @@ frontmatter 解析支援 BOM、CRLF、`key: value`、一層縮排的 map 或清�
 - 模型不一定會呼叫 `load_skill`，描述寫得越具體越容易觸發。
 - OpenAI 相容端點，以及詢問模式下的 OpenAI、Azure OpenAI，遇到不支援工具的模型時會退回一般文字模式，此時自動技能無法載入；其他 provider 需使用支援 function calling 的模型。
 - 兩個設定分頁同時儲存時，後寫入的整份清單會覆蓋先寫入的內容。
+- `/learn` 需要支援 function calling 的 provider；退回一般文字模式時讀不到軌跡，也產生不了草稿。草稿本文上限 12000 字元。
