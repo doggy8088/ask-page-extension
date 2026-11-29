@@ -517,6 +517,25 @@ function scrollTodoRowIntoListView(listEl, targetRow) {
     return nextScrollTop;
 }
 
+function syncMessagesScrollAfterTodoPanelLayout(phase) {
+    if (phase !== 'running'
+        || typeof activeDialogState === 'undefined'
+        || !activeDialogState?.messagesEl
+        || activeDialogState.autoScrollSuspended
+        || typeof scrollActiveMessagesToBottom !== 'function') {
+        return;
+    }
+    const targetEl = activeDialogState.messagesEl;
+    scrollActiveMessagesToBottom(targetEl, { duration: 0 });
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+            if (activeDialogState?.messagesEl === targetEl && !activeDialogState.autoScrollSuspended) {
+                scrollActiveMessagesToBottom(targetEl, { duration: 0 });
+            }
+        });
+    }
+}
+
 function renderActiveTodoPanel() {
     const panelId = typeof TODO_PANEL_ID !== 'undefined' ? TODO_PANEL_ID : 'askpage-todo-panel';
     const panel = getActiveDialogElementById(panelId);
@@ -551,6 +570,7 @@ function renderActiveTodoPanel() {
         bar.appendChild(icon);
         bar.appendChild(text);
         panel.replaceChildren(bar);
+        syncMessagesScrollAfterTodoPanelLayout(phase);
         return;
     }
 
@@ -632,6 +652,7 @@ function renderActiveTodoPanel() {
         bar.appendChild(miniTrack);
         bar.appendChild(actions);
         panel.replaceChildren(bar);
+        syncMessagesScrollAfterTodoPanelLayout(phase);
         return;
     }
 
@@ -783,6 +804,7 @@ function renderActiveTodoPanel() {
         lastProgrammaticScrollTop = previousScrollTop;
         listEl.scrollTop = previousScrollTop;
     }
+    syncMessagesScrollAfterTodoPanelLayout(phase);
 }
 
 function getActiveAskTaskButtonMode(inputValue = null) {
@@ -1293,11 +1315,14 @@ function clearAutoScrollAnimationFrame(dialogState) {
 }
 
 function shouldIgnoreProgrammaticMessagesScroll(dialogState, messagesElement) {
-    const isAtLastProgrammaticPosition = Math.abs(messagesElement.scrollTop - dialogState.lastProgrammaticScrollTop) <= 1;
-    const maxScrollTop = Math.max(0, messagesElement.scrollHeight - messagesElement.clientHeight);
+    const currentScrollTop = Number(messagesElement.scrollTop) || 0;
+    const maxScrollTop = Math.max(0, (Number(messagesElement.scrollHeight) || 0) - (Number(messagesElement.clientHeight) || 0));
+    const isAtBottom = Math.abs(currentScrollTop - maxScrollTop) <= 2;
+    const isAtLastProgrammaticPosition = Math.abs(currentScrollTop - (Number(dialogState.lastProgrammaticScrollTop) || 0)) <= 2;
 
-    return isAtLastProgrammaticPosition
-        && (dialogState.isAutoScrolling || Math.abs(messagesElement.scrollTop - maxScrollTop) <= 1);
+    return dialogState.isAutoScrolling
+        || isAtBottom
+        || isAtLastProgrammaticPosition;
 }
 
 function suspendMessagesAutoScroll(messagesElement) {
@@ -1307,16 +1332,33 @@ function suspendMessagesAutoScroll(messagesElement) {
     }
 
     dialogState.autoScrollSuspended = true;
+    dialogState.isAutoScrolling = false;
+    clearAutoScrollAnimationFrame(dialogState);
+    clearAutoScrollResetTimer(dialogState);
 }
 
-function resumeActiveMessagesAutoScroll(fallbackMessagesEl) {
+function resumeActiveMessagesAutoScroll(fallbackMessagesEl, options = {}) {
     const targetMessagesEl = getActiveMessagesElement(fallbackMessagesEl);
     const dialogState = getActiveDialogStateForMessages(targetMessagesEl);
     if (dialogState) {
         dialogState.autoScrollSuspended = false;
     }
 
-    scrollMessagesToBottom(targetMessagesEl);
+    const duration = Number.isFinite(options.duration) ? options.duration : 0;
+    scrollMessagesToBottom(targetMessagesEl, {
+        force: true,
+        duration
+    });
+
+    if (options.deferFollowUp !== false && typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+            const latestMessagesEl = getActiveMessagesElement(fallbackMessagesEl);
+            const latestState = getActiveDialogStateForMessages(latestMessagesEl);
+            if (latestMessagesEl && (!latestState || !latestState.autoScrollSuspended)) {
+                scrollMessagesToBottom(latestMessagesEl, { force: false, duration: 0 });
+            }
+        });
+    }
 }
 
 function setAutoScrollResetState(dialogState) {
@@ -1352,6 +1394,7 @@ function animateScrollTo(messagesElement, targetScrollTop, options = {}) {
     const currentScrollTop = messagesElement.scrollTop;
     const distance = clampedScrollTop - currentScrollTop;
 
+    dialogState.lastProgrammaticScrollTop = currentScrollTop;
     dialogState.isAutoScrolling = true;
     clearAutoScrollResetTimer(dialogState);
     clearAutoScrollAnimationFrame(dialogState);
@@ -1370,7 +1413,12 @@ function animateScrollTo(messagesElement, targetScrollTop, options = {}) {
     };
 
     const step = (now) => {
-        const elapsed = now - start;
+        if (!dialogState.isAutoScrolling || (dialogState.autoScrollSuspended && !force)) {
+            clearAutoScrollAnimationFrame(dialogState);
+            dialogState.isAutoScrolling = false;
+            return;
+        }
+        const elapsed = Math.max(0, now - start);
         const progress = Math.min(1, elapsed / duration);
         const eased = easeOutCubic(progress);
         messagesElement.scrollTop = currentScrollTop + (distance * eased);
@@ -9034,7 +9082,8 @@ async function createDialog() {
         appendMessage('assistant', usageMessage.text, {
             renderedHtml: usageMessage.renderedHtml,
             copyText: usageMessage.copyText,
-            extraClassName: 'askpage-usage-prompt'
+            extraClassName: 'askpage-usage-prompt',
+            autoScrollMode: 'none'
         });
     }
 
@@ -9051,9 +9100,11 @@ async function createDialog() {
                 screenshotDataUrl: turn.screenshotDataUrl || '',
                 inputImageDataUrls: turn.inputImageDataUrls || [],
                 isSteer: turn.isSteer === true,
+                autoScrollMode: 'none',
                 turn
             });
         });
+        resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
     } else {
         await appendUsagePromptMessage();
     }
@@ -10073,7 +10124,6 @@ async function createDialog() {
             if (executeSnippetCommand) {
                 await executeSnippetCommand();
             }
-            resumeActiveMessagesAutoScroll(messagesEl);
 
             preresolvedPayload = await resolveSubmissionPayload(rawQuestion, rawInputImages, {
                 allowModeSwitch: false,
@@ -10102,11 +10152,14 @@ async function createDialog() {
                     inputImageDataUrls: preresolvedPayload.inputImageDataUrls,
                     extraClassName: 'askpage-msg-steer',
                     isSteer: true,
+                    autoScrollMode: 'bottom',
+                    autoScrollForce: true,
+                    autoScrollDuration: 0,
                     turn: steerTurn
                 });
                 clearInputContextImages();
                 setInputValue('', { resetToSingleLine: true });
-                input.focus();
+                input.focus({ preventScroll: true });
                 runningTask.steerBuffer.enqueue({
                     question: preresolvedPayload.question,
                     displayedQuestion: preresolvedPayload.displayedQuestion,
@@ -10117,6 +10170,7 @@ async function createDialog() {
                 if (runningTask.agentModeEnabled) {
                     markTodoPanelAdjustingForSteer(runningTask);
                 }
+                resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
                 return;
             }
 
@@ -10135,7 +10189,6 @@ async function createDialog() {
                 if (executeSnippetCommand) {
                     await executeSnippetCommand();
                 }
-                resumeActiveMessagesAutoScroll(messagesEl);
 
                 if (rawQuestion === '/clear') {
                     await resetConversation({ clearPromptHistory: true });
@@ -10161,10 +10214,18 @@ async function createDialog() {
             throwIfAskTaskCancelled(task);
             const activeSelectedText = getActiveSelectedText(capturedSelectedText);
             const userTurn = addConversationTurn('user', question, displayedQuestion, { screenshotDataUrl, inputImageDataUrls });
-            appendMessage('user', displayedQuestion, { screenshotDataUrl, inputImageDataUrls, turn: userTurn });
+            appendMessage('user', displayedQuestion, {
+                screenshotDataUrl,
+                inputImageDataUrls,
+                autoScrollMode: 'bottom',
+                autoScrollForce: true,
+                autoScrollDuration: 0,
+                turn: userTurn
+            });
             clearInputContextImages();
             setInputValue('', { resetToSingleLine: true });
-            input.focus();
+            input.focus({ preventScroll: true });
+            resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
             await askAI(question, activeSelectedText, screenshotDataUrl, inputImageDataUrls, task);
         } catch (error) {
             if (!isAskTaskCancellationError(error) && canUpdateAskTaskUi(task)) {
@@ -11601,7 +11662,7 @@ async function createDialog() {
             await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
 
             throwIfAskTaskCancelled(task);
-            resumeActiveMessagesAutoScroll(messagesEl);
+            resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
             const activeSelectedText = getActiveSelectedText(capturedSelectedText);
             await askAI(
                 editedQuestion,

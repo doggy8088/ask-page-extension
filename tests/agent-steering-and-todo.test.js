@@ -984,6 +984,180 @@ function getLocalizedText(key, substitutions = {}) {
         assert.match(geminiLoopSection, /if \(textResponse\) \{\s*await onToolRoundAnswer\?\.\(\{ text: textResponse \}\);\s*\} else \{\s*onDiscardStreamedAnswer\?\.\(\);\s*\}/);
     }
 
+    // 7. 送出提示與 TODO 面板擴張時的訊息捲動穩定性測試
+    {
+        const scrollMessages = {
+            isConnected: true,
+            scrollTop: 0,
+            scrollHeight: 900,
+            clientHeight: 400,
+            contains: () => true,
+            appendChild() {}
+        };
+        const todoScrollCalls = [];
+        const scrollRafs = new Map();
+        let nextScrollRafId = 0;
+        const cancelledFrames = [];
+        const clearedTimers = [];
+        let nowMs = 1000;
+        const scheduleScrollRaf = (cb) => {
+            const id = ++nextScrollRafId;
+            scrollRafs.set(id, cb);
+            return id;
+        };
+        const cancelScrollRaf = (id) => {
+            cancelledFrames.push(id);
+            scrollRafs.delete(id);
+        };
+        const flushScrollRafs = (timestamp) => {
+            const entries = Array.from(scrollRafs.entries());
+            scrollRafs.clear();
+            entries.forEach(([, cb]) => {
+                cb(timestamp);
+            });
+        };
+        const msgScrollSandbox = {
+            console,
+            AUTO_SCROLL_PROGRAMMATIC_WINDOW_MS: 100,
+            AUTO_SCROLL_ANIMATION_DURATION_MS: 240,
+            DIALOG_MESSAGES_ID: 'gemini-qna-messages',
+            activeDialogState: {
+                messagesEl: scrollMessages,
+                autoScrollSuspended: false,
+                isAutoScrolling: false,
+                lastProgrammaticScrollTop: 0,
+                autoScrollResetTimer: 0,
+                autoScrollAnimationFrame: 0
+            },
+            performance: { now: () => nowMs },
+            window: { matchMedia: () => ({ matches: false }) },
+            getActiveDialogElementById: () => scrollMessages,
+            requestAnimationFrame: scheduleScrollRaf,
+            cancelAnimationFrame: cancelScrollRaf,
+            setTimeout: () => 42,
+            clearTimeout: (id) => {
+                clearedTimers.push(id);
+            }
+        };
+        msgScrollSandbox.globalThis = msgScrollSandbox;
+        vm.createContext(msgScrollSandbox);
+        vm.runInContext(`
+        ${sliceSource('function getActiveMessagesElement(', 'function computeIntelliBoxPlacement(')}
+        this.shouldIgnoreProgrammaticMessagesScroll = shouldIgnoreProgrammaticMessagesScroll;
+        this.suspendMessagesAutoScroll = suspendMessagesAutoScroll;
+        this.resumeActiveMessagesAutoScroll = resumeActiveMessagesAutoScroll;
+        this.animateScrollTo = animateScrollTo;
+        this.scrollMessagesToBottom = scrollMessagesToBottom;
+        `, msgScrollSandbox, { filename: 'content.js' });
+
+        // 7a. 貼齊底部或程式捲動中不應誤判為使用者捲動而鎖住 autoScrollSuspended
+        scrollMessages.scrollTop = 500; // maxScrollTop = 900 - 400 = 500
+        assert.strictEqual(
+            msgScrollSandbox.shouldIgnoreProgrammaticMessagesScroll(msgScrollSandbox.activeDialogState, scrollMessages),
+            true,
+            '已貼齊底部時（例如輸入框縮小或 TODO 面板改變高度）應忽略程式／排版引發的 scroll 事件'
+        );
+        scrollMessages.scrollTop = 100;
+        msgScrollSandbox.activeDialogState.isAutoScrolling = true;
+        assert.strictEqual(
+            msgScrollSandbox.shouldIgnoreProgrammaticMessagesScroll(msgScrollSandbox.activeDialogState, scrollMessages),
+            true
+        );
+
+        // 7b. 真實向上捲動應停用自動捲動並中止正在進行的動畫
+        msgScrollSandbox.activeDialogState.isAutoScrolling = false;
+        msgScrollSandbox.activeDialogState.lastProgrammaticScrollTop = 500;
+        assert.strictEqual(
+            msgScrollSandbox.shouldIgnoreProgrammaticMessagesScroll(msgScrollSandbox.activeDialogState, scrollMessages),
+            false,
+            '使用者向上捲離底部時應允許暫停自動捲動'
+        );
+
+        msgScrollSandbox.animateScrollTo(scrollMessages, 500, { duration: 240, force: true });
+        assert.strictEqual(msgScrollSandbox.activeDialogState.isAutoScrolling, true);
+        // 負數 vsync timestamp（now < start）不應往回捲動（必須從 currentScrollTop = 100 起算）
+        flushScrollRafs(nowMs - 5);
+        assert.ok(scrollMessages.scrollTop >= 100, `負的 elapsed 不得倒捲（實測 ${scrollMessages.scrollTop}）`);
+
+        msgScrollSandbox.suspendMessagesAutoScroll(scrollMessages);
+        assert.strictEqual(msgScrollSandbox.activeDialogState.autoScrollSuspended, true);
+        assert.strictEqual(msgScrollSandbox.activeDialogState.isAutoScrolling, false);
+        assert.ok(cancelledFrames.length > 0, '使用者接管捲動時必須取消進行中的 rAF 動畫');
+        assert.strictEqual(scrollRafs.size, 0, '取消動畫後不應殘留待執行的 rAF 回呼');
+
+        // 7c. resumeActiveMessagesAutoScroll 必須立刻捲到底並在下一個 frame 排版定稿後補齊最新高度
+        scrollMessages.scrollTop = 0;
+        msgScrollSandbox.resumeActiveMessagesAutoScroll(scrollMessages);
+        assert.strictEqual(msgScrollSandbox.activeDialogState.autoScrollSuspended, false);
+        assert.strictEqual(scrollMessages.scrollTop, 500, '恢復自動捲動應立即捲到底部（duration: 0）');
+        scrollMessages.scrollHeight = 1020;
+        flushScrollRafs(nowMs + 16);
+        assert.strictEqual(scrollMessages.scrollTop, 620, '下一個繪製幀完成高度重算後應補齊捲動到最新高度');
+
+        // 7d. 執行中渲染 TODO 面板縮減訊息區空間時應同步保持最新訊息在可視範圍；使用者手動暫停時不強迫捲動
+        const todoSyncPanel = {
+            hidden: true,
+            dataset: {},
+            classList: createFakeClassList(),
+            children: [],
+            querySelector: () => null,
+            replaceChildren(node) { this.children = node ? [node] : []; }
+        };
+        const todoSyncSandbox = {
+            console,
+            AskPageAgentProgress: agentProgress,
+            activeDialogState: {
+                messagesEl: scrollMessages,
+                autoScrollSuspended: false
+            },
+            document: {
+                createElement: () => ({
+                    className: '',
+                    classList: createFakeClassList(),
+                    dataset: {},
+                    style: {},
+                    children: [],
+                    setAttribute() {},
+                    addEventListener() {},
+                    appendChild(child) { this.children.push(child); return child; }
+                })
+            },
+            getLocalizedText,
+            getActiveDialogElementById: (id) => (id === 'askpage-todo-panel' ? todoSyncPanel : null),
+            scrollActiveMessagesToBottom: (el, opts) => todoScrollCalls.push({ el, opts }),
+            requestAnimationFrame: scheduleScrollRaf,
+            cancelAnimationFrame: cancelScrollRaf
+        };
+        todoSyncSandbox.globalThis = todoSyncSandbox;
+        vm.createContext(todoSyncSandbox);
+        vm.runInContext(`
+        let activeAskTask = { id: 9 };
+        ${sliceSource('function createEmptyAgentTodoState()', 'function getActiveAskTaskButtonMode(')}
+        this.activeAskTask = activeAskTask;
+        this.applyAgentTodoUpdate = applyAgentTodoUpdate;
+        `, todoSyncSandbox, { filename: 'content.js' });
+
+        todoSyncSandbox.applyAgentTodoUpdate([{ title: '步驟一', status: 'in_progress' }], todoSyncSandbox.activeAskTask);
+        assert.ok(todoScrollCalls.length >= 1, '任務執行中顯示 TODO 面板應同步捲動訊息區避免最新提示被擠出畫面');
+        flushScrollRafs(nowMs + 32);
+        assert.strictEqual(todoScrollCalls.length, 2);
+
+        todoSyncSandbox.activeDialogState.autoScrollSuspended = true;
+        todoSyncSandbox.applyAgentTodoUpdate([{ title: '步驟一', status: 'completed' }, { title: '步驟二', status: 'in_progress' }], todoSyncSandbox.activeAskTask);
+        assert.strictEqual(todoScrollCalls.length, 2, '使用者手動向上暫停捲動時不可強制拉回底部');
+
+        // 7e. 確認 handleAsk 普通送出與 Steer 分支皆於 appendMessage 與清空輸入框後才呼叫 resumeActiveMessagesAutoScroll
+        const handleAskSource = sliceSource('    async function handleAsk()', '    async function showIntelliBox(');
+        assert.match(
+            handleAskSource,
+            /appendMessage\('user', preresolvedPayload\.displayedQuestion[\s\S]*?setInputValue\('', \{ resetToSingleLine: true \}\);\s*input\.focus\(\{ preventScroll: true \}\);[\s\S]*?resumeActiveMessagesAutoScroll\(messagesEl, \{ duration: 0 \}\);/
+        );
+        assert.match(
+            handleAskSource,
+            /appendMessage\('user', displayedQuestion[\s\S]*?setInputValue\('', \{ resetToSingleLine: true \}\);\s*input\.focus\(\{ preventScroll: true \}\);\s*resumeActiveMessagesAutoScroll\(messagesEl, \{ duration: 0 \}\);/
+        );
+    }
+
     // 確認 CSS 規則齊備
     assert.match(styleSheet, /#askpage-todo-panel\b/);
     assert.match(styleSheet, /\.askpage-trace-group\b/);
