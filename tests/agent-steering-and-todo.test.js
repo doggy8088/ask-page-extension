@@ -1048,6 +1048,7 @@ function getLocalizedText(key, substitutions = {}) {
         this.resumeActiveMessagesAutoScroll = resumeActiveMessagesAutoScroll;
         this.animateScrollTo = animateScrollTo;
         this.scrollMessagesToBottom = scrollMessagesToBottom;
+        this.removeActiveUsagePromptMessages = removeActiveUsagePromptMessages;
         `, msgScrollSandbox, { filename: 'content.js' });
 
         // 7a. 貼齊底部或程式捲動中不應誤判為使用者捲動而鎖住 autoScrollSuspended
@@ -1156,6 +1157,169 @@ function getLocalizedText(key, substitutions = {}) {
             handleAskSource,
             /appendMessage\('user', displayedQuestion[\s\S]*?setInputValue\('', \{ resetToSingleLine: true \}\);\s*input\.focus\(\{ preventScroll: true \}\);\s*resumeActiveMessagesAutoScroll\(messagesEl, \{ duration: 0 \}\);/
         );
+
+        // 7f. 使用者送出提示後須移除「使用提示」區塊，且非同步重繪／附加不得將其插回
+        assert.strictEqual(
+            msgScrollSandbox.removeActiveUsagePromptMessages(scrollMessages),
+            0,
+            '缺乏 querySelectorAll 的極簡訊息容器應安全回傳 0'
+        );
+
+        const createFakeMessageNode = () => {
+            const classList = createFakeClassList();
+            const node = {
+                className: '',
+                classList,
+                isConnected: false,
+                parentNode: null,
+                dataset: {},
+                remove() {
+                    if (this.parentNode && Array.isArray(this.parentNode.children)) {
+                        const idx = this.parentNode.children.indexOf(this);
+                        if (idx >= 0) {
+                            this.parentNode.children.splice(idx, 1);
+                        }
+                    }
+                    this.parentNode = null;
+                    this.isConnected = false;
+                }
+            };
+            return node;
+        };
+        const hasUsagePromptClass = (node) => Boolean(
+            node
+            && (
+                node.classList?.contains('askpage-usage-prompt')
+                || String(node.className || '').split(/\s+/).includes('askpage-usage-prompt')
+            )
+        );
+        const usageMessagesEl = {
+            isConnected: true,
+            scrollTop: 0,
+            scrollHeight: 600,
+            clientHeight: 400,
+            children: [],
+            contains(node) {
+                return this.children.includes(node);
+            },
+            appendChild(node) {
+                if (node.parentNode && node.parentNode !== this && typeof node.remove === 'function') {
+                    node.remove();
+                }
+                node.parentNode = this;
+                node.isConnected = true;
+                this.children.push(node);
+                return node;
+            },
+            querySelector(selector) {
+                if (selector === '.askpage-usage-prompt') {
+                    return this.children.find(hasUsagePromptClass) || null;
+                }
+                return null;
+            },
+            querySelectorAll(selector) {
+                if (selector === '.askpage-usage-prompt') {
+                    return this.children.filter(hasUsagePromptClass);
+                }
+                return [];
+            }
+        };
+        const standaloneUsageNode = createFakeMessageNode();
+        standaloneUsageNode.classList.add('gemini-msg-assistant', 'askpage-usage-prompt');
+        const standaloneKeepNode = createFakeMessageNode();
+        standaloneKeepNode.classList.add('gemini-msg-assistant');
+        usageMessagesEl.appendChild(standaloneUsageNode);
+        usageMessagesEl.appendChild(standaloneKeepNode);
+        msgScrollSandbox.activeDialogState.messagesEl = usageMessagesEl;
+        assert.strictEqual(
+            msgScrollSandbox.removeActiveUsagePromptMessages(usageMessagesEl),
+            1,
+            'removeActiveUsagePromptMessages 應只移除 .askpage-usage-prompt 節點並回傳移除數量'
+        );
+        assert.deepStrictEqual(usageMessagesEl.children, [standaloneKeepNode]);
+        standaloneKeepNode.remove();
+
+        const usageAssistantRenderCalls = [];
+        const usageUserRenderCalls = [];
+        let pendingBuildResolve = null;
+        const usageHideSandbox = {
+            console,
+            AUTO_SCROLL_PROGRAMMATIC_WINDOW_MS: 100,
+            AUTO_SCROLL_ANIMATION_DURATION_MS: 240,
+            DIALOG_MESSAGES_ID: 'gemini-qna-messages',
+            messagesEl: usageMessagesEl,
+            activeDialogState: {
+                messagesEl: usageMessagesEl,
+                autoScrollSuspended: false,
+                isAutoScrolling: false,
+                lastProgrammaticScrollTop: 0,
+                autoScrollResetTimer: 0,
+                autoScrollAnimationFrame: 0
+            },
+            conversationHistory: [],
+            performance: { now: () => nowMs },
+            window: { matchMedia: () => ({ matches: false }) },
+            document: {
+                createElement: () => createFakeMessageNode()
+            },
+            getActiveDialogElementById: () => usageMessagesEl,
+            requestAnimationFrame: scheduleScrollRaf,
+            cancelAnimationFrame: cancelScrollRaf,
+            setTimeout: () => 42,
+            clearTimeout: () => {},
+            buildUsagePromptMessage: async () => {
+                if (pendingBuildResolve) {
+                    return pendingBuildResolve();
+                }
+                return { text: '使用提示', renderedHtml: '<p>使用提示</p>', copyText: '使用提示' };
+            },
+            renderAssistantMessageElement: (el, text) => {
+                usageAssistantRenderCalls.push({ el, text });
+            },
+            renderUserMessageElement: (el, text) => {
+                usageUserRenderCalls.push({ el, text });
+            }
+        };
+        usageHideSandbox.globalThis = usageHideSandbox;
+        vm.createContext(usageHideSandbox);
+        vm.runInContext(`
+        ${sliceSource('function getActiveMessagesElement(', 'function computeIntelliBoxPlacement(')}
+        ${sliceSource('    async function appendUsagePromptMessage(options = {}) {', '\n    if (conversationHistory.length > 0) {')}
+        ${sliceSource('    async function refreshUsagePromptMessage(options = {}) {', '    function openScreenshotPreviewWindow(')}
+        ${sliceSource('    function appendMessage(role, text, options = {}) {', '    function appendPersistentMessage(')}
+        this.appendUsagePromptMessage = appendUsagePromptMessage;
+        this.refreshUsagePromptMessage = refreshUsagePromptMessage;
+        this.appendMessage = appendMessage;
+        `, usageHideSandbox, { filename: 'content.js' });
+
+        await usageHideSandbox.appendUsagePromptMessage();
+        assert.strictEqual(usageMessagesEl.children.length, 1);
+        assert.ok(hasUsagePromptClass(usageMessagesEl.children[0]), '初始狀態應顯示使用提示區塊');
+
+        // 送出使用者訊息後應將使用提示移除，只保留使用者訊息
+        usageHideSandbox.conversationHistory.push({ role: 'user', content: '幫我摘要這頁' });
+        usageHideSandbox.appendMessage('user', '幫我摘要這頁');
+        assert.strictEqual(usageMessagesEl.children.length, 1, '送出提示後不應保留使用提示區塊');
+        assert.strictEqual(usageMessagesEl.querySelector('.askpage-usage-prompt'), null);
+        assert.strictEqual(usageMessagesEl.children[0].className, 'gemini-msg-user');
+        assert.strictEqual(usageUserRenderCalls.length, 1);
+
+        // 對話已開始後，appendUsagePromptMessage 不得再插回使用提示
+        await usageHideSandbox.appendUsagePromptMessage();
+        assert.strictEqual(usageMessagesEl.querySelector('.askpage-usage-prompt'), null, '已有對話紀錄時不得事後補插使用提示');
+        assert.strictEqual(usageMessagesEl.children.length, 1);
+
+        // 若在建置新使用提示過程中該卡片被移除（!isConnected）或已有對話，refreshUsagePromptMessage 不得重繪
+        const renderCountBeforeRefresh = usageAssistantRenderCalls.length;
+        const stalePromptNode = createFakeMessageNode();
+        stalePromptNode.classList.add('gemini-msg-assistant', 'askpage-usage-prompt');
+        usageMessagesEl.appendChild(stalePromptNode);
+        pendingBuildResolve = () => new Promise((resolve) => {
+            stalePromptNode.remove();
+            resolve({ text: '逾期提示', renderedHtml: '<p>逾期提示</p>', copyText: '逾期提示' });
+        });
+        await usageHideSandbox.refreshUsagePromptMessage();
+        assert.strictEqual(usageAssistantRenderCalls.length, renderCountBeforeRefresh, '已斷線或已有對話時不得重繪使用提示');
     }
 
     // 確認 CSS 規則齊備

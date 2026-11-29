@@ -1460,6 +1460,23 @@ function appendNodeToActiveMessages(messageNode, fallbackMessagesEl, options = {
     return messageNode;
 }
 
+function removeActiveUsagePromptMessages(fallbackMessagesEl) {
+    const targetMessagesEl = getActiveMessagesElement(fallbackMessagesEl);
+    if (!targetMessagesEl || typeof targetMessagesEl.querySelectorAll !== 'function') {
+        return 0;
+    }
+
+    const usagePromptNodes = Array.from(targetMessagesEl.querySelectorAll('.askpage-usage-prompt'));
+    usagePromptNodes.forEach((node) => {
+        if (typeof node.remove === 'function') {
+            node.remove();
+        } else if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+            node.parentNode.removeChild(node);
+        }
+    });
+    return usagePromptNodes.length;
+}
+
 function containsLocalizedMessageTemplate(text, key) {
     const template = getLocalizedText(key);
     const staticParts = String(template || '')
@@ -9079,6 +9096,9 @@ async function createDialog() {
 
     async function appendUsagePromptMessage(options = {}) {
         const usageMessage = await buildUsagePromptMessage(options);
+        if (conversationHistory.length > 0) {
+            return;
+        }
         appendMessage('assistant', usageMessage.text, {
             renderedHtml: usageMessage.renderedHtml,
             copyText: usageMessage.copyText,
@@ -11484,6 +11504,9 @@ async function createDialog() {
         }
 
         const usageMessage = await buildUsagePromptMessage(options);
+        if (!usagePromptEl.isConnected || conversationHistory.length > 0) {
+            return;
+        }
         renderAssistantMessageElement(usagePromptEl, usageMessage.text, {
             renderedHtml: usageMessage.renderedHtml,
             copyText: usageMessage.copyText
@@ -11932,6 +11955,9 @@ async function createDialog() {
     }
 
     function appendMessage(role, text, options = {}) {
+        if (role === 'user' && typeof removeActiveUsagePromptMessages === 'function') {
+            removeActiveUsagePromptMessages(messagesEl);
+        }
         const div = document.createElement('div');
         div.className = role === 'user' ? 'gemini-msg-user' : 'gemini-msg-assistant';
         if (options.turn) {
