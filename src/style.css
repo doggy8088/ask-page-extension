@@ -2421,6 +2421,194 @@
   }
 }
 
+#gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-group {
+  padding: 0;
+  margin: 0 0 10px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-group::before {
+  display: none;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group {
+  border: 1px solid rgba(117, 216, 255, 0.16);
+  border-radius: 12px;
+  background: rgba(9, 21, 38, 0.56);
+  overflow: hidden;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background 0.15s ease;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-summary::-webkit-details-marker {
+  display: none;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-summary:hover {
+  background: rgba(117, 216, 255, 0.08);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-summary:focus-visible {
+  outline: 2px solid rgba(117, 216, 255, 0.5);
+  outline-offset: -2px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-chevron {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px 0 0;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  color: var(--askpage-subtle);
+  transform: rotate(-45deg);
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group[open] > .askpage-trace-group-summary .askpage-trace-group-chevron {
+  transform: rotate(45deg);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1px solid rgba(53, 208, 127, 0.55);
+  background: rgba(53, 208, 127, 0.14);
+  color: var(--askpage-green);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group[data-state="running"] .askpage-trace-group-icon {
+  border: 1.5px solid rgba(117, 216, 255, 0.22);
+  border-top-color: var(--askpage-cyan);
+  background: transparent;
+  animation: askpageTraceSpin 0.9s linear infinite;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-icon svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-label {
+  flex: 0 0 auto;
+  color: #dbeeff;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--askpage-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #gemini-qna-messages .gemini-msg-assistant .askpage-trace-group::details-content {
+    transition: block-size 0.22s ease, content-visibility 0.22s ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-body {
+  padding: 4px 12px 10px;
+  border-top: 1px solid rgba(117, 216, 255, 0.12);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry {
+  --askpage-trace-node-y: 16px;
+  position: relative;
+  padding: 5px 0 5px 28px;
+  color: var(--askpage-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 8px;
+  width: 1px;
+  background: rgba(117, 216, 255, 0.16);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry:first-child::before {
+  top: var(--askpage-trace-node-y);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry:last-child::before {
+  bottom: calc(100% - var(--askpage-trace-node-y));
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry-status > p {
+  margin: 0;
+  color: var(--askpage-muted);
+  font-size: inherit;
+  line-height: inherit;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry-status::after {
+  content: '';
+  position: absolute;
+  top: calc(var(--askpage-trace-node-y) - 3.5px);
+  left: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3a4d66;
+  box-shadow: 0 0 0 3px #091526;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group[data-state="running"] .askpage-trace-group-entry-status:last-child::after {
+  background: var(--askpage-cyan);
+  animation: askpageTracePulse 1.6s ease-in-out infinite;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry-tool,
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry-reasoning {
+  --askpage-trace-node-y: 19px;
+  padding-block: 2px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group[data-state="running"] .askpage-trace-group-entry-reasoning:last-child .askpage-tool-trace-icon {
+  animation: askpageTracePulse 1.6s ease-in-out infinite;
+}
+
 #gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-completion {
   border-color: rgba(75, 126, 191, 0.28);
   border-left-color: rgba(117, 216, 255, 0.48);

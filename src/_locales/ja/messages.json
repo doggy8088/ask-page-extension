@@ -545,5 +545,11 @@
     "todoHideButton": { "message": "非表示" },
     "todoExpandButton": { "message": "展開" },
     "todoDismissButton": { "message": "進捗バーを閉じる" },
-    "toolTraceSkippedBySteer": { "message": "新しい指示によりスキップ" }
+    "toolTraceSkippedBySteer": { "message": "新しい指示によりスキップ" },
+    "traceGroupTitle": { "message": "実行プロセス" },
+    "traceGroupRunning": { "message": "実行中" },
+    "traceGroupThinking": { "message": "思考中…" },
+    "traceGroupToolCount": { "message": "ツール呼び出し $count$ 回", "placeholders": { "count": { "content": "$1" } } },
+    "traceGroupReasoningCount": { "message": "思考 $count$ 件", "placeholders": { "count": { "content": "$1" } } },
+    "traceGroupStepCount": { "message": "ステップ $count$ 件", "placeholders": { "count": { "content": "$1" } } }
 }

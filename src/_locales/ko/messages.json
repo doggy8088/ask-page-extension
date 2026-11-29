@@ -545,5 +545,11 @@
     "todoHideButton": { "message": "숨기기" },
     "todoExpandButton": { "message": "펼치기" },
     "todoDismissButton": { "message": "진행 표시줄 닫기" },
-    "toolTraceSkippedBySteer": { "message": "새 안내로 건너뜀" }
+    "toolTraceSkippedBySteer": { "message": "새 안내로 건너뜀" },
+    "traceGroupTitle": { "message": "실행 과정" },
+    "traceGroupRunning": { "message": "실행 중" },
+    "traceGroupThinking": { "message": "생각 중…" },
+    "traceGroupToolCount": { "message": "도구 호출 $count$회", "placeholders": { "count": { "content": "$1" } } },
+    "traceGroupReasoningCount": { "message": "사고 $count$건", "placeholders": { "count": { "content": "$1" } } },
+    "traceGroupStepCount": { "message": "단계 $count$개", "placeholders": { "count": { "content": "$1" } } }
 }

@@ -276,8 +276,11 @@ function getLocalizedText(key, substitutions = {}) {
         { id: 't2', name: 'read_page', args: { mode: 'text' } },
         { id: 't3', name: 'click', args: { ref: 'e5' } }
     ]);
-    // 只有 read_page 與 click 進對話紀錄，update_todo 完全靜默
-    assert.strictEqual(history.length, 2, 'update_todo 不可在對話區建立工具軌跡列');
+    // 只有 read_page 與 click 進入「執行過程」群組，update_todo 完全靜默
+    assert.strictEqual(history.length, 1, '非 update_todo 工具應集中在單一折疊執行過程群組中');
+    assert.doesNotMatch(history[0].renderedHtml, /update_todo/);
+    assert.match(history[0].renderedHtml, /read_page/);
+    assert.match(history[0].renderedHtml, /click/);
 
     reporter.reportToolResults([
         { id: 't1', name: 'update_todo', durationMs: 2, result: { success: true, message: 'ok' } },
@@ -285,8 +288,8 @@ function getLocalizedText(key, substitutions = {}) {
         agentProgress.buildSkippedBySteerToolResult({ id: 't3', name: 'click' })
     ]);
     assert.match(history[0].renderedHtml, /data-state="success"/);
-    assert.match(history[1].renderedHtml, /data-state="stopped"/);
-    assert.match(history[1].renderedHtml, /已因新引導跳過/);
+    assert.match(history[0].renderedHtml, /data-state="stopped"/);
+    assert.match(history[0].renderedHtml, /已因新引導跳過/);
 
     const summary = traceSandbox.buildToolExecutionSummary([
         { name: 'update_todo', result: { success: true, message: 'ok' } },
@@ -754,8 +757,237 @@ function getLocalizedText(key, substitutions = {}) {
         }
     }
 
+    // 6. 工具回合前置回應不被最終總結覆蓋，且執行過程於時間軸上正確分段收合
+    {
+        const historyTurns = [];
+        const domNodes = [];
+        const activeMessagesEl = {
+            children: domNodes,
+            appendChild(node) {
+                const idx = domNodes.indexOf(node);
+                if (idx !== -1) {
+                    domNodes.splice(idx, 1);
+                }
+                domNodes.push(node);
+                node.parentNode = this;
+                return node;
+            },
+            insertBefore(node, anchor) {
+                const existingIdx = domNodes.indexOf(node);
+                if (existingIdx !== -1) {
+                    domNodes.splice(existingIdx, 1);
+                }
+                const anchorIdx = domNodes.indexOf(anchor);
+                if (anchorIdx === -1) {
+                    domNodes.push(node);
+                } else {
+                    domNodes.splice(anchorIdx, 0, node);
+                }
+                node.parentNode = this;
+                return node;
+            },
+            contains(node) {
+                return domNodes.includes(node);
+            },
+            querySelector(selector) {
+                const groupId = selector.match(/data-askpage-trace-group-id="([^"]+)"/)?.[1];
+                if (!groupId) {
+                    return null;
+                }
+                const found = domNodes.find((n) => String(n.renderedHtml || '').includes(`data-askpage-trace-group-id="${groupId}"`));
+                return found ? { closest: () => found } : null;
+            }
+        };
+        const makeEl = (tag) => ({
+            tagName: tag.toUpperCase(),
+            className: '',
+            classList: createFakeClassList(),
+            children: [],
+            textContent: '',
+            renderedHtml: '',
+            querySelector() { return null; },
+            querySelectorAll() { return []; },
+            remove() {
+                const idx = domNodes.indexOf(this);
+                if (idx !== -1) { domNodes.splice(idx, 1); }
+            }
+        });
+        const pendingRaf = [];
+        const comboSandbox = {
+            console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+            performance,
+            DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS: 32768,
+            ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX: 16,
+            AskPageAgentProgress: agentProgress,
+            AskPageAnthropicTools: anthropicToolsModule,
+            agentTodoState: { items: [] },
+            conversationHistory: historyTurns,
+            messagesEl: activeMessagesEl,
+            document: { createElement: makeEl },
+            getLocalizedText,
+            getAssistantStoredText: (s) => String(s || ''),
+            isCompletionTraceMessage: (text) => String(text || '').startsWith('✅'),
+            createApiTokenUsageAccumulator: () => ({}),
+            createApiTokenUsageSummary: () => ({}),
+            mergeApiTokenUsageSummary() {},
+            cloneApiTokenUsageAccumulator: () => ({}),
+            formatApiTokenUsageSummary: () => '',
+            containsLocalizedMessageTemplate: () => false,
+            formatElapsedDuration: () => '00:01.000',
+            truncateToolText: (v, max = 400) => String(v || '').slice(0, max),
+            getJsonPreview: (v) => JSON.stringify(v, null, 2),
+            renderMarkdown: (md) => `<p>${md}</p>`,
+            getActiveMessagesElement: () => activeMessagesEl,
+            scrollActiveMessagesToBottom() {},
+            scrollMessagesToMessageTop() {},
+            requestAnimationFrame(cb) { pendingRaf.push(cb); return pendingRaf.length; },
+            cancelAnimationFrame() {},
+            renderAssistantMessageElement(el, txt, opts = {}) {
+                el.textContent = txt;
+                el.renderedHtml = opts.renderedHtml || '';
+            },
+            appendNodeToActiveMessages(el) {
+                activeMessagesEl.appendChild(el);
+                return el;
+            },
+            addConversationTurn(role, content, displayContent, options = {}) {
+                const turn = { role, content, displayContent, ...options };
+                historyTurns.push(turn);
+                return turn;
+            },
+            appendMessage(role, txt, opts = {}) {
+                const el = makeEl('div');
+                el.className = role === 'user' ? 'gemini-msg-user' : 'gemini-msg-assistant';
+                if (opts.extraClassName) { el.className += ` ${opts.extraClassName}`; }
+                if (opts.turn) { el._askpageTurn = opts.turn; }
+                comboSandbox.renderAssistantMessageElement(el, txt, opts);
+                return comboSandbox.appendNodeToActiveMessages(el);
+            },
+            appendPersistentMessage(role, txt, opts = {}, historyOpts = {}) {
+                const el = comboSandbox.appendMessage(role, txt, opts);
+                const turn = comboSandbox.addConversationTurn(role, historyOpts.content ?? txt, historyOpts.displayContent ?? txt, {
+                    ...historyOpts,
+                    renderedHtml: historyOpts.renderedHtml ?? opts.renderedHtml,
+                    extraClassName: opts.extraClassName
+                });
+                el._askpageTurn = turn;
+                return el;
+            },
+            getToolCallMaxRounds: async () => 5,
+            loadAgentToolOutputLimits: async () => {},
+            throwIfAskTaskCancelled() {},
+            formatRoundStatus: (_r, msg) => msg,
+            formatToolDisplayName: (n) => n,
+            formatToolNameList: (names) => names.join(', '),
+            parseToolArguments: (raw) => JSON.parse(raw || '{}'),
+            getModelToolResultText: (r) => JSON.stringify(r),
+            buildTextProviderUserContent: (q) => q,
+            getOpenAIPrimaryChoice: (res) => res.choices[0],
+            getAssistantMessageText: (msg) => msg?.content || '',
+            getOpenAIReasoningSummaries: () => [],
+            isOpenAIStyleRetriableEmptyResponse: () => false,
+            planOpenAIStyleEmptyResponseRetry: () => 'retry-empty',
+            buildOpenAIStyleEmptyResponseMessage: () => 'empty',
+            isLikelyToolUnsupportedError: () => false,
+            sendRequestWithPromptCacheKeyFallback: async (sendFn, body, _onRetry, handlers) => await sendFn(body, _onRetry, handlers),
+            executeToolCalls: async (calls, _onStatus, _ctx, onResult) => calls.map((call) => {
+                const res = { id: call.id, name: call.name, durationMs: 4, result: { success: true, message: `${call.name} ok` } };
+                onResult?.(res);
+                return res;
+            }),
+            globalThis: null
+        };
+        comboSandbox.globalThis = comboSandbox;
+        vm.createContext(comboSandbox);
+        vm.runInContext(`
+        ${sliceSource('function escapeHtml(', 'function getSafeMarkdownCodeLanguageClass(')}
+        ${sliceSource('const TOOL_SUMMARY_MAX_ENTRIES = 12;', 'function buildTextProviderTurnMessage(')}
+        ${sliceSource('    function createStreamingAssistantMessageRenderer() {', '    async function refreshUsagePromptMessage(')}
+        ${sliceSource('    function appendAgentTraceMessage(', '    function formatElapsedDuration(')}
+        ${sliceSource('    function formatConversationStyleStatus(', '    const TOOL_TRACE_ICON_PATHS')}
+        ${sliceSource('    const TOOL_TRACE_ICON_PATHS', '    function createExecutionTraceReporter(')}
+        ${sliceSource('    function createExecutionTraceReporter()', '    function handleExecutionTraceEvent(')}
+        ${sliceSource('    function handleExecutionTraceEvent(', '    function appendErrorMessageAndStore(')}
+        ${sliceSource('    async function runOpenAIStyleToolLoop(', '    async function runGeminiToolLoop(')}
+        this.createStreamingAssistantMessageRenderer = createStreamingAssistantMessageRenderer;
+        this.createToolRoundAnswerHandler = createToolRoundAnswerHandler;
+        this.createExecutionTraceReporter = createExecutionTraceReporter;
+        this.handleExecutionTraceEvent = handleExecutionTraceEvent;
+        this.runOpenAIStyleToolLoop = runOpenAIStyleToolLoop;
+        this.logAgentExecutionCompletion = logAgentExecutionCompletion;
+        `, comboSandbox, { filename: 'content.js' });
+
+        const traceReporter = comboSandbox.createExecutionTraceReporter();
+        const streamedAnswer = comboSandbox.createStreamingAssistantMessageRenderer();
+        const roundResponses = [
+            {
+                text: '我先為您查看這頁的架構，接著呼叫工具驗證。',
+                toolCalls: [{ id: 'tc1', type: 'function', function: { name: 'read_page', arguments: '{}' } }]
+            },
+            {
+                text: '這是最終的完整總結報告。',
+                toolCalls: []
+            }
+        ];
+
+        const loopResult = await comboSandbox.runOpenAIStyleToolLoop({
+            providerLabel: 'OpenAI',
+            initialMessages: [{ role: 'user', content: '測試頁面並整理報告' }],
+            toolContext: { agentModeEnabled: true },
+            buildRequestBody: (msgs) => ({ messages: msgs }),
+            onStatusUpdate: (s) => comboSandbox.handleExecutionTraceEvent(traceReporter, 'OpenAI', { type: 'status', text: s }),
+            onTrace: (ev) => comboSandbox.handleExecutionTraceEvent(traceReporter, 'OpenAI', ev),
+            onAnswerDelta: (d) => streamedAnswer.append(d),
+            onToolRoundAnswer: comboSandbox.createToolRoundAnswerHandler(streamedAnswer, traceReporter),
+            onDiscardStreamedAnswer: () => streamedAnswer.discard(),
+            sendRequest: async (_body, _onRetry, handlers) => {
+                const next = roundResponses.shift();
+                handlers?.onAnswerDelta?.(next.text);
+                while (pendingRaf.length) { pendingRaf.shift()(); }
+                return {
+                    choices: [{
+                        message: {
+                            role: 'assistant',
+                            content: next.text,
+                            tool_calls: next.toolCalls.length ? next.toolCalls : undefined
+                        }
+                    }]
+                };
+            }
+        });
+        streamedAnswer.finalize(loopResult.answer, { toolSummary: loopResult.toolSummary });
+        traceReporter.reportCompletion(comboSandbox.logAgentExecutionCompletion(true, traceReporter.getStats()));
+
+        const assistantContents = historyTurns.map((t) => (
+            t.extraClassName?.includes('askpage-agent-trace-group')
+                ? '[group]'
+                : (t.extraClassName?.includes('askpage-agent-trace-completion') ? '[completion]' : t.content)
+        ));
+        assert.deepStrictEqual(assistantContents, [
+            '[group]',
+            '我先為您查看這頁的架構，接著呼叫工具驗證。',
+            '[group]',
+            '這是最終的完整總結報告。',
+            '[completion]'
+        ], '工具回合的文字回應必須保留在原時間軸位置，不得被最終總結報告覆蓋');
+        assert.strictEqual(historyTurns[1].includeInModelContext, false, '中途工具回合文字只保留於 UI，不重複送回下一輪模型上下文');
+        assert.strictEqual(historyTurns[3].includeInModelContext, true, '最終總結報告應保留於模型上下文');
+        assert.deepStrictEqual(domNodes.map((n) => n.textContent).filter((t) => t.includes('我先為您查看') || t.includes('最終的完整總結')), [
+            '我先為您查看這頁的架構，接著呼叫工具驗證。',
+            '這是最終的完整總結報告。'
+        ], '畫面 DOM 亦須保留第一次回應與最終報告兩則獨立氣泡');
+
+        // 驗證 Gemini / Anthropic 迴圈在工具回合亦會依是否有文字觸發 onToolRoundAnswer / onDiscardStreamedAnswer
+        const anthropicLoopSection = sliceSource('    async function runAnthropicToolLoop(', '    async function askAnthropic(');
+        assert.match(anthropicLoopSection, /if \(answerText\) \{\s*await onToolRoundAnswer\?\.\(\{ answer: answerText \}\);\s*\} else \{\s*onDiscardStreamedAnswer\?\.\(\);\s*\}/);
+        const geminiLoopSection = sliceSource('    async function runGeminiToolLoop(', '    async function askGemini(');
+        assert.match(geminiLoopSection, /if \(textResponse\) \{\s*await onToolRoundAnswer\?\.\(\{ text: textResponse \}\);\s*\} else \{\s*onDiscardStreamedAnswer\?\.\(\);\s*\}/);
+    }
+
     // 確認 CSS 規則齊備
     assert.match(styleSheet, /#askpage-todo-panel\b/);
+    assert.match(styleSheet, /\.askpage-trace-group\b/);
+    assert.match(styleSheet, /\.askpage-trace-group::details-content\b/);
     assert.match(styleSheet, /\.askpage-todo-list\s*\{[^}]*position:\s*relative;/);
     assert.match(styleSheet, /\.askpage-todo-item\.is-scroll-target\s*\{[^}]*scroll-initial-target:\s*nearest;/);
     assert.match(styleSheet, /#gemini-qna-btn\.askpage-submit-steer\b/);

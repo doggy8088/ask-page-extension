@@ -545,5 +545,11 @@
     "todoHideButton": { "message": "Hide" },
     "todoExpandButton": { "message": "Expand" },
     "todoDismissButton": { "message": "Dismiss progress bar" },
-    "toolTraceSkippedBySteer": { "message": "Skipped due to new instruction" }
+    "toolTraceSkippedBySteer": { "message": "Skipped due to new instruction" },
+    "traceGroupTitle": { "message": "Execution details" },
+    "traceGroupRunning": { "message": "Running" },
+    "traceGroupThinking": { "message": "Thinking…" },
+    "traceGroupToolCount": { "message": "$count$ tool calls", "placeholders": { "count": { "content": "$1" } } },
+    "traceGroupReasoningCount": { "message": "$count$ thoughts", "placeholders": { "count": { "content": "$1" } } },
+    "traceGroupStepCount": { "message": "$count$ steps", "placeholders": { "count": { "content": "$1" } } }
 }

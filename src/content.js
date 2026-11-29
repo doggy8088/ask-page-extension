@@ -10952,7 +10952,8 @@ async function createDialog() {
             delete element.dataset.askpageRawHtmlResponse;
         }
 
-        if (options.suppressCopyButton && options.renderedHtml && updateReasoningTraceInPlace(element, options.renderedHtml)) {
+        if (options.suppressCopyButton && options.renderedHtml
+            && (updateTraceGroupInPlace(element, options.renderedHtml) || updateReasoningTraceInPlace(element, options.renderedHtml))) {
             return;
         }
 
@@ -11060,6 +11061,87 @@ async function createDialog() {
         return true;
     }
 
+    function updateTraceGroupInPlace(element, renderedHtml) {
+        if (!renderedHtml || !renderedHtml.includes('askpage-trace-group')) {
+            return false;
+        }
+
+        const existingGroup = element.querySelector?.('.askpage-trace-group');
+        const groupId = existingGroup?.getAttribute?.('data-askpage-trace-group-id');
+        const existingBody = existingGroup?.querySelector?.('.askpage-trace-group-body');
+        if (!existingGroup || !groupId || !existingBody) {
+            return false;
+        }
+        if (!renderedHtml.includes(`data-askpage-trace-group-id="${escapeHtml(groupId)}"`)) {
+            return false;
+        }
+
+        const tempContainer = document.createElement('div');
+        tempContainer.innerHTML = renderedHtml;
+        const nextGroup = tempContainer.querySelector?.('.askpage-trace-group');
+        const nextBody = nextGroup?.querySelector?.('.askpage-trace-group-body');
+        if (!nextGroup || !nextBody) {
+            return false;
+        }
+
+        const nextState = nextGroup.getAttribute?.('data-state');
+        if (nextState && existingGroup.getAttribute?.('data-state') !== nextState) {
+            existingGroup.setAttribute('data-state', nextState);
+        }
+
+        const existingIcon = existingGroup.querySelector?.('.askpage-trace-group-icon');
+        const nextIcon = nextGroup.querySelector?.('.askpage-trace-group-icon');
+        if (existingIcon && nextIcon && existingIcon.innerHTML !== nextIcon.innerHTML) {
+            existingIcon.innerHTML = nextIcon.innerHTML;
+        }
+
+        const existingMeta = existingGroup.querySelector?.('.askpage-trace-group-meta');
+        const nextMeta = nextGroup.querySelector?.('.askpage-trace-group-meta');
+        if (existingMeta && nextMeta) {
+            if (existingMeta.textContent !== nextMeta.textContent) {
+                existingMeta.textContent = nextMeta.textContent;
+            }
+            const nextTitle = nextMeta.getAttribute?.('title') || '';
+            if (existingMeta.getAttribute?.('title') !== nextTitle) {
+                existingMeta.setAttribute('title', nextTitle);
+            }
+        }
+
+        const existingEntriesById = new Map();
+        Array.from(existingBody.children || []).forEach((child) => {
+            const entryId = child?.getAttribute?.('data-askpage-trace-entry-id');
+            if (entryId) {
+                existingEntriesById.set(entryId, child);
+            }
+        });
+
+        Array.from(nextBody.children || []).forEach((nextEntry) => {
+            const entryId = nextEntry?.getAttribute?.('data-askpage-trace-entry-id');
+            if (!entryId) {
+                return;
+            }
+            const existingEntry = existingEntriesById.get(entryId);
+            if (!existingEntry) {
+                existingBody.appendChild(nextEntry);
+                enhanceCodeBlocks(nextEntry);
+                bindInteractiveCommandElements(nextEntry);
+                return;
+            }
+            if (existingEntry.querySelector?.('.askpage-tool-trace')) {
+                updateReasoningTraceInPlace(existingEntry, nextEntry.innerHTML);
+                return;
+            }
+            const existingParagraph = existingEntry.querySelector?.('p');
+            const nextParagraph = nextEntry.querySelector?.('p');
+            if (existingParagraph && nextParagraph && existingParagraph.textContent !== nextParagraph.textContent) {
+                existingParagraph.textContent = nextParagraph.textContent;
+            }
+        });
+
+        element._askpageLastRenderedHtml = renderedHtml;
+        return true;
+    }
+
     function createStreamingAssistantMessageRenderer() {
         let messageElement = null;
         let streamedTurn = null;
@@ -11081,17 +11163,19 @@ async function createDialog() {
             }
 
             if (finalized) {
-                const existingIndex = conversationHistory.indexOf(streamedTurn);
-                if (existingIndex !== -1) {
-                    conversationHistory.splice(existingIndex, 1);
-                }
-                const insertBeforeIndex = historyOptions.insertBeforeTurn
-                    ? conversationHistory.indexOf(historyOptions.insertBeforeTurn)
-                    : -1;
-                if (insertBeforeIndex !== -1) {
-                    conversationHistory.splice(insertBeforeIndex, 0, streamedTurn);
-                } else {
-                    conversationHistory.push(streamedTurn);
+                if (historyOptions.keepPosition !== true) {
+                    const existingIndex = conversationHistory.indexOf(streamedTurn);
+                    if (existingIndex !== -1) {
+                        conversationHistory.splice(existingIndex, 1);
+                    }
+                    const insertBeforeIndex = historyOptions.insertBeforeTurn
+                        ? conversationHistory.indexOf(historyOptions.insertBeforeTurn)
+                        : -1;
+                    if (insertBeforeIndex !== -1) {
+                        conversationHistory.splice(insertBeforeIndex, 0, streamedTurn);
+                    } else {
+                        conversationHistory.push(streamedTurn);
+                    }
                 }
                 // 串流期間建立的回合要在結束時補上後設資料，否則下一輪對話會遺失 thinking block。
                 if (historyOptions.anthropicBlocks) {
@@ -11261,19 +11345,23 @@ async function createDialog() {
                 if (!activeElement) {
                     return null;
                 }
+                const targetMessagesEl = getActiveMessagesElement(messagesEl);
                 if (historyOptions.insertBeforeTurn) {
-                    const targetMessagesEl = getActiveMessagesElement(messagesEl);
                     const anchorEl = targetMessagesEl?.children
                         ? Array.from(targetMessagesEl.children).find((child) => child && child._askpageTurn === historyOptions.insertBeforeTurn)
                         : null;
                     if (anchorEl && typeof targetMessagesEl.insertBefore === 'function') {
                         targetMessagesEl.insertBefore(activeElement, anchorEl);
                     }
+                } else if (historyOptions.keepPosition !== true && targetMessagesEl && typeof targetMessagesEl.appendChild === 'function') {
+                    const lastChild = targetMessagesEl.children?.[targetMessagesEl.children.length - 1];
+                    if (lastChild !== activeElement) {
+                        targetMessagesEl.appendChild(activeElement);
+                    }
                 }
                 activeElement.classList.remove('askpage-streaming-answer');
                 render({ suppressCopyButton: false });
-                const targetMessagesEl = getActiveMessagesElement(messagesEl);
-                if (targetMessagesEl) {
+                if (targetMessagesEl && historyOptions.keepPosition !== true) {
                     scrollMessagesToMessageTop(targetMessagesEl, activeElement, {
                         scrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
                         force: false,
@@ -11295,6 +11383,31 @@ async function createDialog() {
                 isMessageTopPinned = false;
             },
             discard
+        };
+    }
+
+    function createToolRoundAnswerHandler(streamedAnswer, traceReporter) {
+        return (roundAnswer) => {
+            const text = String(roundAnswer?.answer ?? roundAnswer?.text ?? '').trim();
+            if (!text) {
+                streamedAnswer?.discard?.();
+                return;
+            }
+            traceReporter?.sealActiveGroup?.();
+            if (streamedAnswer) {
+                streamedAnswer.finalize(text, {
+                    includeInModelContext: false,
+                    keepPosition: true
+                });
+                streamedAnswer.reset();
+            } else {
+                appendPersistentMessage('assistant', text, {
+                    autoScrollMode: 'bottom',
+                    autoScrollDuration: 0
+                }, {
+                    includeInModelContext: false
+                });
+            }
         };
     }
 
@@ -11962,7 +12075,7 @@ async function createDialog() {
 
     function updateToolTraceMessage(entry, toolResult, state) {
         if (!entry || entry.silent) {
-            return;
+            return null;
         }
         const effectiveResult = toolResult?.skippedBySteer
             ? {
@@ -11975,12 +12088,167 @@ async function createDialog() {
             : toolResult;
         const effectiveState = toolResult?.skippedBySteer ? 'stopped' : state;
         const toolTrace = buildToolTraceMessage(entry.traceId, entry.toolCall, effectiveResult, effectiveState);
-        Object.assign(entry.turn, {
-            content: toolTrace.text,
-            displayContent: toolTrace.text,
-            renderedHtml: toolTrace.renderedHtml
-        });
+        const resolvedState = toolTrace.renderedHtml.match(/data-state="([^"]+)"/)?.[1] || effectiveState || 'pending';
+        if (entry.groupEntry) {
+            entry.groupEntry.state = resolvedState;
+            entry.groupEntry.text = toolTrace.text;
+            entry.groupEntry.renderedHtml = toolTrace.renderedHtml;
+            return { toolTrace, resolvedState };
+        }
+        if (entry.turn) {
+            Object.assign(entry.turn, {
+                content: toolTrace.text,
+                displayContent: toolTrace.text,
+                renderedHtml: toolTrace.renderedHtml
+            });
+        }
         renderTraceMessage(entry.traceId, toolTrace.text, toolTrace.renderedHtml);
+        return { toolTrace, resolvedState };
+    }
+
+    function formatTraceGroupSummaryMeta(entries = [], { isRunning = false, streamingReasoningId = '' } = {}) {
+        const list = Array.isArray(entries) ? entries : [];
+        let toolCount = 0;
+        let reasoningCount = 0;
+        let statusCount = 0;
+        let pendingToolEntry = null;
+        let streamingReasoningEntry = null;
+        let latestStatusEntry = null;
+
+        list.forEach((entry) => {
+            if (!entry) {
+                return;
+            }
+            if (entry.kind === 'tool') {
+                toolCount++;
+                if (entry.state === 'pending') {
+                    pendingToolEntry = entry;
+                }
+            } else if (entry.kind === 'reasoning') {
+                reasoningCount++;
+                if (streamingReasoningId && entry.id === streamingReasoningId) {
+                    streamingReasoningEntry = entry;
+                }
+            } else if (entry.kind === 'status') {
+                statusCount++;
+                latestStatusEntry = entry;
+            }
+        });
+
+        const countParts = [];
+        if (toolCount > 0) {
+            countParts.push(getLocalizedText('traceGroupToolCount', { count: toolCount }));
+        }
+        if (reasoningCount > 0) {
+            countParts.push(getLocalizedText('traceGroupReasoningCount', { count: reasoningCount }));
+        }
+        if (!countParts.length && statusCount > 0) {
+            countParts.push(getLocalizedText('traceGroupStepCount', { count: statusCount }));
+        }
+        const countsText = countParts.join(getLocalizedText('usageListSeparator'));
+        if (!isRunning) {
+            return countsText;
+        }
+
+        let liveHint = '';
+        if (pendingToolEntry?.toolName) {
+            liveHint = `${pendingToolEntry.toolName}…`;
+        } else if (streamingReasoningEntry) {
+            liveHint = getLocalizedText('traceGroupThinking');
+        } else if (latestStatusEntry?.text) {
+            liveHint = truncateToolText(latestStatusEntry.text, 80);
+        } else {
+            liveHint = getLocalizedText('traceGroupRunning');
+        }
+
+        return (toolCount > 0 || reasoningCount > 0) && countsText
+            ? `${liveHint} · ${countsText}`
+            : liveHint;
+    }
+
+    function buildTraceGroupHtml(groupId, entries = [], { isRunning = false, streamingReasoningId = '' } = {}) {
+        const label = getLocalizedText('traceGroupTitle');
+        const metaText = formatTraceGroupSummaryMeta(entries, { isRunning, streamingReasoningId });
+        const state = isRunning ? 'running' : 'done';
+        const iconHtml = isRunning
+            ? ''
+            : '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8.4l2.3 2.3 4.7-5"/></svg>';
+        const bodyHtml = (Array.isArray(entries) ? entries : []).map((entry) => {
+            if (!entry) {
+                return '';
+            }
+            if (entry.kind === 'status') {
+                return `
+                    <div class="askpage-trace-group-entry askpage-trace-group-entry-status" data-askpage-trace-entry-id="${escapeHtml(entry.id)}">
+                        <p>${escapeHtml(entry.text || '')}</p>
+                    </div>`.trim();
+            }
+            if (entry.kind === 'reasoning') {
+                return `
+                    <div class="askpage-trace-group-entry askpage-trace-group-entry-reasoning" data-askpage-trace-entry-id="${escapeHtml(entry.id)}">
+                        ${entry.renderedHtml || ''}
+                    </div>`.trim();
+            }
+            return `
+                <div class="askpage-trace-group-entry askpage-trace-group-entry-tool" data-askpage-trace-entry-id="${escapeHtml(entry.id)}">
+                    ${entry.renderedHtml || ''}
+                </div>`.trim();
+        }).filter(Boolean).join('');
+
+        return {
+            text: metaText ? `${label} · ${metaText}` : label,
+            renderedHtml: `
+            <details class="askpage-trace-group" data-state="${state}" data-askpage-trace-group-id="${escapeHtml(groupId)}">
+                <summary class="askpage-trace-group-summary">
+                    <span class="askpage-trace-group-chevron" aria-hidden="true"></span>
+                    <span class="askpage-trace-group-icon" aria-hidden="true">${iconHtml}</span>
+                    <span class="askpage-trace-group-label">${escapeHtml(label)}</span>
+                    <span class="askpage-trace-group-meta" title="${escapeHtml(metaText)}">${escapeHtml(metaText)}</span>
+                </summary>
+                <div class="askpage-trace-group-body">${bodyHtml}</div>
+            </details>
+        `.trim()
+        };
+    }
+
+    function renderTraceGroupMessage(groupId, text, renderedHtml) {
+        const messageElement = getActiveMessagesElement(messagesEl)
+            ?.querySelector(`[data-askpage-trace-group-id="${groupId}"]`)
+            ?.closest('.gemini-msg-assistant');
+        if (!messageElement) {
+            return false;
+        }
+
+        const existingGroup = messageElement.querySelector?.('.askpage-trace-group');
+        const wasGroupOpen = existingGroup?.open === true;
+        const openInnerIds = new Set();
+        if (typeof existingGroup?.querySelectorAll === 'function') {
+            existingGroup.querySelectorAll('.askpage-tool-trace[data-askpage-trace-id]').forEach((detailsEl) => {
+                const traceId = detailsEl?.getAttribute?.('data-askpage-trace-id');
+                if (traceId && detailsEl.open === true) {
+                    openInnerIds.add(traceId);
+                }
+            });
+        }
+
+        renderAssistantMessageElement(messageElement, text, {
+            renderedHtml,
+            suppressCopyButton: true
+        });
+
+        const nextGroup = messageElement.querySelector?.('.askpage-trace-group');
+        if (nextGroup && nextGroup.open !== wasGroupOpen) {
+            nextGroup.open = wasGroupOpen;
+        }
+        if (openInnerIds.size && typeof nextGroup?.querySelectorAll === 'function') {
+            nextGroup.querySelectorAll('.askpage-tool-trace[data-askpage-trace-id]').forEach((detailsEl) => {
+                const traceId = detailsEl?.getAttribute?.('data-askpage-trace-id');
+                if (traceId && openInnerIds.has(traceId)) {
+                    detailsEl.open = true;
+                }
+            });
+        }
+        return true;
     }
 
     function createExecutionTraceReporter() {
@@ -11988,32 +12256,101 @@ async function createDialog() {
         let lastReasoningText = '';
         let streamedReasoningText = '';
         let streamedReasoningTraceId = '';
-        let streamedReasoningTurn = null;
+        let streamedReasoningEntry = null;
+        let streamedReasoningGroup = null;
         let streamedReasoningRenderFrame = 0;
         let stepCount = 0;
         let traceCount = 0;
+        let groupCount = 0;
+        let activeGroup = null;
+        const allGroups = [];
         // 工具結果依呼叫順序逐一回報，因此以佇列對應回尚未完成的工具列。
         const pendingToolTraces = [];
         const traceIdPrefix = `trace-${Date.now().toString(36)}`;
         const createTraceId = () => `${traceIdPrefix}-${++traceCount}`;
+        const createGroupId = () => `${traceIdPrefix}-group-${++groupCount}`;
         const tokenUsage = createApiTokenUsageAccumulator();
         const startedAt = performance.now();
+
+        const isGroupStillAttachable = (group, { allowBeforeStreamingAnswer = false } = {}) => {
+            if (!group || !group.isRunning || !group.turn) {
+                return false;
+            }
+            const lastTurn = conversationHistory[conversationHistory.length - 1];
+            if (lastTurn === group.turn) {
+                return true;
+            }
+            if (allowBeforeStreamingAnswer && conversationHistory.length >= 2) {
+                const secondLastTurn = conversationHistory[conversationHistory.length - 2];
+                return secondLastTurn === group.turn
+                    && String(lastTurn?.extraClassName || '').includes('askpage-streaming-answer');
+            }
+            return false;
+        };
+
+        const syncGroup = (group, { scrollToBottom = false } = {}) => {
+            if (!group || !group.turn) {
+                return;
+            }
+            const groupPayload = buildTraceGroupHtml(group.id, group.entries, {
+                isRunning: group.isRunning,
+                streamingReasoningId: streamedReasoningEntry && streamedReasoningGroup === group
+                    ? streamedReasoningEntry.id
+                    : ''
+            });
+            Object.assign(group.turn, {
+                content: groupPayload.text,
+                displayContent: groupPayload.text,
+                renderedHtml: groupPayload.renderedHtml
+            });
+            if (renderTraceGroupMessage(group.id, groupPayload.text, groupPayload.renderedHtml) && scrollToBottom) {
+                scrollActiveMessagesToBottom(messagesEl, { duration: 0 });
+            }
+        };
+
+        const sealGroup = (group) => {
+            if (!group || !group.isRunning) {
+                return;
+            }
+            group.isRunning = false;
+            if (activeGroup === group) {
+                activeGroup = null;
+            }
+            syncGroup(group);
+        };
+
+        const ensureActiveGroup = (options = {}) => {
+            if (isGroupStillAttachable(activeGroup, options)) {
+                return activeGroup;
+            }
+            if (activeGroup) {
+                sealGroup(activeGroup);
+            }
+            const groupId = createGroupId();
+            const group = {
+                id: groupId,
+                turn: null,
+                entries: [],
+                isRunning: true
+            };
+            const initialPayload = buildTraceGroupHtml(groupId, [], { isRunning: true });
+            const turn = appendAgentTraceMessage(initialPayload.text, 'group', {
+                renderedHtml: initialPayload.renderedHtml
+            });
+            group.turn = turn;
+            activeGroup = group;
+            allGroups.push(group);
+            return group;
+        };
+
         const renderStreamedReasoning = () => {
-            if (!streamedReasoningTurn) {
+            if (!streamedReasoningEntry || !streamedReasoningGroup) {
                 return;
             }
 
-            const reasoningTraceText = `🧠 ${streamedReasoningText}`;
-            const renderedHtml = buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText);
-            // 對話紀錄隨時保持最新內容，串流途中重新開啟對話框時才能渲染出目前的思考。
-            Object.assign(streamedReasoningTurn, {
-                content: reasoningTraceText,
-                displayContent: reasoningTraceText,
-                renderedHtml
-            });
-            if (renderTraceMessage(streamedReasoningTraceId, reasoningTraceText, renderedHtml)) {
-                scrollActiveMessagesToBottom(messagesEl, { duration: 0 });
-            }
+            streamedReasoningEntry.text = `🧠 ${streamedReasoningText}`;
+            streamedReasoningEntry.renderedHtml = buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText);
+            syncGroup(streamedReasoningGroup, { scrollToBottom: true });
         };
         const scheduleStreamedReasoningRender = () => {
             if (streamedReasoningRenderFrame) {
@@ -12026,31 +12363,26 @@ async function createDialog() {
             });
         };
         const ensureStreamedReasoningElement = () => {
-            if (streamedReasoningTurn) {
+            if (streamedReasoningEntry) {
                 return;
             }
 
+            const group = ensureActiveGroup({ allowBeforeStreamingAnswer: true });
             streamedReasoningTraceId = createTraceId();
-            const reasoningTraceText = `🧠 ${streamedReasoningText}`;
-            const reasoningTraceOptions = {
-                renderedHtml: buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText),
-                suppressCopyButton: true,
-                extraClassName: 'askpage-agent-trace askpage-agent-trace-reasoning',
-                autoScrollDuration: 0
+            streamedReasoningEntry = {
+                id: streamedReasoningTraceId,
+                kind: 'reasoning',
+                text: `🧠 ${streamedReasoningText}`,
+                renderedHtml: buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText)
             };
-            appendMessage('assistant', reasoningTraceText, reasoningTraceOptions);
-            // 建立元素時就推入對話紀錄、結束時再改寫內容；最後一輪的回答會先存入紀錄，
-            // 若等到完成才推入，重新開啟對話框時思考列會跑到回答下方。
-            addConversationTurn('assistant', reasoningTraceText, reasoningTraceText, {
-                ...reasoningTraceOptions,
-                includeInModelContext: false
-            });
-            streamedReasoningTurn = conversationHistory[conversationHistory.length - 1];
+            group.entries.push(streamedReasoningEntry);
+            streamedReasoningGroup = group;
             stepCount++;
+            syncGroup(group, { scrollToBottom: true });
         };
         const storeStreamedReasoning = () => {
             const reasoningText = streamedReasoningText.trim();
-            if (!reasoningText || !streamedReasoningTurn) {
+            if (!reasoningText || !streamedReasoningEntry || !streamedReasoningGroup) {
                 return;
             }
 
@@ -12060,18 +12392,17 @@ async function createDialog() {
                 renderStreamedReasoning();
             }
 
-            Object.assign(streamedReasoningTurn, {
-                content: `🧠 ${reasoningText}`,
-                displayContent: `🧠 ${reasoningText}`,
-                renderedHtml: buildReasoningTraceHtml(streamedReasoningTraceId, reasoningText)
-            });
+            streamedReasoningEntry.text = `🧠 ${reasoningText}`;
+            streamedReasoningEntry.renderedHtml = buildReasoningTraceHtml(streamedReasoningTraceId, reasoningText);
+            syncGroup(streamedReasoningGroup);
         };
         // 每一輪的思考各自成為時間軸上的一列，下一輪的串流內容才不會接回工具列上方的舊列。
         const finishStreamedReasoning = () => {
             storeStreamedReasoning();
             streamedReasoningText = '';
             streamedReasoningTraceId = '';
-            streamedReasoningTurn = null;
+            streamedReasoningEntry = null;
+            streamedReasoningGroup = null;
             // 去重只用於同一輪的串流內容與最終摘要；下一輪即使思考內容相同，也要成為新的一列。
             lastReasoningText = '';
         };
@@ -12083,7 +12414,13 @@ async function createDialog() {
                 }
                 lastStatus = conversationalStatus;
                 stepCount++;
-                appendAgentTraceMessage(conversationalStatus, 'status');
+                const group = ensureActiveGroup();
+                group.entries.push({
+                    id: createTraceId(),
+                    kind: 'status',
+                    text: conversationalStatus
+                });
+                syncGroup(group, { scrollToBottom: true });
             },
             reportReasoning(summaries) {
                 const reasoningText = summaries
@@ -12095,16 +12432,22 @@ async function createDialog() {
                 }
                 lastReasoningText = reasoningText;
                 stepCount++;
-                if (streamedReasoningTurn) {
+                if (streamedReasoningEntry) {
                     streamedReasoningText = reasoningText;
                     renderStreamedReasoning();
                     storeStreamedReasoning();
                     return;
                 }
 
-                appendAgentTraceMessage(`🧠 ${reasoningText}`, 'reasoning', {
-                    renderedHtml: buildReasoningTraceHtml(createTraceId(), reasoningText)
+                const group = ensureActiveGroup({ allowBeforeStreamingAnswer: true });
+                const traceId = createTraceId();
+                group.entries.push({
+                    id: traceId,
+                    kind: 'reasoning',
+                    text: `🧠 ${reasoningText}`,
+                    renderedHtml: buildReasoningTraceHtml(traceId, reasoningText)
                 });
+                syncGroup(group, { scrollToBottom: true });
             },
             reportReasoningDelta(delta) {
                 if (!delta) {
@@ -12120,19 +12463,34 @@ async function createDialog() {
                 // 工具列把每一輪隔開，下一輪出現相同的狀態（例如重試）也要能再次顯示。
                 lastStatus = '';
                 finishStreamedReasoning();
+                let updatedGroup = null;
                 toolCalls.forEach((toolCall) => {
                     if (toolCall?.name === 'update_todo') {
                         pendingToolTraces.push({ silent: true, toolCall });
                         return;
                     }
+                    const group = ensureActiveGroup();
                     const traceId = createTraceId();
                     const toolTrace = buildToolTraceMessage(traceId, toolCall);
+                    const groupEntry = {
+                        id: traceId,
+                        kind: 'tool',
+                        state: 'pending',
+                        toolName: formatToolDisplayName(toolCall.name),
+                        text: toolTrace.text,
+                        renderedHtml: toolTrace.renderedHtml
+                    };
                     stepCount++;
-                    const turn = appendAgentTraceMessage(toolTrace.text, 'tool', { renderedHtml: toolTrace.renderedHtml });
-                    pendingToolTraces.push({ traceId, toolCall, turn });
+                    group.entries.push(groupEntry);
+                    pendingToolTraces.push({ traceId, toolCall, group, groupEntry });
+                    updatedGroup = group;
                 });
+                if (updatedGroup) {
+                    syncGroup(updatedGroup, { scrollToBottom: true });
+                }
             },
             reportToolResults(toolResults) {
+                const touchedGroups = new Set();
                 toolResults.forEach((toolResult) => {
                     const entry = pendingToolTraces.shift();
                     if (entry?.silent) {
@@ -12141,16 +12499,34 @@ async function createDialog() {
                     stepCount++;
                     if (entry) {
                         updateToolTraceMessage(entry, toolResult);
+                        if (entry.group) {
+                            touchedGroups.add(entry.group);
+                        }
                     }
                 });
+                touchedGroups.forEach((group) => syncGroup(group));
             },
             reportUsage(providerLabel, usageData, options = {}) {
                 mergeApiTokenUsageSummary(tokenUsage, createApiTokenUsageSummary(providerLabel, usageData, options));
             },
+            sealActiveGroup() {
+                finishStreamedReasoning();
+                if (activeGroup) {
+                    sealGroup(activeGroup);
+                }
+            },
             reportCompletion(message) {
                 finishStreamedReasoning();
+                const touchedGroups = new Set();
                 // 任務被中止時，尚未收到結果的工具列不能一直停在執行中。
-                pendingToolTraces.splice(0).forEach((entry) => updateToolTraceMessage(entry, null, 'stopped'));
+                pendingToolTraces.splice(0).forEach((entry) => {
+                    updateToolTraceMessage(entry, null, 'stopped');
+                    if (entry?.group) {
+                        touchedGroups.add(entry.group);
+                    }
+                });
+                touchedGroups.forEach((group) => syncGroup(group));
+                allGroups.forEach((group) => sealGroup(group));
                 appendAgentTraceMessage(`✅ ${message}`, 'completion');
             },
             getStats() {
@@ -16307,6 +16683,8 @@ async function createDialog() {
         onAnswerDelta = () => {},
         onReasoningDelta = () => {},
         onIntermediateAnswer = null,
+        onToolRoundAnswer = null,
+        onDiscardStreamedAnswer = null,
         initialMaxOutputTokens = DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS,
         retryMaxOutputTokens = DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS,
         compaction = null
@@ -16503,6 +16881,7 @@ async function createDialog() {
                 }
                 if (useTools && allowToolFallback && isLikelyToolUnsupportedError(error)) {
                     console.warn(`[AskPage] ${providerLabel} does not appear to support tool calling, falling back to plain chat.`, error);
+                    onDiscardStreamedAnswer?.();
                     useTools = false;
                     fallbackUsed = true;
                     reportStatus(formatRoundStatus(round, getLocalizedText('statusToolCallingFallbackDetailed', { provider: providerLabel })));
@@ -16563,6 +16942,7 @@ async function createDialog() {
                     && isOpenAIStyleRetriableEmptyResponse(responseData)) {
                     emptyResponseRetryCount++;
                     maxOutputTokens = raisedMaxOutputTokens;
+                    onDiscardStreamedAnswer?.();
                     reportStatus(
                         retryPlan === 'retry-with-larger-limit'
                             ? getLocalizedText('statusEmptyResponseOutputLimitRetry', { provider: providerLabel })
@@ -16610,6 +16990,12 @@ async function createDialog() {
                     fallbackUsed,
                     toolSummary: buildToolExecutionSummary(executedToolResults)
                 };
+            }
+
+            if (answerText) {
+                await onToolRoundAnswer?.({ answer: answerText });
+            } else {
+                onDiscardStreamedAnswer?.();
             }
 
             messages.push({
@@ -16700,6 +17086,8 @@ async function createDialog() {
         onAnswerDelta = () => {},
         onReasoningDelta = () => {},
         onIntermediateAnswer = null,
+        onToolRoundAnswer = null,
+        onDiscardStreamedAnswer = null,
         onPreSteerGeminiSteps = null,
         providerLabel = 'Gemini',
         providerId = '',
@@ -17032,6 +17420,7 @@ async function createDialog() {
             if (!functionCalls.length && !textResponse) {
                 if (responseData.status === 'completed' && emptyResponseRetryCount < GEMINI_EMPTY_RESPONSE_RETRY_LIMIT) {
                     emptyResponseRetryCount++;
+                    onDiscardStreamedAnswer?.();
                     reportStatus(getLocalizedText('statusEmptyResponseRetryDetailed', { provider: providerLabel }));
                     continue;
                 }
@@ -17057,6 +17446,11 @@ async function createDialog() {
                     }
                 }
                 return { text: textResponse, steps: generatedSteps };
+            }
+            if (textResponse) {
+                await onToolRoundAnswer?.({ text: textResponse });
+            } else {
+                onDiscardStreamedAnswer?.();
             }
             input.push(...steps);
 
@@ -17180,7 +17574,12 @@ async function createDialog() {
                 providerLabel,
                 providerId: activeConfig?.id || '',
                 onResetStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
                 onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
                     if (streamedAnswer) {
                         streamedAnswer.finalize(intermediate.text, {
                             geminiSteps: intermediate.steps,
@@ -17435,7 +17834,12 @@ async function createDialog() {
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
                 onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
                 onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
                     if (streamedAnswer) {
                         streamedAnswer.finalize(intermediate.answer, {
                             toolSummary: intermediate.toolSummary,
@@ -17699,7 +18103,12 @@ async function createDialog() {
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
                 onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
                 onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
                     if (streamedAnswer) {
                         streamedAnswer.finalize(intermediate.answer, {
                             toolSummary: intermediate.toolSummary,
@@ -17976,7 +18385,12 @@ async function createDialog() {
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
                 onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
                 onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
                     const intermediateFinalAnswer = intermediate.fallbackUsed
                         ? getLocalizedText('endpointToolFallbackMessage', {
                             provider: providerLabel,
@@ -18243,6 +18657,8 @@ async function createDialog() {
         onStatusUpdate = () => {},
         onTrace = () => {},
         onIntermediateAnswer = null,
+        onToolRoundAnswer = null,
+        onDiscardStreamedAnswer = null,
         compaction = null
     }) {
         const messages = initialMessages.map((message) => ({ ...message }));
@@ -18434,6 +18850,7 @@ async function createDialog() {
                 }
                 if (useTools && allowToolFallback && isLikelyToolUnsupportedError(error)) {
                     console.warn(`[AskPage] ${providerLabel} does not appear to support tool calling, falling back to plain chat.`, error);
+                    onDiscardStreamedAnswer?.();
                     useTools = false;
                     fallbackUsed = true;
                     reportStatus(formatRoundStatus(round, getLocalizedText('statusToolCallingFallbackDetailed', { provider: providerLabel })));
@@ -18480,6 +18897,11 @@ async function createDialog() {
                     throw new Error(getLocalizedText('anthropicPauseTurnLimit', { provider: providerLabel }));
                 }
                 pauseTurnCount += 1;
+                if (answerText) {
+                    await onToolRoundAnswer?.({ answer: answerText });
+                } else {
+                    onDiscardStreamedAnswer?.();
+                }
                 messages.push({
                     role: 'assistant',
                     content: buildAnthropicAssistantBlocks(contentBlocks)
@@ -18567,6 +18989,12 @@ async function createDialog() {
                     toolSummary: buildToolExecutionSummary(executedToolResults),
                     fallbackUsed
                 };
+            }
+
+            if (answerText) {
+                await onToolRoundAnswer?.({ answer: answerText });
+            } else {
+                onDiscardStreamedAnswer?.();
             }
 
             // assistant 訊息要原樣帶回 thinking、text 與 tool_use block 的順序。
@@ -18769,7 +19197,12 @@ async function createDialog() {
                 },
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
                 onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
                     const intermediateFinalAnswer = appendAnthropicWebSearchSources(intermediate.answer, intermediate.citations);
                     const intermediateBlocks = intermediate.assistantBlocks || [];
                     if (streamedAnswer) {

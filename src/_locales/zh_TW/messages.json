@@ -545,5 +545,11 @@
     "todoHideButton": { "message": "隱藏" },
     "todoExpandButton": { "message": "展開" },
     "todoDismissButton": { "message": "關閉進度列" },
-    "toolTraceSkippedBySteer": { "message": "已因新引導跳過" }
+    "toolTraceSkippedBySteer": { "message": "已因新引導跳過" },
+    "traceGroupTitle": { "message": "執行過程" },
+    "traceGroupRunning": { "message": "進行中" },
+    "traceGroupThinking": { "message": "思考中…" },
+    "traceGroupToolCount": { "message": "$count$ 次工具呼叫", "placeholders": { "count": { "content": "$1" } } },
+    "traceGroupReasoningCount": { "message": "$count$ 段思考", "placeholders": { "count": { "content": "$1" } } },
+    "traceGroupStepCount": { "message": "$count$ 個步驟", "placeholders": { "count": { "content": "$1" } } }
 }
