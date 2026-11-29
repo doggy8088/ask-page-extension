@@ -618,6 +618,17 @@
       overflow-wrap: anywhere;
     }
 
+    .skill-url-prefix {
+      margin: 6px 0 0;
+      color: var(--cyan);
+      font-family: var(--font-code);
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .skill-desc.is-expanded {
       -webkit-line-clamp: unset;
     }
@@ -1364,6 +1375,13 @@
         <textarea id="modalSkillDescription" rows="3" maxlength="1024" data-i18n-placeholder="skillDescriptionPlaceholder" placeholder="說明技能做什麼、何時使用，例如：將文字翻譯成自然的英文。當使用者要求翻譯成英文時使用。" aria-describedby="modalSkillDescriptionError" style="min-height: 72px;"></textarea>
         <small id="modalSkillDescriptionError" class="field-error"></small>
         <small style="color: var(--text-secondary);" data-i18n="skillDescriptionHelp">自動調用時，模型依這段描述判斷是否載入此技能。</small>
+      </div>
+
+      <div class="form-group skill-only-field">
+        <label for="modalSkillUrlPrefix" data-i18n="skillUrlPrefixLabel">URL 前綴（選填）</label>
+        <input id="modalSkillUrlPrefix" type="text" maxlength="2048" data-i18n-placeholder="skillUrlPrefixPlaceholder" placeholder="例如：https://github.com/" aria-describedby="modalSkillUrlPrefixError modalSkillUrlPrefixHelp" autocomplete="off" spellcheck="false">
+        <small id="modalSkillUrlPrefixError" class="field-error"></small>
+        <small id="modalSkillUrlPrefixHelp" style="color: var(--text-secondary);" data-i18n="skillUrlPrefixHelp">留空表示所有網站都會顯示此技能。填入完整網址後，只有網址以此開頭時才會出現在 / 選單，也才會被自動載入。</small>
       </div>
 
       <div class="form-group skill-only-field">

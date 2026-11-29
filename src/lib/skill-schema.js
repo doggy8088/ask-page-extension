@@ -25,7 +25,8 @@
         description: 1024,
         command: 64,
         catalog: 50,
-        catalogDescription: 300
+        catalogDescription: 300,
+        urlPrefix: 2048
     });
 
     // /screenshot、/agent 已不是技能，但仍保留為禁用的觸發名稱，避免使用者混淆。
@@ -36,7 +37,8 @@
         mode: 'askpage-mode',
         screenshot: 'askpage-screenshot',
         showVariableLabels: 'askpage-show-variable-labels',
-        autoSubmit: 'askpage-auto-submit'
+        autoSubmit: 'askpage-auto-submit',
+        urlPrefix: 'askpage-url-prefix'
     });
 
     // 這些 frontmatter 欄位由資料模型本身承載，不進 extraFrontmatter。
@@ -318,6 +320,9 @@
         lines.push(`  ${ASKPAGE_METADATA_KEYS.screenshot}: ${formatYamlScalar(String(normalized.askpage.screenshotEnabled))}`);
         lines.push(`  ${ASKPAGE_METADATA_KEYS.showVariableLabels}: ${formatYamlScalar(String(normalized.askpage.showVariableLabels))}`);
         lines.push(`  ${ASKPAGE_METADATA_KEYS.autoSubmit}: ${formatYamlScalar(String(normalized.askpage.autoSubmit))}`);
+        if (normalized.askpage.urlPrefix) {
+            lines.push(`  ${ASKPAGE_METADATA_KEYS.urlPrefix}: ${formatYamlScalar(normalized.askpage.urlPrefix)}`);
+        }
 
         if (normalized.invocation === SKILL_INVOCATION.EXPLICIT) {
             lines.push('disable-model-invocation: true');
@@ -454,6 +459,53 @@
         return '';
     }
 
+    // ---------- URL 範圍 ----------
+
+    // 留空代表所有網站；有值時必須是完整網址（含 scheme），避免 example.com 這種永遠比對不到的輸入。
+    const SKILL_URL_PREFIX_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
+
+    function normalizeSkillUrlPrefix(urlPrefix) {
+        return String(urlPrefix ?? '').trim();
+    }
+
+    function validateSkillUrlPrefix(urlPrefix) {
+        const value = normalizeSkillUrlPrefix(urlPrefix);
+        if (!value) {
+            return '';
+        }
+        if (value.length > LIMITS.urlPrefix) {
+            return 'too-long';
+        }
+        if (!SKILL_URL_PREFIX_PATTERN.test(value)) {
+            return 'invalid';
+        }
+        return '';
+    }
+
+    function getSkillUrlPrefix(skill) {
+        return isPlainObject(skill) && isPlainObject(skill.askpage)
+            ? normalizeSkillUrlPrefix(skill.askpage.urlPrefix)
+            : '';
+    }
+
+    // 原始前綴比對（忽略大小寫）：https://example.com 也會符合 https://example.community.com，
+    // 需要更精確的範圍時把結尾的 / 一起填進去。
+    function matchesSkillUrlPrefix(skill, url) {
+        const prefix = getSkillUrlPrefix(skill);
+        if (!prefix) {
+            return true;
+        }
+        const target = String(url ?? '').trim();
+        if (!target) {
+            return false;
+        }
+        return target.toLowerCase().startsWith(prefix.toLowerCase());
+    }
+
+    function filterSkillsByUrl(skills, url) {
+        return (Array.isArray(skills) ? skills : []).filter((skill) => matchesSkillUrlPrefix(skill, url));
+    }
+
     // ---------- 正規化 ----------
 
     function normalizeSkillMode(mode) {
@@ -536,7 +588,8 @@
                 mode: normalizeSkillMode(askpage.mode),
                 screenshotEnabled: askpage.screenshotEnabled === true,
                 showVariableLabels: askpage.showVariableLabels === true,
-                autoSubmit: askpage.autoSubmit === true
+                autoSubmit: askpage.autoSubmit === true,
+                urlPrefix: normalizeSkillUrlPrefix(askpage.urlPrefix)
             }
         };
     }
@@ -619,7 +672,8 @@
                 mode: metadata[ASKPAGE_METADATA_KEYS.mode],
                 screenshotEnabled: toBoolean(metadata[ASKPAGE_METADATA_KEYS.screenshot]),
                 showVariableLabels: toBoolean(metadata[ASKPAGE_METADATA_KEYS.showVariableLabels]),
-                autoSubmit: toBoolean(metadata[ASKPAGE_METADATA_KEYS.autoSubmit])
+                autoSubmit: toBoolean(metadata[ASKPAGE_METADATA_KEYS.autoSubmit]),
+                urlPrefix: metadata[ASKPAGE_METADATA_KEYS.urlPrefix]
             }
         });
         return { skill, error: '' };
@@ -769,6 +823,11 @@
         validateSkillName,
         validateSkillCommand,
         validateSkillDescription,
+        normalizeSkillUrlPrefix,
+        validateSkillUrlPrefix,
+        getSkillUrlPrefix,
+        matchesSkillUrlPrefix,
+        filterSkillsByUrl,
         migrateLegacyCommands,
         isSkillEnabled,
         getEnabledSkills,

@@ -250,6 +250,53 @@ assert.strictEqual(Skills.findSkillByCommand(fixture, '/auto-off', { includeDisa
 assert.strictEqual(Skills.findSkillByCommand(fixture, '/explicit-on').name, 'explicit-on');
 assert.strictEqual(Skills.getSkillDescription({ description: '', instructions: '\n\n  First line\nsecond' }), 'First line');
 
+// ---------- URL 前綴限定 ----------
+{
+    assert.strictEqual(Skills.validateSkillUrlPrefix(''), '');
+    assert.strictEqual(Skills.validateSkillUrlPrefix('   '), '');
+    assert.strictEqual(Skills.validateSkillUrlPrefix('https://example.com/docs/'), '');
+    assert.strictEqual(Skills.validateSkillUrlPrefix('example.com'), 'invalid', '必須是完整網址');
+    assert.strictEqual(Skills.validateSkillUrlPrefix('https://example.com/a b'), 'invalid');
+    assert.strictEqual(Skills.validateSkillUrlPrefix(`https://example.com/${'a'.repeat(2048)}`), 'too-long');
+
+    const scoped = Skills.normalizeSkill({
+        name: 'scoped',
+        command: '/scoped',
+        description: 'Scoped',
+        instructions: 'x',
+        askpage: { urlPrefix: '  https://Example.com/docs/  ' }
+    });
+    assert.strictEqual(scoped.askpage.urlPrefix, 'https://Example.com/docs/');
+    assert.strictEqual(Skills.matchesSkillUrlPrefix(scoped, 'https://example.com/docs/page'), true, '忽略大小寫');
+    assert.strictEqual(Skills.matchesSkillUrlPrefix(scoped, 'https://example.com/other'), false);
+    assert.strictEqual(Skills.matchesSkillUrlPrefix(scoped, ''), false);
+
+    const globalSkill = Skills.normalizeSkill({ name: 'global', command: '/global', description: 'g' });
+    assert.strictEqual(Skills.matchesSkillUrlPrefix(globalSkill, 'https://anything.test/'), true, '留空適用所有網站');
+
+    assert.deepStrictEqual(
+        Skills.filterSkillsByUrl([globalSkill, scoped], 'https://example.com/docs/a').map((skill) => skill.name),
+        ['global', 'scoped']
+    );
+    const noBoundary = Skills.normalizeSkill({
+        name: 'no-boundary',
+        command: '/no-boundary',
+        description: 'No boundary',
+        askpage: { urlPrefix: 'https://example.com/doc' }
+    });
+    assert.deepStrictEqual(
+        Skills.filterSkillsByUrl([globalSkill, noBoundary], 'https://example.com/docs2').map((skill) => skill.name),
+        ['global', 'no-boundary'],
+        '前綴比對不檢查路徑邊界'
+    );
+
+    const markdown = Skills.serializeSkillMarkdown(scoped);
+    assert.match(markdown, /^ {2}askpage-url-prefix: "https:\/\/Example\.com\/docs\/"$/m);
+    const { skill: roundTrip } = Skills.createSkillFromMarkdown(markdown);
+    assert.strictEqual(roundTrip.askpage.urlPrefix, 'https://Example.com/docs/');
+    assert.ok(!Skills.serializeSkillMarkdown(globalSkill).includes('askpage-url-prefix'), '留空時不輸出 metadata');
+}
+
 // ---------- 目錄 ----------
 assert.strictEqual(Skills.buildSkillCatalogText([]), '');
 {
@@ -292,7 +339,7 @@ assert.strictEqual(Skills.buildSkillCatalogText([]), '');
     assert.strictEqual(migrated[0].command, '/翻譯');
     assert.strictEqual(migrated[0].description, 'Translate');
     assert.strictEqual(migrated[0].instructions, 'Translate\n${SELECTED_TEXT}');
-    assert.deepStrictEqual(migrated[0].askpage, { mode: 'agent', screenshotEnabled: true, showVariableLabels: true, autoSubmit: false });
+    assert.deepStrictEqual(migrated[0].askpage, { mode: 'agent', screenshotEnabled: true, showVariableLabels: true, autoSubmit: false, urlPrefix: '' });
     assert.strictEqual(migrated[0].invocation, 'explicit');
     assert.strictEqual(migrated[0].enabled, true);
     assert.strictEqual(migrated[1].name, 'fix-me');

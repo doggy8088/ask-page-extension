@@ -351,6 +351,7 @@ let commandsList, addCommandBtn, commandModal, modalTitle, modalCommandName, mod
 let modalCommandModeAgent, modalCommandModeInquiry, modalCommandModeUnspecified, modalCommandScreenshotEnabled, modalCommandShowVariableLabels, modalCommandAutoSubmit;
 let modalSave, modalCancel, modalCommandNameError, modalCommandPromptError;
 let modalSkillDescription, modalSkillDescriptionError;
+let modalSkillUrlPrefix, modalSkillUrlPrefixError;
 let modalSkillInvocationAuto, modalSkillInvocationExplicit, modalSkillInstructionsWarning;
 let importSkillBtn, importSkillFileInput;
 let customSystemPromptTextarea, customSystemPromptCount;
@@ -524,13 +525,17 @@ const SKILL_DESCRIPTION_ERROR_KEYS = {
     'required': 'skillDescriptionRequired',
     'too-long': 'skillDescriptionTooLong'
 };
+const SKILL_URL_PREFIX_ERROR_KEYS = {
+    'too-long': 'skillUrlPrefixTooLong',
+    'invalid': 'skillUrlPrefixInvalid'
+};
 
 // 技能編輯表單驗證：回傳各欄位的 locale key，空字串代表合法。
 // 技能名稱欄位不需要輸入 /（輸入了也接受）；editingName 為正在編輯的技能 name，比對重複時排除自己。
 function getSkillFieldErrors(fields, skills, editingName = '') {
     const others = (Array.isArray(skills) ? skills : []).filter((skill) => skill.name !== editingName);
     const command = AskPageSkills.normalizeSkillCommand(fields.command);
-    const errors = { command: '', description: '' };
+    const errors = { command: '', description: '', urlPrefix: '' };
 
     const commandError = AskPageSkills.validateSkillCommand(command);
     if (commandError) {
@@ -542,6 +547,11 @@ function getSkillFieldErrors(fields, skills, editingName = '') {
     const descriptionError = AskPageSkills.validateSkillDescription(fields.description);
     if (descriptionError) {
         errors.description = SKILL_DESCRIPTION_ERROR_KEYS[descriptionError];
+    }
+
+    const urlPrefixError = AskPageSkills.validateSkillUrlPrefix(fields.urlPrefix);
+    if (urlPrefixError) {
+        errors.urlPrefix = SKILL_URL_PREFIX_ERROR_KEYS[urlPrefixError];
     }
     return errors;
 }
@@ -753,6 +763,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     modalCommandAutoSubmit = document.getElementById('modalCommandAutoSubmit');
     modalSkillDescription = document.getElementById('modalSkillDescription');
     modalSkillDescriptionError = document.getElementById('modalSkillDescriptionError');
+    modalSkillUrlPrefix = document.getElementById('modalSkillUrlPrefix');
+    modalSkillUrlPrefixError = document.getElementById('modalSkillUrlPrefixError');
     modalSkillInvocationAuto = document.getElementById('modalSkillInvocationAuto');
     modalSkillInvocationExplicit = document.getElementById('modalSkillInvocationExplicit');
     modalSkillInstructionsWarning = document.getElementById('modalSkillInstructionsWarning');
@@ -873,6 +885,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     modalSkillDescription.addEventListener('input', () => {
         validateSkillDescriptionInput({ showEmptyError: false });
         updateSkillInstructionsWarning();
+    });
+    modalSkillUrlPrefix.addEventListener('input', () => {
+        validateSkillUrlPrefixInput();
     });
     [modalSkillInvocationAuto, modalSkillInvocationExplicit].forEach((radio) => {
         radio.addEventListener('change', updateSkillInstructionsWarning);
@@ -1324,6 +1339,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (!isBuiltIn) {
                 modalSkillDescription.value = command.description;
+                modalSkillUrlPrefix.value = command.askpage.urlPrefix || '';
                 setSkillInvocation(command.invocation);
                 setCustomCommandMode(normalizeCustomCommandMode(command.askpage.mode));
                 modalCommandScreenshotEnabled.checked = Boolean(command.askpage.screenshotEnabled);
@@ -1341,6 +1357,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 modalCommandAutoSubmit.checked = false;
             }
             modalSkillDescription.value = '';
+            modalSkillUrlPrefix.value = '';
             setSkillInvocation(AskPageSkills.SKILL_INVOCATION.AUTO);
             setCustomCommandMode(DEFAULT_CUSTOM_COMMAND_MODE);
             modalCommandScreenshotEnabled.checked = false;
@@ -1355,6 +1372,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         clearCommandNameValidation();
         clearCommandPromptValidation();
         setFieldValidationError(modalSkillDescription, modalSkillDescriptionError, '');
+        setFieldValidationError(modalSkillUrlPrefix, modalSkillUrlPrefixError, '');
         updateSkillInstructionsWarning();
         commandModal.style.display = 'block';
         if (!modalCommandName.disabled) {
@@ -1390,7 +1408,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     function getSkillFormFields() {
         return {
             command: AskPageSkills.normalizeSkillCommand(modalCommandName.value),
-            description: modalSkillDescription.value.trim()
+            description: modalSkillDescription.value.trim(),
+            urlPrefix: AskPageSkills.normalizeSkillUrlPrefix(modalSkillUrlPrefix.value)
         };
     }
 
@@ -1436,6 +1455,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             ? ''
             : getSkillFieldErrors(fields, skills, getEditingSkillName()).description;
         return setFieldValidationError(modalSkillDescription, modalSkillDescriptionError, errorKey ? t(errorKey) : '');
+    }
+
+    function validateSkillUrlPrefixInput() {
+        if (isEditingBuiltIn()) {
+            return true;
+        }
+        const fields = getSkillFormFields();
+        const errorKey = getSkillFieldErrors(fields, skills, getEditingSkillName()).urlPrefix;
+        return setFieldValidationError(modalSkillUrlPrefix, modalSkillUrlPrefixError, errorKey ? t(errorKey) : '');
     }
 
     // 自動技能的本文經由 load_skill 工具結果回傳；內容腳本會把整個結果 JSON 化（換行、引號會被跳脫）
@@ -1525,8 +1553,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const isCommandValid = validateCommandNameInput({ showEmptyError: true });
         const isDescriptionValid = validateSkillDescriptionInput({ showEmptyError: true });
+        const isUrlPrefixValid = validateSkillUrlPrefixInput();
         const isPromptValid = validateCommandPromptInput({ showEmptyError: true });
-        if (!isCommandValid || !isDescriptionValid || !isPromptValid) {
+        if (!isCommandValid || !isDescriptionValid || !isUrlPrefixValid || !isPromptValid) {
             return;
         }
 
@@ -1547,7 +1576,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 mode: getCustomCommandMode(),
                 screenshotEnabled: Boolean(modalCommandScreenshotEnabled && modalCommandScreenshotEnabled.checked),
                 showVariableLabels,
-                autoSubmit
+                autoSubmit,
+                urlPrefix: fields.urlPrefix
             }
         });
 
@@ -1705,14 +1735,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // 內建與使用者技能共用同一個三欄版面：開關｜標題與描述｜操作按鈕
-    function createSkillRowElement({ isDisabled, toggleHtml, titleHtml, description, actionsHtml }) {
+    function createSkillRowElement({ isDisabled, toggleHtml, titleHtml, description, urlPrefix = '', actionsHtml }) {
         const div = document.createElement('div');
         div.className = `command-item skill-row${isDisabled ? ' is-disabled' : ''}`;
         const escapedDescription = escapeHtml(description);
+        const escapedUrlPrefix = escapeHtml(urlPrefix);
         div.innerHTML = `
             <div class="skill-toggle-cell">${toggleHtml}</div>
             <div class="skill-body">
                 <div class="skill-title-line">${titleHtml}</div>
+                ${escapedUrlPrefix ? `<p class="skill-url-prefix"><span aria-hidden="true">🌐</span> ${escapedUrlPrefix}</p>` : ''}
                 ${escapedDescription ? `<p class="skill-desc">${escapedDescription}</p>
                 <button type="button" class="skill-desc-toggle" data-action="toggle-description" aria-expanded="false" hidden>${escapeHtml(t('skillDescriptionShowMore'))}</button>` : ''}
             </div>
@@ -1768,6 +1800,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 ${skill.enabled ? '' : createSkillBadgeHtml('disabled', 'skillDisabledBadge')}
             `,
             description: AskPageSkills.getSkillDescription(skill),
+            urlPrefix: skill.askpage.urlPrefix,
             actionsHtml: [
                 createSkillActionButtonHtml('edit', skillData, 'edit', { icon: '✏️', ariaLabelKey: 'skillEditLabel', skillLabel: skill.command }),
                 createSkillActionButtonHtml('delete', skillData, 'delete', { icon: '✕', className: 'btn-ghost-danger', ariaLabelKey: 'skillDeleteLabel', skillLabel: skill.command })

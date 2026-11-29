@@ -29,6 +29,7 @@ AskPage 的技能採用 [Agent Skills](https://agentskills.io) 開放格式。�
 | 模式 | `metadata.askpage-mode` | `unspecified`、`agent` 或 `inquiry`，只在 `/技能名稱` 執行時套用 |
 | 啟用截圖模式 | `metadata.askpage-screenshot` | `"true"` 或 `"false"`，只在 `/技能名稱` 執行時套用 |
 | 展開提示詞時顯示變數名稱 | `metadata.askpage-show-variable-labels` | `"true"` 或 `"false"` |
+| URL 前綴 | `metadata.askpage-url-prefix` | 留空表示所有網站；填入完整網址後，只有網址以此開頭時才會出現在 `/` 選單、進入自動調用目錄，也才能被 `load_skill` 載入 |
 | 啟用開關 | 不適用 | 本機偏好，新匯入的技能預設啟用 |
 
 Agent Skills 規定 `name` 只能是小寫英文字母、數字與單一連字號，所以 AskPage 不讓使用者直接編輯，而是依下列規則決定：
@@ -37,6 +38,8 @@ Agent Skills 規定 `name` 只能是小寫英文字母、數字與單一連字�
 - 編輯技能而技能名稱沒變時，沿用原本的 `name`。
 - 修改技能名稱時，原本的 `name` 若是自動產生的就跟著重新產生；若來自匯入的檔案（例如 `translate-to-english` 配上 `/翻譯`），則保留不變。
 - 技能清單只在 `name` 不是自動產生時才另外顯示 `ID`，方便對照模型的技能清單。
+
+URL 前綴採原始字串比對（忽略大小寫），不會自動補上網域或路徑邊界：`https://example.com` 也會符合 `https://example.community.com`，要限定單一網站請加上結尾 `/` 或填到路徑。網址不符時，技能不會出現在 `/` 選單與自動調用目錄；直接輸入 `/技能名稱` 只會顯示提示，不會載入內容。比對發生在每次查詢當下，SPA 換頁後也會依新網址重新判斷。
 
 `license`、`compatibility`、`allowed-tools`、其他 `metadata` 項目與未知的頂層純量欄位會保存在技能設定中。
 

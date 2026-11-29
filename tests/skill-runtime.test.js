@@ -71,6 +71,7 @@ globalThis.__runtime = {
     ensureSkillsRuntime,
     hasAutoSkills,
     getRuntimeSkills,
+    getRuntimeSkillsForCurrentUrl,
     isSummarySkillEnabled,
     onSkillsChanged
 };`, sandbox, { filename: 'content.js' });
@@ -336,6 +337,47 @@ assert.strictEqual(AskPageToolPolicy.buildToolPolicy('load_skill').requiresExpli
         { agentModeEnabled: true }
     ));
     assert.strictEqual(explicitViaTool.result.success, false);
+
+    // ---------- URL 前綴：只有符合目前網址的技能才可見與可載入 ----------
+    const urlScopedRecord = {
+        name: 'docs-only',
+        command: '/docs-only',
+        description: 'Only on docs pages.',
+        instructions: 'DOCS BODY',
+        invocation: 'auto',
+        askpage: { urlPrefix: 'https://example.com/docs/' }
+    };
+    storageData = { ASKPAGE_SKILLS: [urlScopedRecord, skillRecords[0]] };
+    sandbox.window.location.href = 'https://example.com/docs/start';
+    await runtime.ensureSkillsRuntime({ force: true });
+    assert.deepStrictEqual(
+        plain(runtime.getRuntimeSkillsForCurrentUrl()).map((skill) => skill.name),
+        ['docs-only', 'translate-to-english'],
+        '符合前綴時兩者都可見'
+    );
+    const scopedLoad = plain(runtime.buildLoadSkillResult(
+        { name: 'docs-only' },
+        runtime.getRuntimeSkillsForCurrentUrl(),
+        { selectedText: 'x' }
+    ));
+    assert.strictEqual(scopedLoad.success, true);
+
+    sandbox.window.location.href = 'https://example.com/other';
+    assert.deepStrictEqual(
+        plain(runtime.getRuntimeSkillsForCurrentUrl()).map((skill) => skill.name),
+        ['translate-to-english'],
+        '網址不符時隱藏限定技能，留空的技能仍可見'
+    );
+    assert.deepStrictEqual(plain(runtime.getRuntimeSkills()).length, 2, 'runtime 保留完整清單供直接輸入 /名稱 判斷');
+    const blockedLoad = plain(runtime.buildLoadSkillResult(
+        { name: 'docs-only' },
+        runtime.getRuntimeSkillsForCurrentUrl(),
+        { selectedText: 'x' }
+    ));
+    assert.strictEqual(blockedLoad.success, false, '網址不符時 load_skill 不得載入');
+    assert.ok(!JSON.stringify(blockedLoad).includes('DOCS BODY'));
+
+    sandbox.window.location.href = 'about:blank';
 
     console.log('skill-runtime: ok');
 })().catch((error) => {

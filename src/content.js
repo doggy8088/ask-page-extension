@@ -6756,7 +6756,7 @@ function getActiveSelectedText(capturedSelectedText = '') {
     Agent Skills runtime
 -------------------------------------------------- */
 // 每個分頁一份快取；ASKPAGE_SKILLS 或 /summary 開關變更時失效。內容腳本只讀，不寫回 storage。
-let skillsRuntime = { skills: [], autoSkills: [], summaryEnabled: true };
+let skillsRuntime = { skills: [], summaryEnabled: true };
 let skillsRuntimePromise = null;
 
 function getSkillsLibrary() {
@@ -6772,13 +6772,13 @@ async function loadSkillsRuntime() {
     const summaryEnabled = result?.[CUSTOM_SUMMARY_ENABLED_STORAGE] !== false;
     const skillsLibrary = getSkillsLibrary();
     if (!skillsLibrary) {
-        return { skills: [], autoSkills: [], summaryEnabled };
+        return { skills: [], summaryEnabled };
     }
     // 設定頁尚未遷移時只在記憶體中轉換舊資料，避免多個分頁同時寫入。
     const skills = Array.isArray(result?.[ASKPAGE_SKILLS_STORAGE])
         ? skillsLibrary.normalizeSkills(result[ASKPAGE_SKILLS_STORAGE])
         : skillsLibrary.migrateLegacyCommands(result?.[CUSTOM_COMMANDS_STORAGE]);
-    return { skills, autoSkills: skillsLibrary.getAutoSkills(skills), summaryEnabled };
+    return { skills, summaryEnabled };
 }
 
 async function ensureSkillsRuntime({ force = false } = {}) {
@@ -6807,8 +6807,25 @@ function getRuntimeSkills() {
     return skillsRuntime.skills;
 }
 
+function getCurrentPageUrl() {
+    return String(globalThis.window?.location?.href || '');
+}
+
+// URL 前綴限定在查詢時才比對目前網址，SPA 換頁後不必重新載入技能。
+function getRuntimeSkillsForCurrentUrl() {
+    const skillsLibrary = getSkillsLibrary();
+    return skillsLibrary
+        ? skillsLibrary.filterSkillsByUrl(getRuntimeSkills(), getCurrentPageUrl())
+        : getRuntimeSkills();
+}
+
+function getAutoSkillsForCurrentUrl() {
+    const skillsLibrary = getSkillsLibrary();
+    return skillsLibrary ? skillsLibrary.getAutoSkills(getRuntimeSkillsForCurrentUrl()) : [];
+}
+
 function hasAutoSkills() {
-    return skillsRuntime.autoSkills.length > 0;
+    return getAutoSkillsForCurrentUrl().length > 0;
 }
 
 function isSummarySkillEnabled() {
@@ -7041,7 +7058,8 @@ async function preparePageConversationContext(capturedSelectedText = '', options
     const customSystemPrompt = await getValue(CUSTOM_SYSTEM_PROMPT_STORAGE, '');
     const includeScreenshot = options.includeScreenshot === true;
     const inputImageCount = normalizeInputImageDataUrls(options.inputImageDataUrls).length;
-    const { autoSkills } = await ensureSkillsRuntime();
+    await ensureSkillsRuntime();
+    const autoSkills = getAutoSkillsForCurrentUrl();
     const contextMode = [
         hasSelectedText ? 'Selected text' : null,
         pageContext.format === 'html'
@@ -8325,6 +8343,15 @@ async function createDialog() {
         input.focus();
     }
 
+    // 有 URL 前綴限定的技能在不相符的頁面執行時，比照停用技能只提示，不載入內容。
+    function rejectSkillUrlMismatch(command, urlPrefix) {
+        appendMessage('user', command);
+        appendMessage('assistant', getLocalizedText('skillUrlPrefixMismatch', { skill: command, prefix: urlPrefix }));
+        clearInputContextImages();
+        setInputValue('', { resetToSingleLine: true });
+        input.focus();
+    }
+
     // 沒有選取文字時的處理政策集中在此：目前是擋下並提示，不送出。
     function rejectForMissingSelectedText(command) {
         appendMessage('user', command);
@@ -8334,13 +8361,16 @@ async function createDialog() {
         input.focus();
     }
 
-    // / 自動完成、使用說明與 /名稱 執行共用：只看啟用中且允許使用者呼叫的技能。
+    // / 自動完成、使用說明與 /名稱 執行共用：只看啟用中、允許使用者呼叫，且符合目前網址的技能。
     function getUserInvocableSkills() {
         const skillsLibrary = getSkillsLibrary();
         if (!skillsLibrary) {
             return [];
         }
-        return skillsLibrary.getEnabledSkills(getRuntimeSkills()).filter((skill) => skill.userInvocable !== false);
+        return skillsLibrary.filterSkillsByUrl(
+            skillsLibrary.getEnabledSkills(getRuntimeSkills()).filter((skill) => skill.userInvocable !== false),
+            getCurrentPageUrl()
+        );
     }
 
     async function getIntelliCommands() {
@@ -10056,6 +10086,10 @@ async function createDialog() {
                 const matchedSkill = skillsLibrary
                     ? skillsLibrary.findSkillByCommand(getRuntimeSkills(), invokedCommand, { includeDisabled: true })
                     : null;
+                if (matchedSkill && !skillsLibrary.matchesSkillUrlPrefix(matchedSkill, getCurrentPageUrl())) {
+                    rejectSkillUrlMismatch(invokedCommand, skillsLibrary.getSkillUrlPrefix(matchedSkill));
+                    return null;
+                }
                 if (matchedSkill && (!matchedSkill.enabled || matchedSkill.userInvocable === false)) {
                     rejectDisabledSkill(invokedCommand);
                     return null;
@@ -15125,7 +15159,7 @@ async function createDialog() {
                 return {
                     id,
                     name,
-                    result: buildLoadSkillResult(toolArgs, getRuntimeSkills(), {
+                    result: buildLoadSkillResult(toolArgs, getRuntimeSkillsForCurrentUrl(), {
                         selectedText: toolContext.selectedText || '',
                         agentModeEnabled: toolContext.agentModeEnabled === true
                     })

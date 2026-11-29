@@ -91,7 +91,7 @@ const existingSkills = AskPageSkills.normalizeSkills([
     { name: 'summarize-report', command: '/report', description: 'Report', instructions: 'Report', invocation: 'explicit' }
 ]);
 const validFields = { command: '/新技能', description: 'Does things' };
-assert.deepStrictEqual({ ...getSkillFieldErrors(validFields, existingSkills) }, { command: '', description: '' }, '中文技能名稱可通過');
+assert.deepStrictEqual({ ...getSkillFieldErrors(validFields, existingSkills) }, { command: '', description: '', urlPrefix: '' }, '中文技能名稱可通過');
 assert.strictEqual(getSkillFieldErrors({ ...validFields, command: '新技能' }, existingSkills).command, '', '不需要輸入 /');
 assert.strictEqual(getSkillFieldErrors({ ...validFields, command: '／新技能' }, existingSkills).command, '', '全形斜線也接受');
 assert.strictEqual(getSkillFieldErrors({ ...validFields, command: '' }, existingSkills).command, 'commandNameRequired');
@@ -106,6 +106,10 @@ assert.strictEqual(getSkillFieldErrors({ ...validFields, command: 'a'.repeat(64)
 assert.strictEqual(getSkillFieldErrors({ ...validFields, command: 'a'.repeat(65) }, existingSkills).command, 'commandNameTooLong');
 assert.strictEqual(getSkillFieldErrors({ ...validFields, description: '   ' }, existingSkills).description, 'skillDescriptionRequired');
 assert.strictEqual(getSkillFieldErrors({ ...validFields, description: 'x'.repeat(1025) }, existingSkills).description, 'skillDescriptionTooLong');
+assert.strictEqual(getSkillFieldErrors({ ...validFields, urlPrefix: '' }, existingSkills).urlPrefix, '', 'URL 前綴可留空');
+assert.strictEqual(getSkillFieldErrors({ ...validFields, urlPrefix: 'https://example.com/docs/' }, existingSkills).urlPrefix, '');
+assert.strictEqual(getSkillFieldErrors({ ...validFields, urlPrefix: 'example.com' }, existingSkills).urlPrefix, 'skillUrlPrefixInvalid');
+assert.strictEqual(getSkillFieldErrors({ ...validFields, urlPrefix: `https://example.com/${'a'.repeat(2048)}` }, existingSkills).urlPrefix, 'skillUrlPrefixTooLong');
 
 const exportedBefore = AskPageSkills.serializeSkillMarkdown(existingSkills[0]);
 const toggledSkills = setSkillEnabled(existingSkills, 'translate', false);
@@ -119,6 +123,7 @@ for (const key of [
     'commandNameRequired', 'commandNameInvalid', 'commandNameTooLong', 'commandNameBuiltinDuplicate',
     'commandNameCustomDuplicate',
     'skillDescriptionRequired', 'skillDescriptionTooLong',
+    'skillUrlPrefixLabel', 'skillUrlPrefixPlaceholder', 'skillUrlPrefixHelp', 'skillUrlPrefixInvalid', 'skillUrlPrefixTooLong', 'skillUrlPrefixMismatch',
     'autoSubmitSkill', 'autoSubmitSkillHelp'
 ]) {
     assert.ok(zhTwCatalog[key], `zh_TW 缺少 ${key}`);
