@@ -10,6 +10,7 @@ const compactor = require('../src/lib/context-compaction.js');
 const anthropicTools = require('../src/lib/anthropic-tools.js');
 const contentSource = fs.readFileSync(path.join(rootDir, 'src', 'content.js'), 'utf8');
 const settingsSource = fs.readFileSync(path.join(rootDir, 'src', 'settings.js'), 'utf8');
+const settingsHtml = fs.readFileSync(path.join(rootDir, 'src', 'settings.html'), 'utf8');
 const messagesCatalog = JSON.parse(
     fs.readFileSync(path.join(rootDir, 'src', '_locales', 'zh_TW', 'messages.json'), 'utf8')
 );
@@ -654,9 +655,637 @@ globalThis.__runGeminiToolLoop = runGeminiToolLoop;
         );
     }
 
+    // ===== 10. 自動壓縮設定正規化、預算計算與防抖動 =====
+    {
+        assert.strictEqual(compactor.normalizeAutoCompactionEnabled(undefined), true);
+        assert.strictEqual(compactor.normalizeAutoCompactionEnabled(null), true);
+        assert.strictEqual(compactor.normalizeAutoCompactionEnabled(true), true);
+        assert.strictEqual(compactor.normalizeAutoCompactionEnabled(false), false);
+
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(80), 80);
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent('65'), 65);
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(50), 50);
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(95), 95);
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(49), 50);
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(-10), 50);
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(96), 95);
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(200), 95);
+        assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(72.6), 73);
+        for (const blankOrInvalid of [undefined, null, '', '   ', NaN, Infinity, 'abc']) {
+            assert.strictEqual(compactor.normalizeAutoCompactionThresholdPercent(blankOrInvalid), 80);
+        }
+
+        assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens(150000), 150000);
+        assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens('150000'), 150000);
+        assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens(8000), 8000);
+        assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens(2000000), 2000000);
+        assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens(7999), 8000);
+        assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens(1), 8000);
+        assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens(2000001), 2000000);
+        assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens(12345.6), 12346);
+        for (const emptyOrNonPositive of [undefined, null, '', '   ', 0, -1, -5000, NaN, Infinity, 'abc']) {
+            assert.strictEqual(compactor.normalizeAutoCompactionMaxTriggerTokens(emptyOrNonPositive), null);
+        }
+
+        assert.deepStrictEqual(compactor.normalizeAutoCompactionSettings(), {
+            enabled: true,
+            thresholdPercent: 80,
+            maxTriggerTokens: null
+        });
+        assert.deepStrictEqual(
+            compactor.normalizeAutoCompactionSettings({
+                enabled: false,
+                thresholdPercent: 60,
+                maxTriggerTokens: 120000
+            }),
+            {
+                enabled: false,
+                thresholdPercent: 60,
+                maxTriggerTokens: 120000
+            }
+        );
+        assert.deepStrictEqual(
+            compactor.normalizeAutoCompactionSettings({
+                [compactor.AUTO_COMPACTION_ENABLED_STORAGE]: false,
+                [compactor.AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE]: '90',
+                [compactor.AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE]: '250000'
+            }),
+            {
+                enabled: false,
+                thresholdPercent: 90,
+                maxTriggerTokens: 250000
+            }
+        );
+        assert.deepStrictEqual(
+            compactor.normalizeAutoCompactionSettings({
+                enabled: true,
+                thresholdPercent: 55,
+                maxTriggerTokens: '',
+                [compactor.AUTO_COMPACTION_ENABLED_STORAGE]: false,
+                [compactor.AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE]: 90,
+                [compactor.AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE]: 300000
+            }),
+            {
+                enabled: true,
+                thresholdPercent: 55,
+                maxTriggerTokens: null
+            }
+        );
+
+        const defaultBudget = compactor.computeAutoCompactionBudget({ effectiveContextWindow: 128000 });
+        assert.deepStrictEqual(defaultBudget, {
+            thresholdPercent: 80,
+            maxTriggerTokens: null,
+            ratioThresholdTokens: 102400,
+            thresholdTokens: 102400,
+            compactionWindow: 128000,
+            cappedByMaxTrigger: false
+        });
+
+        const lowPercentBudget = compactor.computeAutoCompactionBudget({
+            effectiveContextWindow: 128000,
+            thresholdPercent: 50
+        });
+        assert.deepStrictEqual(lowPercentBudget, {
+            thresholdPercent: 50,
+            maxTriggerTokens: null,
+            ratioThresholdTokens: 64000,
+            thresholdTokens: 64000,
+            compactionWindow: 80000,
+            cappedByMaxTrigger: false
+        });
+
+        const largeCappedBudget = compactor.computeAutoCompactionBudget({
+            effectiveContextWindow: 1000000,
+            thresholdPercent: 80,
+            maxTriggerTokens: 150000
+        });
+        assert.deepStrictEqual(largeCappedBudget, {
+            thresholdPercent: 80,
+            maxTriggerTokens: 150000,
+            ratioThresholdTokens: 800000,
+            thresholdTokens: 150000,
+            compactionWindow: 187500,
+            cappedByMaxTrigger: true
+        });
+
+        const smallUncappedBudget = compactor.computeAutoCompactionBudget({
+            effectiveContextWindow: 16000,
+            thresholdPercent: 80,
+            maxTriggerTokens: 150000
+        });
+        assert.deepStrictEqual(smallUncappedBudget, {
+            thresholdPercent: 80,
+            maxTriggerTokens: 150000,
+            ratioThresholdTokens: 12800,
+            thresholdTokens: 12800,
+            compactionWindow: 16000,
+            cappedByMaxTrigger: false
+        });
+
+        assert.deepStrictEqual(
+            compactor.computeAutoCompactionBudget({ effectiveContextWindow: 0, thresholdPercent: 60, maxTriggerTokens: 50000 }),
+            {
+                thresholdPercent: 60,
+                maxTriggerTokens: 50000,
+                ratioThresholdTokens: 0,
+                thresholdTokens: 0,
+                compactionWindow: 0,
+                cappedByMaxTrigger: false
+            }
+        );
+
+        const capBudget = compactor.computeAutoCompactionBudget({
+            effectiveContextWindow: 128000,
+            thresholdPercent: 80,
+            maxTriggerTokens: 8000
+        });
+        assert.strictEqual(capBudget.thresholdTokens, 8000);
+        assert.strictEqual(capBudget.compactionWindow, 10000);
+        assert.strictEqual(capBudget.cappedByMaxTrigger, true);
+
+        let summaryCalled = false;
+        const compacted = await compactor.compactWorkingContext({
+            format: 'openai',
+            prefixItem: { role: 'system', content: 'System prompt' },
+            items: [
+                { role: 'user', content: '第一輪問題：' + 'Q'.repeat(12000) },
+                { role: 'assistant', content: '第一輪回答：' + 'A'.repeat(12000) },
+                { role: 'user', content: '第二輪問題：' + 'R'.repeat(12000) },
+                { role: 'assistant', content: '第二輪回答：' + 'B'.repeat(12000) },
+                { role: 'user', content: '最新問題：請簡短總結' }
+            ],
+            effectiveContextWindow: capBudget.compactionWindow,
+            actualContextWindow: 128000,
+            maxOutputTokens: 16384,
+            useTools: false,
+            requestSummary: async () => {
+                summaryCalled = true;
+                return '已完成前兩輪問答的精簡摘要。';
+            }
+        });
+        assert.strictEqual(summaryCalled, true);
+        assert.strictEqual(compacted.usedLlmSummary, true);
+        assert.ok(compacted.compactableItemCount > 0);
+        assert.ok(
+            compacted.afterTokens < capBudget.thresholdTokens,
+            `壓縮後 ${compacted.afterTokens} tokens 必須低於門檻 ${capBudget.thresholdTokens} 以避免反覆壓縮`
+        );
+        assert.strictEqual(
+            compacted.maxOutputTokens,
+            16384,
+            '使用 actualContextWindow 時不應壓低原本的 maxOutputTokens'
+        );
+    }
+
+    // ===== 11. OpenAI 工具迴圈：停用自動壓縮、低比例與 Token 上限 =====
+    {
+        const createOpenAILoopSandbox = () => {
+            const sandbox = {
+                console: { log() {}, debug() {}, warn() {}, error() {} },
+                AskPageContextCompaction: compactor,
+                DEFAULT_TOOL_CALL_MAX_ROUNDS: 50,
+                TOOL_CALL_MAX_ROUNDS_STORAGE: 'TOOL_CALL_MAX_ROUNDS',
+                DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS: 16384,
+                getToolCallMaxRounds: async () => 5,
+                loadAgentToolOutputLimits: async () => {},
+                throwIfAskTaskCancelled() {},
+                logCompactionDiagnostic() {},
+                getLocalizedText: (key, params = {}) => `${key}:${JSON.stringify(params)}`,
+                formatRoundStatus: (_r, msg) => msg,
+                formatToolNameList: (names) => names.join(', '),
+                formatToolDisplayName: (name) => name,
+                parseToolArguments: JSON.parse,
+                sendRequestWithPromptCacheKeyFallback: (send, body, onRetry, handlers) => send(body, onRetry, handlers),
+                getOpenAIPrimaryChoice: (data) => data.choices[0],
+                getOpenAIReasoningSummaries: () => [],
+                getAssistantMessageText: (message) => message?.content || '',
+                getModelToolResultText: (res) => JSON.stringify(res),
+                executeToolCalls: async (calls) => calls.map((call) => ({
+                    id: call.id,
+                    name: call.name,
+                    result: { success: true, text: 'OK' }
+                }))
+            };
+            sandbox.globalThis = sandbox;
+            vm.createContext(sandbox);
+            vm.runInContext(
+                [
+                    sliceBetween(contentSource, 'const TOOL_SUMMARY_MAX_ENTRIES = 12;', 'function buildTextProviderTurnMessage('),
+                    sliceBetween(contentSource, '    async function runOpenAIStyleToolLoop(', '    async function runGeminiToolLoop(')
+                ].join('\n'),
+                sandbox
+            );
+            return sandbox;
+        };
+
+        // 11a. enabled: false 應跳過主動壓縮且超限時直接拋出錯誤不做重試
+        {
+            const loopSandbox = createOpenAILoopSandbox();
+            let sendCalls = 0;
+            await assert.rejects(
+                loopSandbox.runOpenAIStyleToolLoop({
+                    providerLabel: 'OpenAI',
+                    initialMessages: [
+                        { role: 'system', content: 'System' },
+                        { role: 'user', content: 'U'.repeat(24000) },
+                        { role: 'assistant', content: 'A'.repeat(24000) },
+                        { role: 'user', content: '請回答' }
+                    ],
+                    compaction: {
+                        providerType: 'openai',
+                        model: 'test-6k',
+                        contextWindow: 6000,
+                        enabled: false
+                    },
+                    buildRequestBody: (messages, useTools, maxOutputTokens) => ({
+                        messages: plain(messages),
+                        useTools,
+                        max_tokens: maxOutputTokens
+                    }),
+                    sendRequest: async () => {
+                        sendCalls++;
+                        const err = new Error('HTTP 400');
+                        err.status = 400;
+                        err.apiMessage = 'This model\'s maximum context length is 6000 tokens. However, your messages resulted in 15000 tokens.';
+                        throw err;
+                    }
+                }),
+                (err) => err?.status === 400 && compactor.isContextWindowExceededError(err)
+            );
+            assert.strictEqual(sendCalls, 1, '停用自動壓縮時不應執行摘要請求或超限重試');
+        }
+
+        // 11b. 自訂 thresholdPercent: 50 應提早觸發壓縮且不反覆抖動，並保留 maxOutputTokens
+        {
+            const loopSandbox = createOpenAILoopSandbox();
+            const statuses = [];
+            let summaryCalls = 0;
+            const mainRequests = [];
+            const messages50 = [
+                { role: 'system', content: 'System prompt' },
+                { role: 'user', content: '問題一：' + 'Q'.repeat(12000) },
+                { role: 'assistant', content: '回答一：' + 'A'.repeat(12000) },
+                { role: 'user', content: '問題二：' + 'R'.repeat(12000) },
+                { role: 'assistant', content: '回答二：' + 'B'.repeat(12000) },
+                { role: 'user', content: '最後問題' }
+            ];
+            const estInitial = compactor.estimatePayloadTokens({ format: 'openai', messages: messages50 });
+            assert.ok(estInitial > 10000 && estInitial < 16000, `測試訊息應介於 50%~80% 之間，實測 ${estInitial}`);
+
+            const res = await loopSandbox.runOpenAIStyleToolLoop({
+                providerLabel: 'OpenAI',
+                initialMessages: messages50,
+                initialMaxOutputTokens: 16384,
+                compaction: {
+                    providerType: 'openai',
+                    model: 'test-20k',
+                    contextWindow: 20000,
+                    enabled: true,
+                    thresholdPercent: 50,
+                    maxTriggerTokens: null
+                },
+                buildRequestBody: (messages, useTools, maxOutputTokens) => ({
+                    messages: plain(messages),
+                    useTools,
+                    max_tokens: maxOutputTokens
+                }),
+                sendRequest: async (body) => {
+                    if (body.messages[0]?.content?.includes('conversation context compactor')) {
+                        summaryCalls++;
+                        return { choices: [{ message: { content: '50% 提早壓縮摘要。' } }] };
+                    }
+                    mainRequests.push(body);
+                    if (mainRequests.length === 1) {
+                        return {
+                            choices: [{
+                                message: {
+                                    content: null,
+                                    tool_calls: [{ id: 'tc_50_1', function: { name: 'read_page', arguments: '{}' } }]
+                                }
+                            }],
+                            usage: { prompt_tokens: 3000 }
+                        };
+                    }
+                    return { choices: [{ message: { content: '50% 壓縮後完成' } }] };
+                },
+                onStatusUpdate: (s) => statuses.push(s)
+            });
+
+            assert.strictEqual(res.answer, '50% 壓縮後完成');
+            assert.strictEqual(summaryCalls, 1);
+            assert.strictEqual(mainRequests.length, 2);
+            assert.strictEqual(mainRequests[0].max_tokens, 16384);
+            assert.strictEqual(mainRequests[1].max_tokens, 16384);
+            assert.ok(statuses.some((s) => s.includes('statusContextCompacting:')));
+            assert.ok(!statuses.some((s) => s.includes('statusContextCompactingAtCap:')));
+        }
+
+        // 11c. maxTriggerTokens: 8000 應提早壓縮並回報 statusContextCompactingAtCap (limit: '8,000')
+        {
+            const loopSandbox = createOpenAILoopSandbox();
+            const statuses = [];
+            let summaryCalls = 0;
+            const res = await loopSandbox.runOpenAIStyleToolLoop({
+                providerLabel: 'OpenAI',
+                initialMessages: [
+                    { role: 'system', content: 'System prompt' },
+                    { role: 'user', content: '問題一：' + 'Q'.repeat(18000) },
+                    { role: 'assistant', content: '回答一：' + 'A'.repeat(18000) },
+                    { role: 'user', content: '問題二：' + 'R'.repeat(18000) },
+                    { role: 'assistant', content: '回答二：' + 'B'.repeat(18000) },
+                    { role: 'user', content: '請整理重點' }
+                ],
+                compaction: {
+                    providerType: 'openai',
+                    model: 'test-1m',
+                    contextWindow: 1000000,
+                    enabled: true,
+                    thresholdPercent: 80,
+                    maxTriggerTokens: 8000
+                },
+                buildRequestBody: (messages, useTools, maxOutputTokens) => ({
+                    messages: plain(messages),
+                    useTools,
+                    max_tokens: maxOutputTokens
+                }),
+                sendRequest: async (body) => {
+                    if (body.messages[0]?.content?.includes('conversation context compactor')) {
+                        summaryCalls++;
+                        return { choices: [{ message: { content: '上限壓縮摘要。' } }] };
+                    }
+                    return { choices: [{ message: { content: '8000 上限壓縮完成' } }] };
+                },
+                onStatusUpdate: (s) => statuses.push(s)
+            });
+
+            assert.strictEqual(res.answer, '8000 上限壓縮完成');
+            assert.strictEqual(summaryCalls, 1);
+            assert.ok(
+                statuses.some((s) => s.includes('statusContextCompactingAtCap:') && s.includes('"limit":"8,000"')),
+                `應回報 statusContextCompactingAtCap 且 limit 為 8,000，實得：${JSON.stringify(statuses)}`
+            );
+        }
+    }
+
+    // ===== 12. Gemini 工具迴圈：停用自動壓縮與 Token 上限觸發 =====
+    {
+        const setupGeminiTestSandbox = (initialStorage, contextWindow, fetchImpl) => {
+            const { sandbox, exports: contentExports } = createContentSandbox(initialStorage);
+            contentExports.clearConversationHistory();
+            contentExports.addConversationTurn('user', '第一題：' + 'Q'.repeat(18000));
+            contentExports.addConversationTurn('assistant', '第一答：' + 'A'.repeat(18000));
+            contentExports.addConversationTurn('user', '第二題：' + 'R'.repeat(18000));
+            contentExports.addConversationTurn('assistant', '第二答：' + 'B'.repeat(18000));
+            contentExports.addConversationTurn('user', '第三題：請整理結論');
+
+            sandbox.getPageConversationContext = async () => ({
+                systemPrompt: 'Gemini system',
+                conversationContextText: 'Page snapshot short',
+                contextMode: 'snapshot'
+            });
+            sandbox.createGeminiServiceWorkerFetch = () => async () => {};
+            sandbox.getToolCallMaxRounds = async () => 5;
+            sandbox.loadAgentToolOutputLimits = async () => {};
+            sandbox.resolveActiveModelContextWindow = async () => ({ contextWindow });
+            sandbox.throwIfAskTaskCancelled = () => {};
+            sandbox.getLocalizedText = (key, params = {}) => `${key}:${JSON.stringify(params)}`;
+            sandbox.formatRoundStatus = (_r, msg) => msg;
+            sandbox.getGeminiMaxOutputTokens = () => 2048;
+            sandbox.buildGeminiThinkingConfig = () => ({});
+            sandbox.getGeminiToolDefinitions = () => [];
+            sandbox.getGeminiInteractionText = (res) => res?.steps?.find((s) => s.type === 'model_output')?.content?.[0]?.text || '';
+            sandbox.getRetryAfterMilliseconds = () => null;
+            sandbox.createHttpError = (status, statusText, body, message) => Object.assign(new Error(message || body), { status, statusText, body });
+            sandbox.GEMINI_INTERACTIONS_URL = 'https://example.invalid/interactions';
+            sandbox.GEMINI_API_REVISION = '2026-05-20';
+            sandbox.fetchJsonWithRetry = fetchImpl;
+
+            vm.runInContext(`
+${sliceBetween(contentSource, '    async function runGeminiToolLoop(', '    async function askGemini(')}
+globalThis.__runGeminiToolLoop = runGeminiToolLoop;
+`, sandbox, { filename: 'content.js' });
+
+            return sandbox;
+        };
+
+        // 12a. AUTO_COMPACTION_ENABLED: false 跳過主動壓縮並在超限錯誤時直接拋出
+        {
+            let fetchCalls = 0;
+            const geminiDisabledSandbox = setupGeminiTestSandbox(
+                { [compactor.AUTO_COMPACTION_ENABLED_STORAGE]: false },
+                8000,
+                async () => {
+                    fetchCalls++;
+                    const err = new Error('HTTP 400');
+                    err.status = 400;
+                    err.apiMessage = 'prompt is too long: 15000 tokens > 8000 maximum';
+                    throw err;
+                }
+            );
+            await assert.rejects(
+                geminiDisabledSandbox.__runGeminiToolLoop({
+                    apiKey: 'test-key',
+                    selectedModel: 'gemini-4-neon',
+                    enableTools: false,
+                    streamingEnabled: false
+                }),
+                (err) => err?.status === 400 && compactor.isContextWindowExceededError(err)
+            );
+            assert.strictEqual(fetchCalls, 1, 'Gemini 停用自動壓縮時不應壓縮或重試');
+        }
+
+        // 12b. AUTO_COMPACTION_MAX_TRIGGER_TOKENS: 8000 觸發主動壓縮並發出 statusContextCompactingAtCap
+        {
+            const geminiPayloads = [];
+            const statuses = [];
+            const geminiCapSandbox = setupGeminiTestSandbox(
+                { [compactor.AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE]: 8000 },
+                1000000,
+                async ({ options }) => {
+                    const body = JSON.parse(options.body);
+                    geminiPayloads.push(body);
+                    if (body.system_instruction.includes('conversation context compactor')) {
+                        return { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Gemini 上限壓縮摘要。' }] }] };
+                    }
+                    return {
+                        status: 'completed',
+                        steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Gemini 上限壓縮後回覆' }] }],
+                        usage: { promptTokenCount: 1500 }
+                    };
+                }
+            );
+            const loopResult = await geminiCapSandbox.__runGeminiToolLoop({
+                apiKey: 'test-key',
+                selectedModel: 'gemini-4-neon',
+                enableTools: false,
+                streamingEnabled: false,
+                onStatusUpdate: (s) => statuses.push(s)
+            });
+            assert.strictEqual(loopResult.text, 'Gemini 上限壓縮後回覆');
+            assert.strictEqual(geminiPayloads.length, 2);
+            assert.ok(
+                statuses.some((s) => s.includes('statusContextCompactingAtCap:') && s.includes('"limit":"8,000"')),
+                `Gemini 應回報 statusContextCompactingAtCap 且 limit 為 8,000，實得：${JSON.stringify(statuses)}`
+            );
+        }
+    }
+
+    // ===== 13. Anthropic 工具迴圈：停用自動壓縮與 Token 上限觸發 =====
+    {
+        const createAnthropicLoopSandbox = () => {
+            const sandbox = {
+                console: { log() {}, debug() {}, warn() {}, error() {} },
+                AskPageContextCompaction: compactor,
+                AskPageAnthropicTools: anthropicTools,
+                getToolCallMaxRounds: async () => 5,
+                loadAgentToolOutputLimits: async () => {},
+                throwIfAskTaskCancelled() {},
+                logCompactionDiagnostic() {},
+                getLocalizedText: (key, params = {}) => `${key}:${JSON.stringify(params)}`,
+                formatRoundStatus: (_r, msg) => msg,
+                formatToolDisplayName: (name) => name,
+                formatToolNameList: (names) => names.join(', '),
+                parseToolArguments: (raw) => anthropicTools.parseAnthropicToolInput(raw),
+                isLikelyToolUnsupportedError: () => false,
+                buildAnthropicThinkingBlocks: anthropicTools.buildAnthropicThinkingBlocks,
+                buildAnthropicAssistantBlocks: anthropicTools.buildAnthropicAssistantBlocks,
+                buildAnthropicToolResultBlock: anthropicTools.buildAnthropicToolResultBlock,
+                collectAnthropicWebSearchCitations: anthropicTools.collectAnthropicWebSearchCitations,
+                executeToolCalls: async () => []
+            };
+            sandbox.globalThis = sandbox;
+            vm.createContext(sandbox);
+            vm.runInContext(
+                [
+                    sliceBetween(contentSource, 'const TOOL_SUMMARY_MAX_ENTRIES = 12;', 'function buildTextProviderTurnMessage('),
+                    sliceBetween(contentSource, '    async function runAnthropicToolLoop(', '    async function askAnthropic(')
+                ].join('\n'),
+                sandbox
+            );
+            return sandbox;
+        };
+
+        // 13a. compaction.enabled: false 跳過主動壓縮與超限重試
+        {
+            const anthropicSandbox = createAnthropicLoopSandbox();
+            let sendCalls = 0;
+            let compactionCalls = 0;
+            await assert.rejects(
+                anthropicSandbox.runAnthropicToolLoop({
+                    providerLabel: 'Anthropic',
+                    initialMessages: [
+                        { role: 'user', content: '問題一：' + 'Q'.repeat(20000) },
+                        { role: 'assistant', content: [{ type: 'text', text: '回答一：' + 'A'.repeat(20000) }] },
+                        { role: 'user', content: '最新問題' }
+                    ],
+                    compaction: {
+                        providerType: 'anthropic',
+                        model: 'claude-test',
+                        contextWindow: 6000,
+                        enabled: false,
+                        systemPrompt: 'System instructions',
+                        maxOutputTokens: 2048,
+                        sendCompactionRequest: async () => {
+                            compactionCalls++;
+                            return '不應被呼叫';
+                        }
+                    },
+                    buildRequestBody: (messages, useTools, overrides = {}) => ({
+                        messages: plain(messages),
+                        useTools,
+                        system: overrides.systemPrompt || 'System instructions',
+                        max_tokens: overrides.maxOutputTokens || 2048
+                    }),
+                    sendRequest: async () => {
+                        sendCalls++;
+                        const err = new Error('HTTP 400');
+                        err.status = 400;
+                        err.apiMessage = 'prompt is too long: 15000 tokens > 6000 maximum';
+                        throw err;
+                    }
+                }),
+                (err) => err?.status === 400 && compactor.isContextWindowExceededError(err)
+            );
+            assert.strictEqual(compactionCalls, 0);
+            assert.strictEqual(sendCalls, 1);
+        }
+
+        // 13b. maxTriggerTokens: 8000 觸發主動壓縮並發出 statusContextCompactingAtCap
+        {
+            const anthropicSandbox = createAnthropicLoopSandbox();
+            const statuses = [];
+            let compactionCalls = 0;
+            const res = await anthropicSandbox.runAnthropicToolLoop({
+                providerLabel: 'Anthropic',
+                initialMessages: [
+                    { role: 'user', content: '問題一：' + 'Q'.repeat(18000) },
+                    { role: 'assistant', content: [{ type: 'text', text: '回答一：' + 'A'.repeat(18000) }] },
+                    { role: 'user', content: '問題二：' + 'R'.repeat(18000) },
+                    { role: 'assistant', content: [{ type: 'text', text: '回答二：' + 'B'.repeat(18000) }] },
+                    { role: 'user', content: '最新問題' }
+                ],
+                compaction: {
+                    providerType: 'anthropic',
+                    model: 'claude-test-1m',
+                    contextWindow: 1000000,
+                    enabled: true,
+                    thresholdPercent: 80,
+                    maxTriggerTokens: 8000,
+                    systemPrompt: 'System instructions',
+                    maxOutputTokens: 2048,
+                    sendCompactionRequest: async () => {
+                        compactionCalls++;
+                        return 'Anthropic 上限壓縮摘要。';
+                    }
+                },
+                buildRequestBody: (messages, useTools, overrides = {}) => ({
+                    messages: plain(messages),
+                    useTools,
+                    system: overrides.systemPrompt || 'System instructions',
+                    max_tokens: overrides.maxOutputTokens || 2048
+                }),
+                sendRequest: async () => ({
+                    content: [{ type: 'text', text: 'Anthropic 上限壓縮完成' }],
+                    usage: { input_tokens: 900 }
+                }),
+                onStatusUpdate: (s) => statuses.push(s)
+            });
+
+            assert.strictEqual(res.answer, 'Anthropic 上限壓縮完成');
+            assert.strictEqual(compactionCalls, 1);
+            assert.ok(
+                statuses.some((s) => s.includes('statusContextCompactingAtCap:') && s.includes('"limit":"8,000"')),
+                `Anthropic 應回報 statusContextCompactingAtCap 且 limit 為 8,000，實得：${JSON.stringify(statuses)}`
+            );
+        }
+    }
+
+    // ===== 14. Settings UI 與多語系字典檢核 =====
+    assert.ok(settingsHtml.includes('id="autoCompactionEnabled"'));
+    assert.ok(settingsHtml.includes('id="autoCompactionThresholdPercent"'));
+    assert.ok(settingsHtml.includes('id="autoCompactionMaxTriggerTokens"'));
+    assert.strictEqual(/max[-_]?compactions[-_]?per[-_]?task/i.test(settingsHtml), false);
+
     assert.ok(messagesCatalog.statusContextCompacting);
     assert.ok(messagesCatalog.statusContextOverflowCompacting);
     assert.ok(messagesCatalog.statusContextCompacted);
+    const autoCompactionI18nKeys = [
+        'autoCompactionTitle',
+        'autoCompactionDescription',
+        'autoCompactionEnabledLabel',
+        'autoCompactionEnabledHelp',
+        'autoCompactionThresholdLabel',
+        'autoCompactionThresholdHelp',
+        'autoCompactionMaxTriggerTokensLabel',
+        'autoCompactionMaxTriggerTokensPlaceholder',
+        'autoCompactionMaxTriggerTokensHelp',
+        'statusContextCompactingAtCap'
+    ];
+    for (const key of autoCompactionI18nKeys) {
+        assert.ok(messagesCatalog[key]?.message, `Missing i18n key in messagesCatalog: ${key}`);
+    }
+    assert.strictEqual(messagesCatalog.statusContextCompactingAtCap.placeholders?.limit?.content, '$1');
 
     console.log('context-compaction: ok');
 })().catch((error) => {

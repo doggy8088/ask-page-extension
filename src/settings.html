@@ -391,6 +391,11 @@
       border-color: var(--primary-color);
     }
 
+    input:not([type="checkbox"]):not([type="radio"]):disabled, select:disabled, textarea:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
     .input-error,
     .input-error:hover,
     .input-error:focus {
@@ -1277,6 +1282,36 @@
               <label for="toolResultMaxChars" data-i18n="toolResultMaxCharsLabel">工具結果送回模型的字元上限</label>
               <input type="number" id="toolResultMaxChars" min="1000" max="200000" step="1000" value="6000" aria-describedby="toolResultMaxCharsHelp" />
               <small id="toolResultMaxCharsHelp" style="color: var(--text-secondary);" data-i18n="toolResultMaxCharsHelp">每個工具結果轉成 JSON 後送回模型的字元上限（1000～200000，預設 6000），超過的部分會被截斷。若要讓模型讀到完整的 read_page 結果，請設為大於上方預設回傳字元數的值。數值越大，耗用的 Token 越多。變更會自動儲存，於下次任務生效。</small>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">
+                <span class="icon">🗜️</span>
+                <span data-i18n="autoCompactionTitle">自動上下文壓縮</span>
+              </h2>
+              <p class="card-description" data-i18n="autoCompactionDescription">當對話與工具結果接近模型上下文上限時自動摘要壓縮，同時適用於代理模式與詢問模式。</p>
+            </div>
+
+            <div class="form-group">
+              <label for="autoCompactionEnabled">
+                <input type="checkbox" id="autoCompactionEnabled" checked aria-describedby="autoCompactionEnabledHelp" />
+                <span data-i18n="autoCompactionEnabledLabel">啟用自動上下文壓縮</span>
+              </label>
+              <small id="autoCompactionEnabledHelp" style="color: var(--text-secondary);" data-i18n="autoCompactionEnabledHelp">啟用後，系統會在接近上限時自動壓縮對話，並在超過模型上下文上限時自動縮減重試。關閉後，超限時會直接顯示 API 錯誤。變更會自動儲存，於下次任務生效。</small>
+            </div>
+
+            <div class="form-group">
+              <label for="autoCompactionThresholdPercent" data-i18n="autoCompactionThresholdLabel">觸發壓縮比例（%）</label>
+              <input type="number" id="autoCompactionThresholdPercent" min="50" max="95" step="5" value="80" aria-describedby="autoCompactionThresholdHelp" />
+              <small id="autoCompactionThresholdHelp" style="color: var(--text-secondary);" data-i18n="autoCompactionThresholdHelp">達到模型 Context Window 的此百分比時自動觸發壓縮（50～95%，預設 80%）。數值越低越早壓縮、越省 Token，但較早期的對話細節也會較早轉為摘要。變更會自動儲存，於下次任務生效。</small>
+            </div>
+
+            <div class="form-group">
+              <label for="autoCompactionMaxTriggerTokens" data-i18n="autoCompactionMaxTriggerTokensLabel">觸發壓縮 Token 上限（選填）</label>
+              <input type="number" id="autoCompactionMaxTriggerTokens" min="8000" max="2000000" step="10000" value="" data-i18n-placeholder="autoCompactionMaxTriggerTokensPlaceholder" placeholder="留空表示不額外限制" aria-describedby="autoCompactionMaxTriggerTokensHelp" />
+              <small id="autoCompactionMaxTriggerTokensHelp" style="color: var(--text-secondary);" data-i18n="autoCompactionMaxTriggerTokensHelp">選填（8000～2000000，留空表示不限制）。實際觸發門檻會取「比例門檻」與「此上限」兩者較小值，適合為 1M 大視窗模型設定提早壓縮點（例如 150000）以控制費用與回應速度。變更會自動儲存，於下次任務生效。</small>
             </div>
           </div>
 

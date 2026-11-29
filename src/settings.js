@@ -356,6 +356,7 @@ let importSkillBtn, importSkillFileInput;
 let customSystemPromptTextarea, customSystemPromptCount;
 let agentGlowEffectEnabledCheckbox;
 let toolCallMaxRoundsInput, readPageDefaultMaxCharsInput, toolResultMaxCharsInput;
+let autoCompactionEnabledCheckbox, autoCompactionThresholdPercentInput, autoCompactionMaxTriggerTokensInput;
 let agentContextFormatSelect, agentSnapshotTokenBudgetInput;
 
 // Multi-provider UI elements
@@ -405,6 +406,17 @@ const TOOL_RESULT_MAX_CHARS_STORAGE = 'TOOL_RESULT_MAX_CHARS';
 const DEFAULT_TOOL_RESULT_MAX_CHARS = 6000;
 const MIN_TOOL_RESULT_MAX_CHARS = 1000;
 const MAX_TOOL_RESULT_MAX_CHARS = 200000;
+const AUTO_COMPACTION_ENABLED_STORAGE = (typeof AskPageContextCompaction !== 'undefined' && AskPageContextCompaction.AUTO_COMPACTION_ENABLED_STORAGE)
+    || 'AUTO_COMPACTION_ENABLED';
+const AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE = (typeof AskPageContextCompaction !== 'undefined' && AskPageContextCompaction.AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE)
+    || 'AUTO_COMPACTION_THRESHOLD_PERCENT';
+const AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE = (typeof AskPageContextCompaction !== 'undefined' && AskPageContextCompaction.AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE)
+    || 'AUTO_COMPACTION_MAX_TRIGGER_TOKENS';
+const DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT = 80;
+const MIN_AUTO_COMPACTION_THRESHOLD_PERCENT = 50;
+const MAX_AUTO_COMPACTION_THRESHOLD_PERCENT = 95;
+const MIN_AUTO_COMPACTION_MAX_TRIGGER_TOKENS = 8000;
+const MAX_AUTO_COMPACTION_MAX_TRIGGER_TOKENS = 2000000;
 
 function normalizeToolCallMaxRounds(value) {
     const numericValue = Number(value);
@@ -436,6 +448,57 @@ function normalizeReadPageDefaultMaxChars(value) {
 
 function normalizeToolResultMaxChars(value) {
     return normalizeBoundedIntegerSetting(value, DEFAULT_TOOL_RESULT_MAX_CHARS, MIN_TOOL_RESULT_MAX_CHARS, MAX_TOOL_RESULT_MAX_CHARS);
+}
+
+function normalizeAutoCompactionEnabled(value) {
+    if (typeof AskPageContextCompaction !== 'undefined' && typeof AskPageContextCompaction.normalizeAutoCompactionEnabled === 'function') {
+        return AskPageContextCompaction.normalizeAutoCompactionEnabled(value);
+    }
+    return value !== false;
+}
+
+function normalizeAutoCompactionThresholdPercent(value) {
+    if (typeof AskPageContextCompaction !== 'undefined' && typeof AskPageContextCompaction.normalizeAutoCompactionThresholdPercent === 'function') {
+        return AskPageContextCompaction.normalizeAutoCompactionThresholdPercent(value);
+    }
+    if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+        return DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT;
+    }
+    const numericValue = Number(value);
+    if (!Number.isFinite(numericValue)) {
+        return DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT;
+    }
+    return Math.max(
+        MIN_AUTO_COMPACTION_THRESHOLD_PERCENT,
+        Math.min(MAX_AUTO_COMPACTION_THRESHOLD_PERCENT, Math.round(numericValue))
+    );
+}
+
+function normalizeAutoCompactionMaxTriggerTokens(value) {
+    if (typeof AskPageContextCompaction !== 'undefined' && typeof AskPageContextCompaction.normalizeAutoCompactionMaxTriggerTokens === 'function') {
+        return AskPageContextCompaction.normalizeAutoCompactionMaxTriggerTokens(value);
+    }
+    if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+        return null;
+    }
+    const numericValue = Number(value);
+    if (!Number.isFinite(numericValue) || numericValue <= 0) {
+        return null;
+    }
+    return Math.max(
+        MIN_AUTO_COMPACTION_MAX_TRIGGER_TOKENS,
+        Math.min(MAX_AUTO_COMPACTION_MAX_TRIGGER_TOKENS, Math.round(numericValue))
+    );
+}
+
+function syncAutoCompactionInputsDisabled() {
+    const disabled = Boolean(autoCompactionEnabledCheckbox && !autoCompactionEnabledCheckbox.checked);
+    if (autoCompactionThresholdPercentInput) {
+        autoCompactionThresholdPercentInput.disabled = disabled;
+    }
+    if (autoCompactionMaxTriggerTokensInput) {
+        autoCompactionMaxTriggerTokensInput.disabled = disabled;
+    }
 }
 
 const CUSTOM_COMMAND_MODE_AGENT = 'agent';
@@ -702,6 +765,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     toolCallMaxRoundsInput = document.getElementById('toolCallMaxRounds');
     readPageDefaultMaxCharsInput = document.getElementById('readPageDefaultMaxChars');
     toolResultMaxCharsInput = document.getElementById('toolResultMaxChars');
+    autoCompactionEnabledCheckbox = document.getElementById('autoCompactionEnabled');
+    autoCompactionThresholdPercentInput = document.getElementById('autoCompactionThresholdPercent');
+    autoCompactionMaxTriggerTokensInput = document.getElementById('autoCompactionMaxTriggerTokens');
     agentGlowEffectEnabledCheckbox = document.getElementById('agentGlowEffectEnabled');
     agentContextFormatSelect = document.getElementById('agentContextFormat');
     agentSnapshotTokenBudgetInput = document.getElementById('agentSnapshotTokenBudget');
@@ -846,6 +912,39 @@ document.addEventListener('DOMContentLoaded', async () => {
             const maxChars = normalizeToolResultMaxChars(toolResultMaxCharsInput.value);
             toolResultMaxCharsInput.value = String(maxChars);
             await chrome.storage.local.set({ [TOOL_RESULT_MAX_CHARS_STORAGE]: maxChars });
+            showLocalizedStatus('settingsAutoSaved', undefined, 'success');
+        });
+    }
+
+    if (autoCompactionEnabledCheckbox) {
+        autoCompactionEnabledCheckbox.addEventListener('change', async () => {
+            syncAutoCompactionInputsDisabled();
+            await chrome.storage.local.set({
+                [AUTO_COMPACTION_ENABLED_STORAGE]: autoCompactionEnabledCheckbox.checked
+            });
+            showLocalizedStatus('settingsAutoSaved', undefined, 'success');
+        });
+    }
+
+    if (autoCompactionThresholdPercentInput) {
+        autoCompactionThresholdPercentInput.addEventListener('change', async () => {
+            const percent = normalizeAutoCompactionThresholdPercent(autoCompactionThresholdPercentInput.value);
+            autoCompactionThresholdPercentInput.value = String(percent);
+            await chrome.storage.local.set({ [AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE]: percent });
+            showLocalizedStatus('settingsAutoSaved', undefined, 'success');
+        });
+    }
+
+    if (autoCompactionMaxTriggerTokensInput) {
+        autoCompactionMaxTriggerTokensInput.addEventListener('change', async () => {
+            const cap = normalizeAutoCompactionMaxTriggerTokens(autoCompactionMaxTriggerTokensInput.value);
+            if (cap === null) {
+                autoCompactionMaxTriggerTokensInput.value = '';
+                await chrome.storage.local.remove(AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE);
+            } else {
+                autoCompactionMaxTriggerTokensInput.value = String(cap);
+                await chrome.storage.local.set({ [AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE]: cap });
+            }
             showLocalizedStatus('settingsAutoSaved', undefined, 'success');
         });
     }
@@ -1857,6 +1956,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         LAST_ACTIVE_TAB_STORAGE, PENDING_OPTIONS_TAB_STORAGE, AGENT_GLOW_EFFECT_ENABLED_STORAGE,
         AGENT_CONTEXT_FORMAT_STORAGE, AGENT_SNAPSHOT_TOKEN_BUDGET_STORAGE, TOOL_CALL_MAX_ROUNDS_STORAGE,
         READ_PAGE_DEFAULT_MAX_CHARS_STORAGE, TOOL_RESULT_MAX_CHARS_STORAGE,
+        AUTO_COMPACTION_ENABLED_STORAGE, AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE, AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE,
         AskPageAgentGlow.STORAGE_KEY, 'ASKPAGE_DEBUG_ENABLED'
     ], async (result) => {
         activeProviderId = result.ACTIVE_PROVIDER_ID || '';
@@ -1915,6 +2015,23 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (toolResultMaxCharsInput) {
             toolResultMaxCharsInput.value = String(normalizeToolResultMaxChars(result[TOOL_RESULT_MAX_CHARS_STORAGE]));
         }
+
+        if (autoCompactionEnabledCheckbox) {
+            autoCompactionEnabledCheckbox.checked = normalizeAutoCompactionEnabled(result[AUTO_COMPACTION_ENABLED_STORAGE]);
+        }
+
+        if (autoCompactionThresholdPercentInput) {
+            autoCompactionThresholdPercentInput.value = String(
+                normalizeAutoCompactionThresholdPercent(result[AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE])
+            );
+        }
+
+        if (autoCompactionMaxTriggerTokensInput) {
+            const cap = normalizeAutoCompactionMaxTriggerTokens(result[AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE]);
+            autoCompactionMaxTriggerTokensInput.value = cap === null ? '' : String(cap);
+        }
+
+        syncAutoCompactionInputsDisabled();
 
         loadGlowColor(result[AskPageAgentGlow.STORAGE_KEY]);
         debugEnabledInput.checked = result.ASKPAGE_DEBUG_ENABLED === true;

@@ -7,6 +7,15 @@ const AskPageContextCompaction = (() => {
     'use strict';
 
     const MODEL_CONTEXT_WINDOWS_STORAGE = 'ASKPAGE_MODEL_CONTEXT_WINDOWS';
+    const AUTO_COMPACTION_ENABLED_STORAGE = 'AUTO_COMPACTION_ENABLED';
+    const AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE = 'AUTO_COMPACTION_THRESHOLD_PERCENT';
+    const AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE = 'AUTO_COMPACTION_MAX_TRIGGER_TOKENS';
+    const DEFAULT_AUTO_COMPACTION_ENABLED = true;
+    const DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT = 80;
+    const MIN_AUTO_COMPACTION_THRESHOLD_PERCENT = 50;
+    const MAX_AUTO_COMPACTION_THRESHOLD_PERCENT = 95;
+    const MIN_AUTO_COMPACTION_MAX_TRIGGER_TOKENS = 8000;
+    const MAX_AUTO_COMPACTION_MAX_TRIGGER_TOKENS = 2000000;
     const AUTO_COMPACTION_THRESHOLD_RATIO = 0.8;
     const TAIL_KEEP_RATIO = 0.2;
     const COMPACTION_INPUT_BUDGET_RATIO = 0.65;
@@ -223,6 +232,93 @@ const AskPageContextCompaction = (() => {
         'clef:cloud': 'clef:27b',
         'clef:27b-cloud': 'clef:27b'
     };
+
+    function normalizeAutoCompactionEnabled(value) {
+        return value !== false;
+    }
+
+    function normalizeAutoCompactionThresholdPercent(value) {
+        if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+            return DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT;
+        }
+        const numeric = Number(value);
+        if (!Number.isFinite(numeric)) {
+            return DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT;
+        }
+        return Math.max(
+            MIN_AUTO_COMPACTION_THRESHOLD_PERCENT,
+            Math.min(MAX_AUTO_COMPACTION_THRESHOLD_PERCENT, Math.round(numeric))
+        );
+    }
+
+    function normalizeAutoCompactionMaxTriggerTokens(value) {
+        if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+            return null;
+        }
+        const numeric = Number(value);
+        if (!Number.isFinite(numeric) || numeric <= 0) {
+            return null;
+        }
+        return Math.max(
+            MIN_AUTO_COMPACTION_MAX_TRIGGER_TOKENS,
+            Math.min(MAX_AUTO_COMPACTION_MAX_TRIGGER_TOKENS, Math.round(numeric))
+        );
+    }
+
+    function normalizeAutoCompactionSettings(raw = {}) {
+        const source = raw && typeof raw === 'object' ? raw : {};
+        const rawEnabled = source.enabled !== undefined
+            ? source.enabled
+            : source[AUTO_COMPACTION_ENABLED_STORAGE];
+        const rawThresholdPercent = source.thresholdPercent !== undefined
+            ? source.thresholdPercent
+            : source[AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE];
+        const rawMaxTriggerTokens = source.maxTriggerTokens !== undefined
+            ? source.maxTriggerTokens
+            : source[AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE];
+        return {
+            enabled: normalizeAutoCompactionEnabled(rawEnabled),
+            thresholdPercent: normalizeAutoCompactionThresholdPercent(rawThresholdPercent),
+            maxTriggerTokens: normalizeAutoCompactionMaxTriggerTokens(rawMaxTriggerTokens)
+        };
+    }
+
+    function computeAutoCompactionBudget({
+        effectiveContextWindow,
+        thresholdPercent = DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT,
+        maxTriggerTokens = null
+    } = {}) {
+        const windowLimit = Math.max(0, Math.floor(Number(effectiveContextWindow) || 0));
+        const normalizedPercent = normalizeAutoCompactionThresholdPercent(thresholdPercent);
+        const normalizedCap = normalizeAutoCompactionMaxTriggerTokens(maxTriggerTokens);
+        if (windowLimit <= 0) {
+            return {
+                thresholdPercent: normalizedPercent,
+                maxTriggerTokens: normalizedCap,
+                ratioThresholdTokens: 0,
+                thresholdTokens: 0,
+                compactionWindow: 0,
+                cappedByMaxTrigger: false
+            };
+        }
+        const ratioThresholdTokens = Math.max(1, Math.floor(windowLimit * (normalizedPercent / 100)));
+        const cappedByMaxTrigger = normalizedCap !== null && normalizedCap < ratioThresholdTokens;
+        const thresholdTokens = cappedByMaxTrigger ? normalizedCap : ratioThresholdTokens;
+        const compactionWindow = (!cappedByMaxTrigger && normalizedPercent >= DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT)
+            ? windowLimit
+            : Math.min(
+                windowLimit,
+                Math.max(MIN_LEARNED_CONTEXT_WINDOW, Math.floor(thresholdTokens / AUTO_COMPACTION_THRESHOLD_RATIO))
+            );
+        return {
+            thresholdPercent: normalizedPercent,
+            maxTriggerTokens: normalizedCap,
+            ratioThresholdTokens,
+            thresholdTokens,
+            compactionWindow,
+            cappedByMaxTrigger
+        };
+    }
 
     function normalizeProviderType(providerType = '') {
         return String(providerType || '').trim().toLowerCase();
@@ -1559,6 +1655,7 @@ const AskPageContextCompaction = (() => {
         prefixItem = null,
         systemPrompt = '',
         effectiveContextWindow = DEFAULT_FALLBACK_CONTEXT_WINDOW,
+        actualContextWindow = 0,
         maxOutputTokens = 4096,
         useTools = false,
         isOverflowRecovery = false,
@@ -1567,6 +1664,7 @@ const AskPageContextCompaction = (() => {
         throwIfCancelled = null
     } = {}) {
         const safeWindow = Math.max(MIN_LEARNED_CONTEXT_WINDOW, Math.floor(Number(effectiveContextWindow) || DEFAULT_FALLBACK_CONTEXT_WINDOW));
+        const outputWindow = Math.max(safeWindow, Math.floor(Number(actualContextWindow) || safeWindow));
         const beforeTokens = estimatePayloadTokens({
             format,
             systemPrompt: format === 'openai' ? '' : systemPrompt,
@@ -1605,7 +1703,7 @@ const AskPageContextCompaction = (() => {
             );
             const transcript = buildCompactionTranscript(format, partition.compactableUnits, transcriptBudget);
 
-            if (typeof requestSummary === 'function' && safeWindow >= MIN_EFFECTIVE_CONTEXT_WINDOW && overflowAttempt <= 2 && transcript) {
+            if (typeof requestSummary === 'function' && outputWindow >= MIN_EFFECTIVE_CONTEXT_WINDOW && overflowAttempt <= 2 && transcript) {
                 const retainedTailExcerpt = buildRetainedTailExcerpt(format, partition.keptTailUnits);
                 const { systemPrompt: compactionSystemPrompt, userPrompt: compactionUserPrompt } = buildCompactionPrompt(transcript, previousSummaryText, {
                     retainedTailExcerpt,
@@ -1713,7 +1811,7 @@ const AskPageContextCompaction = (() => {
 
         const nextMaxOutputTokens = computeSafeMaxOutputTokens(
             maxOutputTokens,
-            safeWindow,
+            outputWindow,
             afterTokens,
             isOverflowRecovery
         );
@@ -1758,6 +1856,15 @@ const AskPageContextCompaction = (() => {
 
     return Object.freeze({
         MODEL_CONTEXT_WINDOWS_STORAGE,
+        AUTO_COMPACTION_ENABLED_STORAGE,
+        AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE,
+        AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE,
+        DEFAULT_AUTO_COMPACTION_ENABLED,
+        DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT,
+        MIN_AUTO_COMPACTION_THRESHOLD_PERCENT,
+        MAX_AUTO_COMPACTION_THRESHOLD_PERCENT,
+        MIN_AUTO_COMPACTION_MAX_TRIGGER_TOKENS,
+        MAX_AUTO_COMPACTION_MAX_TRIGGER_TOKENS,
         AUTO_COMPACTION_THRESHOLD_RATIO,
         TAIL_KEEP_RATIO,
         COMPACTION_INPUT_BUDGET_RATIO,
@@ -1773,6 +1880,11 @@ const AskPageContextCompaction = (() => {
         PROVIDER_MODEL_CONTEXT_WINDOWS,
         MODEL_CONTEXT_WINDOWS,
         MODEL_CONTEXT_ALIASES,
+        normalizeAutoCompactionEnabled,
+        normalizeAutoCompactionThresholdPercent,
+        normalizeAutoCompactionMaxTriggerTokens,
+        normalizeAutoCompactionSettings,
+        computeAutoCompactionBudget,
         normalizeProviderType,
         normalizeModelKey,
         buildContextWindowCacheKey,

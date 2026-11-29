@@ -3087,6 +3087,30 @@ function applyConversationCompactionState(summaryText = '', compactedTurnCount =
     };
 }
 
+async function loadAutoCompactionSettings() {
+    const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+    const defaults = compactor?.normalizeAutoCompactionSettings
+        ? compactor.normalizeAutoCompactionSettings()
+        : {
+            enabled: true,
+            thresholdPercent: 80,
+            maxTriggerTokens: null
+        };
+    if (!compactor || typeof chrome === 'undefined' || !chrome?.storage?.local?.get) {
+        return defaults;
+    }
+    try {
+        const stored = await chrome.storage.local.get([
+            compactor.AUTO_COMPACTION_ENABLED_STORAGE,
+            compactor.AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE,
+            compactor.AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE
+        ]);
+        return compactor.normalizeAutoCompactionSettings(stored);
+    } catch {
+        return defaults;
+    }
+}
+
 async function createLoopCompactionOptions({
     providerType = '',
     providerId = '',
@@ -3102,6 +3126,7 @@ async function createLoopCompactionOptions({
         return null;
     }
     const resolved = await resolveActiveModelContextWindow(providerType, model, providerId);
+    const autoCompactionSettings = await loadAutoCompactionSettings();
     const historyPayload = buildHistoryPayloadWithEndCounts(format);
     return {
         providerType,
@@ -3110,6 +3135,9 @@ async function createLoopCompactionOptions({
         systemPrompt,
         maxOutputTokens,
         contextWindow: resolved?.contextWindow || 0,
+        enabled: autoCompactionSettings.enabled,
+        thresholdPercent: autoCompactionSettings.thresholdPercent,
+        maxTriggerTokens: autoCompactionSettings.maxTriggerTokens,
         initialItemHistoryEndCounts: historyPayload.endCounts,
         sendCompactionRequest,
         onCompactedHistory: (summaryText, compactedTurnCount) => applyConversationCompactionState(summaryText, compactedTurnCount),
@@ -16149,6 +16177,17 @@ async function createDialog() {
         let emptyResponseRetryCount = 0;
         const executedToolResults = [];
         const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+        const compactionSettings = compactor?.normalizeAutoCompactionSettings
+            ? compactor.normalizeAutoCompactionSettings({
+                enabled: compaction?.enabled,
+                thresholdPercent: compaction?.thresholdPercent,
+                maxTriggerTokens: compaction?.maxTriggerTokens
+            })
+            : {
+                enabled: compaction?.enabled !== false,
+                thresholdPercent: 80,
+                maxTriggerTokens: null
+            };
         let effectiveContextWindow = Number(compaction?.contextWindow || 0);
         let itemHistoryEndCounts = Array.isArray(compaction?.initialItemHistoryEndCounts)
             ? [...compaction.initialItemHistoryEndCounts]
@@ -16164,18 +16203,22 @@ async function createDialog() {
             onTrace({ type: 'status', text: status });
         };
 
-        const runContextCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1 } = {}) => {
+        const runContextCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1, targetContextWindow = 0 } = {}) => {
             const prefixItem = messages[0]?.role === 'system' ? messages[0] : null;
             const nonPrefixItems = prefixItem ? messages.slice(1) : messages.slice();
             while (itemHistoryEndCounts.length < nonPrefixItems.length) {
                 itemHistoryEndCounts.push(null);
             }
+            const compactionWindow = (!isOverflowRecovery && targetContextWindow > 0)
+                ? Math.min(effectiveContextWindow, targetContextWindow)
+                : effectiveContextWindow;
 
             const compacted = await compactor.compactWorkingContext({
                 format: 'openai',
                 items: nonPrefixItems,
                 prefixItem,
-                effectiveContextWindow,
+                effectiveContextWindow: compactionWindow,
+                actualContextWindow: effectiveContextWindow,
                 maxOutputTokens,
                 useTools,
                 isOverflowRecovery,
@@ -16234,7 +16277,7 @@ async function createDialog() {
                 ));
             }
 
-            const canCompact = Boolean(compactor && compaction && effectiveContextWindow > 0);
+            const canCompact = Boolean(compactor && compaction && compactionSettings.enabled && effectiveContextWindow > 0);
             let currentEstimatedTokens = 0;
             if (canCompact) {
                 currentEstimatedTokens = compactor.estimatePayloadTokens({
@@ -16245,11 +16288,22 @@ async function createDialog() {
                 const effectiveTokens = lastReportedInputTokens > 0
                     ? Math.max(currentEstimatedTokens, lastReportedInputTokens + Math.max(0, currentEstimatedTokens - estimatedTokensAtLastReport))
                     : currentEstimatedTokens;
-                const thresholdTokens = Math.floor(effectiveContextWindow * compactor.AUTO_COMPACTION_THRESHOLD_RATIO);
-                if (effectiveTokens >= thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && messages.length > 2) {
-                    const percent = Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100));
-                    reportStatus(formatRoundStatus(round, getLocalizedText('statusContextCompacting', { percent })));
-                    await runContextCompaction(round, { isOverflowRecovery: false });
+                const compactionBudget = compactor.computeAutoCompactionBudget({
+                    effectiveContextWindow,
+                    thresholdPercent: compactionSettings.thresholdPercent,
+                    maxTriggerTokens: compactionSettings.maxTriggerTokens
+                });
+                if (effectiveTokens >= compactionBudget.thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && messages.length > 2) {
+                    const compactingStatus = compactionBudget.cappedByMaxTrigger
+                        ? getLocalizedText('statusContextCompactingAtCap', { limit: compactionBudget.thresholdTokens.toLocaleString('en-US') })
+                        : getLocalizedText('statusContextCompacting', {
+                            percent: Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100))
+                        });
+                    reportStatus(formatRoundStatus(round, compactingStatus));
+                    await runContextCompaction(round, {
+                        isOverflowRecovery: false,
+                        targetContextWindow: compactionBudget.compactionWindow
+                    });
                     currentEstimatedTokens = compactor.estimatePayloadTokens({
                         format: 'openai',
                         messages,
@@ -16539,6 +16593,11 @@ async function createDialog() {
         const generatedSteps = [];
 
         const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+        const compactionSettings = typeof loadAutoCompactionSettings === 'function'
+            ? await loadAutoCompactionSettings()
+            : (compactor?.normalizeAutoCompactionSettings
+                ? compactor.normalizeAutoCompactionSettings()
+                : { enabled: true, thresholdPercent: 80, maxTriggerTokens: null });
         const resolvedWindowInfo = (compactor && typeof resolveActiveModelContextWindow === 'function')
             ? await resolveActiveModelContextWindow('gemini', selectedModel, providerId)
             : null;
@@ -16575,19 +16634,23 @@ async function createDialog() {
             return createHttpError(response.status, response.statusText, errorBody, undefined, { retryAfterMs });
         };
 
-        const runGeminiCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1 } = {}) => {
+        const runGeminiCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1, targetContextWindow = 0 } = {}) => {
             const prefixItem = input[0] || null;
             const nonPrefixItems = prefixItem ? input.slice(1) : input.slice();
             while (itemHistoryEndCounts.length < nonPrefixItems.length) {
                 itemHistoryEndCounts.push(null);
             }
+            const compactionWindow = (!isOverflowRecovery && targetContextWindow > 0)
+                ? Math.min(effectiveContextWindow, targetContextWindow)
+                : effectiveContextWindow;
 
             const compacted = await compactor.compactWorkingContext({
                 format: 'gemini',
                 items: nonPrefixItems,
                 prefixItem,
                 systemPrompt: workingSystemPrompt,
-                effectiveContextWindow,
+                effectiveContextWindow: compactionWindow,
+                actualContextWindow: effectiveContextWindow,
                 maxOutputTokens,
                 useTools: enableTools,
                 isOverflowRecovery,
@@ -16663,7 +16726,7 @@ async function createDialog() {
                 ));
             }
 
-            const canCompact = Boolean(compactor && effectiveContextWindow > 0);
+            const canCompact = Boolean(compactor && compactionSettings.enabled && effectiveContextWindow > 0);
             let currentEstimatedTokens = 0;
             if (canCompact) {
                 currentEstimatedTokens = compactor.estimatePayloadTokens({
@@ -16675,11 +16738,22 @@ async function createDialog() {
                 const effectiveTokens = lastReportedInputTokens > 0
                     ? Math.max(currentEstimatedTokens, lastReportedInputTokens + Math.max(0, currentEstimatedTokens - estimatedTokensAtLastReport))
                     : currentEstimatedTokens;
-                const thresholdTokens = Math.floor(effectiveContextWindow * compactor.AUTO_COMPACTION_THRESHOLD_RATIO);
-                if (effectiveTokens >= thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && input.length > 2) {
-                    const percent = Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100));
-                    reportStatus(formatRoundStatus(round, getLocalizedText('statusContextCompacting', { percent })));
-                    await runGeminiCompaction(round, { isOverflowRecovery: false });
+                const compactionBudget = compactor.computeAutoCompactionBudget({
+                    effectiveContextWindow,
+                    thresholdPercent: compactionSettings.thresholdPercent,
+                    maxTriggerTokens: compactionSettings.maxTriggerTokens
+                });
+                if (effectiveTokens >= compactionBudget.thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && input.length > 2) {
+                    const compactingStatus = compactionBudget.cappedByMaxTrigger
+                        ? getLocalizedText('statusContextCompactingAtCap', { limit: compactionBudget.thresholdTokens.toLocaleString('en-US') })
+                        : getLocalizedText('statusContextCompacting', {
+                            percent: Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100))
+                        });
+                    reportStatus(formatRoundStatus(round, compactingStatus));
+                    await runGeminiCompaction(round, {
+                        isOverflowRecovery: false,
+                        targetContextWindow: compactionBudget.compactionWindow
+                    });
                     currentEstimatedTokens = compactor.estimatePayloadTokens({
                         format: 'gemini',
                         systemPrompt: workingSystemPrompt,
@@ -18036,6 +18110,17 @@ async function createDialog() {
         let pauseTurnCount = 0;
         const executedToolResults = [];
         const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+        const compactionSettings = compactor?.normalizeAutoCompactionSettings
+            ? compactor.normalizeAutoCompactionSettings({
+                enabled: compaction?.enabled,
+                thresholdPercent: compaction?.thresholdPercent,
+                maxTriggerTokens: compaction?.maxTriggerTokens
+            })
+            : {
+                enabled: compaction?.enabled !== false,
+                thresholdPercent: 80,
+                maxTriggerTokens: null
+            };
         let effectiveContextWindow = Number(compaction?.contextWindow || 0);
         let workingSystemPrompt = String(compaction?.systemPrompt || '');
         let workingMaxOutputTokens = Number(compaction?.maxOutputTokens || 0);
@@ -18056,17 +18141,21 @@ async function createDialog() {
             onTrace({ type: 'status', text: status });
         };
 
-        const runAnthropicCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1 } = {}) => {
+        const runAnthropicCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1, targetContextWindow = 0 } = {}) => {
             while (itemHistoryEndCounts.length < messages.length) {
                 itemHistoryEndCounts.push(null);
             }
+            const compactionWindow = (!isOverflowRecovery && targetContextWindow > 0)
+                ? Math.min(effectiveContextWindow, targetContextWindow)
+                : effectiveContextWindow;
 
             const compacted = await compactor.compactWorkingContext({
                 format: 'anthropic',
                 items: messages,
                 prefixItem: null,
                 systemPrompt: workingSystemPrompt,
-                effectiveContextWindow,
+                effectiveContextWindow: compactionWindow,
+                actualContextWindow: effectiveContextWindow,
                 maxOutputTokens: workingMaxOutputTokens || 4096,
                 useTools,
                 isOverflowRecovery,
@@ -18123,7 +18212,7 @@ async function createDialog() {
                 ));
             }
 
-            const canCompact = Boolean(compactor && compaction && effectiveContextWindow > 0);
+            const canCompact = Boolean(compactor && compaction && compactionSettings.enabled && effectiveContextWindow > 0);
             let currentEstimatedTokens = 0;
             if (canCompact) {
                 currentEstimatedTokens = compactor.estimatePayloadTokens({
@@ -18135,11 +18224,22 @@ async function createDialog() {
                 const effectiveTokens = lastReportedInputTokens > 0
                     ? Math.max(currentEstimatedTokens, lastReportedInputTokens + Math.max(0, currentEstimatedTokens - estimatedTokensAtLastReport))
                     : currentEstimatedTokens;
-                const thresholdTokens = Math.floor(effectiveContextWindow * compactor.AUTO_COMPACTION_THRESHOLD_RATIO);
-                if (effectiveTokens >= thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && messages.length > 1) {
-                    const percent = Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100));
-                    reportStatus(formatRoundStatus(round, getLocalizedText('statusContextCompacting', { percent })));
-                    await runAnthropicCompaction(round, { isOverflowRecovery: false });
+                const compactionBudget = compactor.computeAutoCompactionBudget({
+                    effectiveContextWindow,
+                    thresholdPercent: compactionSettings.thresholdPercent,
+                    maxTriggerTokens: compactionSettings.maxTriggerTokens
+                });
+                if (effectiveTokens >= compactionBudget.thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && messages.length > 1) {
+                    const compactingStatus = compactionBudget.cappedByMaxTrigger
+                        ? getLocalizedText('statusContextCompactingAtCap', { limit: compactionBudget.thresholdTokens.toLocaleString('en-US') })
+                        : getLocalizedText('statusContextCompacting', {
+                            percent: Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100))
+                        });
+                    reportStatus(formatRoundStatus(round, compactingStatus));
+                    await runAnthropicCompaction(round, {
+                        isOverflowRecovery: false,
+                        targetContextWindow: compactionBudget.compactionWindow
+                    });
                     currentEstimatedTokens = compactor.estimatePayloadTokens({
                         format: 'anthropic',
                         systemPrompt: workingSystemPrompt,
