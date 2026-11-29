@@ -133,6 +133,67 @@ const Policy = require(path.join(rootDir, 'src', 'lib', 'tool-policy.js'));
     }
 }
 
+// ---------- 草稿卡 HTML：所有模型輸出一律轉義 ----------
+{
+    const zhTw = JSON.parse(read('src/_locales/zh_TW/messages.json'));
+    const sandbox = {
+        console: { log() {}, warn() {}, error() {} },
+        getLocalizedText: (key) => zhTw[key]?.message || key
+    };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+
+    const escapeHtmlSource = contentSource.slice(
+        contentSource.indexOf('function escapeHtml(value) {'),
+        contentSource.indexOf('function getSafeMarkdownCodeLanguageClass(')
+    );
+    const cardStart = contentSource.indexOf('    function getLearnDraftModeText(mode) {');
+    const cardEnd = contentSource.indexOf('    // 任務結束後才貼卡片：');
+    assert.ok(cardStart > 0 && cardEnd > cardStart, '草稿卡來源切片失敗');
+    vm.runInContext(`${escapeHtmlSource}
+${contentSource.slice(cardStart, cardEnd)}
+this.buildLearnDraftCardHtml = buildLearnDraftCardHtml;`, sandbox, { filename: 'content.js#learn-card' });
+
+    const hostile = {
+        draftId: 'learn-1"><script>alert(1)</script>',
+        name: 'x"><img src=x onerror=alert(1)>',
+        command: '/x<b>bold</b>',
+        description: '<script>alert(2)</script>',
+        instructions: '## </pre><script>alert(3)</script>',
+        mode: 'agent',
+        urlPrefix: '"><svg onload=alert(4)>',
+        evidence: [{ taskId: 1, round: 2, reason: '<script>alert(5)</script>' }]
+    };
+    const html = sandbox.buildLearnDraftCardHtml(hostile);
+    assert.ok(!html.includes('<script'), '模型輸出的 script 必須被轉義');
+    assert.ok(!html.includes('<svg'), '模型輸出的 svg 必須被轉義');
+    assert.ok(!html.includes('<img'), '模型輸出的 img 必須被轉義');
+    assert.ok(html.includes('&lt;script&gt;'));
+
+    // 卡片只能出現固定的結構標籤；模型輸出的任何標籤都必須變成文字。
+    const allowedTags = new Set(['div', 'dl', 'dt', 'dd', 'p', 'details', 'summary', 'pre', 'ul', 'li', 'button', 'code', 'span']);
+    const tags = html.match(/<\/?([a-zA-Z][a-zA-Z0-9]*)[^>]*>/g) || [];
+    assert.ok(tags.length > 0);
+    tags.forEach((tag) => {
+        const name = tag.match(/<\/?([a-zA-Z][a-zA-Z0-9]*)/)[1].toLowerCase();
+        assert.ok(allowedTags.has(name), `草稿卡出現了預期外的標籤：${tag}`);
+    });
+
+    // 卡片只產生固定的結構標記，按鈕與草稿 id 是唯一交給 DOM 的資料。
+    assert.ok(html.includes('data-askpage-learn-card="true"'));
+    assert.ok(html.includes('data-askpage-learn-draft-id="learn-1&quot;&gt;&lt;script&gt;'));
+    ['create', 'edit', 'discard'].forEach((action) => {
+        assert.ok(html.includes(`data-askpage-learn-action="${action}"`), `缺少 ${action} 按鈕`);
+    });
+    assert.ok(html.includes('<details class="askpage-learn-card-body">'), '本文要有 <details> 收合');
+    assert.ok(html.includes('<code>/x&lt;b&gt;bold&lt;/b&gt;</code>'), '觸發名稱以 <code> 呈現');
+
+    // 沒有 urlPrefix 時顯示「所有網站」；沒有 evidence 時不渲染區塊。
+    const plain = sandbox.buildLearnDraftCardHtml({ ...hostile, urlPrefix: '', evidence: [] });
+    assert.ok(plain.includes(zhTw.learnDraftScopeAll.message));
+    assert.ok(!plain.includes('askpage-learn-card-evidence'));
+}
+
 // ---------- 草稿卡樣式 ----------
 {
     const style = read('src/style.css');
