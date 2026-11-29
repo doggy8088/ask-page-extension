@@ -3263,38 +3263,37 @@
 /* --------------------------------------------------
     /learn 技能草稿卡
     模型只產生草稿；使用者按下「建立技能」才會寫入技能管理。
+    沿用深色主控台的色票（:host 的 --askpage-* 變數），
+    卡片是對話框裡的一塊面板，不另外開淺色主題。
 -------------------------------------------------- */
 #gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft {
   padding: 14px 16px;
-  background: #f6f8ff;
-  border-color: #d8dff5;
-  border-left-color: #3949ab;
-  box-shadow: none;
+  /* 暖色左緣代表「有一件事等你決定」，與一般回答的青色區隔。 */
+  border-left-color: rgba(255, 154, 74, 0.62);
 }
 
 #gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft p,
-#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft li,
-#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft dd {
-  color: #28325c;
+#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft li {
+  color: var(--askpage-ink);
   font-weight: 400;
 }
 
 .askpage-learn-card {
   display: grid;
   gap: 10px;
-  color: #28325c;
+  color: var(--askpage-ink);
   font-weight: 400;
 }
 
 .askpage-learn-card-heading {
-  color: #26326b;
+  color: #8fd8ff;
   font-size: 15px;
   font-weight: 700;
 }
 
 .askpage-learn-card-subtitle {
   margin-top: -6px;
-  color: #7c8cbf;
+  color: var(--askpage-muted);
   font-size: 12px;
 }
 
@@ -3307,41 +3306,56 @@
 }
 
 .askpage-learn-card-fields dt {
-  color: #7c8cbf;
+  color: var(--askpage-muted);
   white-space: nowrap;
 }
 
 .askpage-learn-card-fields dd {
   margin: 0;
-  color: #28325c;
+  color: var(--askpage-ink);
   font-weight: 500;
   overflow-wrap: anywhere;
 }
 
-.askpage-learn-card-description {
+/* 對話框既有的 p / li / pre 規則都帶 id + 類別，這裡必須同樣帶前綴才蓋得過。 */
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card-description {
   margin: 0;
+  color: var(--askpage-ink);
   font-size: 13.5px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+/* 觸發名稱是斜線技能，沿用斜線清單 chip 的配色，而不是行內程式的橘字。 */
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card code {
+  background: rgba(27, 59, 99, 0.72);
+  border-color: rgba(117, 216, 255, 0.26);
+  color: #dbeeff;
 }
 
 .askpage-learn-card-body {
-  background: #ffffff;
-  border: 1px solid #dde3f5;
-  border-radius: 8px;
+  background: rgba(2, 8, 17, 0.54);
+  border: 1px solid rgba(117, 216, 255, 0.28);
+  border-radius: 10px;
+  overflow: hidden;
 }
 
 .askpage-learn-card-body summary {
   padding: 6px 10px;
-  color: #45539a;
+  color: #5fc8ff;
   cursor: pointer;
   font-size: 12.5px;
   font-weight: 600;
 }
 
-.askpage-learn-card-body pre {
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card-body pre {
   margin: 0;
   padding: 8px 10px 10px;
-  border-top: 1px solid #e8ecfa;
-  color: #3b4568;
+  border: none;
+  border-top: 1px solid rgba(93, 129, 170, 0.32);
+  border-radius: 0;
+  background: transparent;
+  color: #dbeaf8;
   font-size: 12px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -3349,7 +3363,7 @@
 }
 
 .askpage-learn-card-evidence {
-  color: #7c8cbf;
+  color: var(--askpage-muted);
   font-size: 12px;
 }
 
@@ -3357,9 +3371,17 @@
   font-weight: 600;
 }
 
-.askpage-learn-card-evidence ul {
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card-evidence ul {
   margin: 4px 0 0;
   padding-left: 18px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card-evidence li {
+  margin: 0;
+  color: var(--askpage-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
 }
 
 .askpage-learn-card-actions {
@@ -3370,10 +3392,10 @@
 
 .askpage-learn-card-button {
   padding: 6px 14px;
-  background: #ffffff;
-  border: 1px solid #cdd6ee;
+  background: rgba(27, 59, 99, 0.72);
+  border: 1px solid rgba(117, 216, 255, 0.26);
   border-radius: 8px;
-  color: #3b4568;
+  color: #dbeeff;
   cursor: pointer;
   font-family: inherit;
   font-size: 13px;
@@ -3381,43 +3403,43 @@
 }
 
 .askpage-learn-card-button:hover:not(:disabled) {
-  background: #eef1ff;
-  border-color: #b9c5ea;
+  background: rgba(22, 135, 255, 0.3);
+  border-color: rgba(117, 216, 255, 0.5);
 }
 
 .askpage-learn-card-button:disabled {
   cursor: default;
-  opacity: 0.55;
+  opacity: 0.45;
 }
 
 .askpage-learn-card-primary {
-  background: #3949ab;
-  border-color: #3949ab;
+  background: var(--askpage-blue);
+  border-color: var(--askpage-blue-2);
   color: #ffffff;
 }
 
 .askpage-learn-card-primary:hover:not(:disabled) {
-  background: #303f9f;
-  border-color: #303f9f;
+  background: var(--askpage-blue-2);
+  border-color: var(--askpage-blue-2);
 }
 
 .askpage-learn-card-status {
-  color: #45539a;
+  color: var(--askpage-muted);
   font-size: 12.5px;
 }
 
 .askpage-learn-card-status[data-state="success"] {
-  color: #1b5e20;
+  color: var(--askpage-green);
 }
 
 .askpage-learn-card-status[data-state="error"] {
-  color: #b3261e;
+  color: #ff7b7b;
 }
 
 .askpage-learn-card--created .askpage-learn-card-body,
 .askpage-learn-card--discarded .askpage-learn-card-body,
 .askpage-learn-card--discarded .askpage-learn-card-description {
-  opacity: 0.6;
+  opacity: 0.55;
 }
 
 @media (max-width: 720px) {
