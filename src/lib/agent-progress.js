@@ -273,21 +273,7 @@
         };
     }
 
-    function buildSteerPromptPayload(entries = [], { agentModeEnabled = false, hasTodoList = false } = {}) {
-        const list = Array.isArray(entries) ? entries.filter((entry) => entry && String(entry.question || '').trim()) : [];
-        if (!list.length) {
-            return {
-                text: '',
-                screenshotDataUrl: null,
-                inputImageDataUrls: []
-            };
-        }
-
-        const instructions = list.map((entry, index) => {
-            const text = String(entry.question).trim();
-            return list.length > 1 ? `${index + 1}. ${text}` : text;
-        }).join('\n');
-
+    function buildSteerPromptPayload(entry, { agentModeEnabled = false, hasTodoList = false } = {}) {
         const todoDirective = agentModeEnabled
             ? (hasTodoList
                 ? `\nPlease immediately call ${TODO_TOOL_NAME} to adjust the user-facing progress checklist to reflect this steering update before executing further page actions.`
@@ -295,30 +281,10 @@
             : '';
 
         const header = '[User steering update — follow this new instruction immediately]';
-        const promptText = `${header}\n${instructions}${todoDirective}`;
-
-        const collectedInputImages = [];
-        let latestScreenshot = null;
-        for (const entry of list) {
-            if (Array.isArray(entry.inputImageDataUrls)) {
-                for (const url of entry.inputImageDataUrls) {
-                    if (url && !collectedInputImages.includes(url)) {
-                        collectedInputImages.push(url);
-                    }
-                }
-            }
-            if (entry.screenshotDataUrl) {
-                if (latestScreenshot && !collectedInputImages.includes(latestScreenshot)) {
-                    collectedInputImages.push(latestScreenshot);
-                }
-                latestScreenshot = entry.screenshotDataUrl;
-            }
-        }
-
         return {
-            text: promptText,
-            screenshotDataUrl: latestScreenshot,
-            inputImageDataUrls: collectedInputImages
+            text: `${header}\n${entry.question.trim()}${todoDirective}`,
+            screenshotDataUrl: entry.screenshotDataUrl || null,
+            inputImageDataUrls: entry.inputImageDataUrls || []
         };
     }
 

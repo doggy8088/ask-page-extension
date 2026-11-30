@@ -17224,14 +17224,10 @@ async function createDialog() {
             return null;
         }
         const progressLib = globalThis.AskPageAgentProgress;
-        const payload = progressLib && typeof progressLib.buildSteerPromptPayload === 'function'
-            ? progressLib.buildSteerPromptPayload(entries, { agentModeEnabled, hasTodoList })
-            : {
-                text: `[User steering update — follow this new instruction immediately]\n${entries.map((entry) => entry.question).join('\n')}`,
-                screenshotDataUrl: entries[entries.length - 1]?.screenshotDataUrl || null,
-                inputImageDataUrls: entries.flatMap((entry) => entry.inputImageDataUrls || [])
-            };
-        return { entries, payload };
+        const payloads = entries.map((entry) => progressLib?.buildSteerPromptPayload
+            ? progressLib.buildSteerPromptPayload(entry, { agentModeEnabled, hasTodoList })
+            : { ...entry, text: `[User steering update — follow this new instruction immediately]\n${entry.question}` });
+        return { entries, payloads };
     }
 
     function buildGeminiUserInputStepFromSteer(payload) {
@@ -17572,14 +17568,10 @@ async function createDialog() {
                             role: 'assistant',
                             content: answerText
                         });
-                        messages.push({
+                        messages.push(...drainedSteer.payloads.map((payload) => ({
                             role: 'user',
-                            content: buildTextProviderUserContent(
-                                drainedSteer.payload.text,
-                                drainedSteer.payload.screenshotDataUrl,
-                                drainedSteer.payload.inputImageDataUrls
-                            )
-                        });
+                            content: buildTextProviderUserContent(payload.text, payload.screenshotDataUrl, payload.inputImageDataUrls)
+                        })));
                         executedToolResults.length = 0;
                         continue;
                     }
@@ -17653,14 +17645,10 @@ async function createDialog() {
                     hasTodoList: Boolean(agentTodoState?.items?.length)
                 });
                 if (drainedSteer) {
-                    messages.push({
+                    messages.push(...drainedSteer.payloads.map((payload) => ({
                         role: 'user',
-                        content: buildTextProviderUserContent(
-                            drainedSteer.payload.text,
-                            drainedSteer.payload.screenshotDataUrl,
-                            drainedSteer.payload.inputImageDataUrls
-                        )
-                    });
+                        content: buildTextProviderUserContent(payload.text, payload.screenshotDataUrl, payload.inputImageDataUrls)
+                    })));
                 }
             }
         }
@@ -18049,7 +18037,7 @@ async function createDialog() {
                             beforeTurn: drainedSteer.entries[0]?.turn || null
                         });
                         input.push(...steps);
-                        input.push(buildGeminiUserInputStepFromSteer(drainedSteer.payload));
+                        input.push(...drainedSteer.payloads.map(buildGeminiUserInputStepFromSteer));
                         continue;
                     }
                 }
@@ -18114,7 +18102,7 @@ async function createDialog() {
                 if (drainedSteer) {
                     const preSteerSteps = generatedSteps.splice(0, generatedSteps.length);
                     onPreSteerGeminiSteps?.(preSteerSteps, drainedSteer.entries[0]?.turn || null);
-                    input.push(buildGeminiUserInputStepFromSteer(drainedSteer.payload));
+                    input.push(...drainedSteer.payloads.map(buildGeminiUserInputStepFromSteer));
                 }
             }
         }
@@ -19578,10 +19566,10 @@ async function createDialog() {
                             role: 'assistant',
                             content: buildAnthropicAssistantBlocks(contentBlocks)
                         });
-                        messages.push({
+                        messages.push(...drainedSteer.payloads.map((payload) => ({
                             role: 'user',
-                            content: buildAnthropicSteerContentBlocks(drainedSteer.payload)
-                        });
+                            content: buildAnthropicSteerContentBlocks(payload)
+                        })));
                         executedToolResults.length = 0;
                         collectedCitations.length = 0;
                         collectedCitationUrls.clear();
@@ -19663,7 +19651,7 @@ async function createDialog() {
                     hasTodoList: Boolean(agentTodoState?.items?.length)
                 });
                 if (drainedSteer) {
-                    userTurnContentBlocks.push(...buildAnthropicSteerContentBlocks(drainedSteer.payload));
+                    userTurnContentBlocks.push(...drainedSteer.payloads.flatMap(buildAnthropicSteerContentBlocks));
                 }
             }
             messages.push({

@@ -113,19 +113,14 @@ function getLocalizedText(key, substitutions = {}) {
     assert.strictEqual(drained.length, 2);
     assert.strictEqual(buffer.hasPending(), false);
 
-    const agentPayload = buildSteerPromptPayload(drained, { agentModeEnabled: true, hasTodoList: true });
+    const agentPayload = buildSteerPromptPayload(drained[0], { agentModeEnabled: true, hasTodoList: true });
     assert.match(agentPayload.text, /\[User steering update/);
-    assert.match(agentPayload.text, /1\. 改用英文摘要/);
-    assert.match(agentPayload.text, /2\. 並且列出三個重點/);
+    assert.match(agentPayload.text, /改用英文摘要/);
     assert.match(agentPayload.text, /update_todo/);
-    assert.strictEqual(agentPayload.screenshotDataUrl, 'data:image/png;base64,BBB');
-    assert.deepStrictEqual(agentPayload.inputImageDataUrls, [
-        'data:image/png;base64,IMG1',
-        'data:image/png;base64,IMG2',
-        'data:image/png;base64,AAA'
-    ]);
+    assert.strictEqual(agentPayload.screenshotDataUrl, 'data:image/png;base64,AAA');
+    assert.deepStrictEqual(agentPayload.inputImageDataUrls, ['data:image/png;base64,IMG1']);
 
-    const inquiryPayload = buildSteerPromptPayload([drained[0]], { agentModeEnabled: false, hasTodoList: false });
+    const inquiryPayload = buildSteerPromptPayload(drained[0], { agentModeEnabled: false, hasTodoList: false });
     assert.doesNotMatch(inquiryPayload.text, /update_todo/, '詢問模式不應要求呼叫 update_todo');
 
     const skippedResult = buildSkippedBySteerToolResult({ id: 'call_2', name: 'click' });
@@ -331,7 +326,7 @@ function getLocalizedText(key, substitutions = {}) {
             formatToolNameList: (names) => names.join(', '),
             parseToolArguments: (raw) => JSON.parse(raw || '{}'),
             getModelToolResultText: (result) => JSON.stringify(result),
-            buildTextProviderUserContent: (q) => q,
+            buildTextProviderUserContent: (q, screenshot, images) => images?.length ? { q, images: images.slice(0, 4) } : q,
             normalizeInputImageDataUrls: (arr) => Array.isArray(arr) ? arr : [],
             getImageMimeTypeFromDataUrl: () => 'image/png',
             getOpenAIPrimaryChoice: (res) => res.choices[0],
@@ -404,7 +399,8 @@ function getLocalizedText(key, substitutions = {}) {
                 const res = responses.shift();
                 if (responses.length === 1) {
                     // 在 Round 1 回應送達前模擬使用者在模型回覆期間輸入第二個 Steer
-                    steerBuffer.enqueue({ question: '請順便附英文欄位名稱', turn: { id: 'steer-2' } });
+                    steerBuffer.enqueue({ question: '請順便附英文欄位名稱', inputImageDataUrls: ['a', 'b', 'c', 'd'], turn: { id: 'steer-2' } });
+                    steerBuffer.enqueue({ question: '再檢查最後一張', inputImageDataUrls: ['e'] });
                 }
                 return res;
             },
@@ -423,6 +419,9 @@ function getLocalizedText(key, substitutions = {}) {
         assert.match(round1Msgs[4].content, /不要點送出，改只列出欄位/);
 
         // Round 1 結束時的非工具回覆應先觸發 onIntermediateAnswer 再接續 Round 2
+        const imageTurns = loopRequests[2].slice(-2);
+        assert.deepStrictEqual(imageTurns.map((turn) => turn.content.images), [['a', 'b', 'c', 'd'], ['e']]);
+        assert.match(imageTurns[1].content.q, /再檢查最後一張/);
         assert.strictEqual(intermediateAnswers.length, 1);
         assert.strictEqual(intermediateAnswers[0].answer, '欄位已整理完畢。');
         assert.strictEqual(intermediateAnswers[0].beforeTurn.id, 'steer-2');
