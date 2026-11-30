@@ -1821,7 +1821,7 @@ const AskPageContextCompaction = (() => {
             items: assembled,
             systemPrompt: nextSystemPrompt,
             summaryText,
-            compactableItemCount: partition.compactableItemCount,
+            compactableItemCount: items.length - nextTail.length,
             newSummaryPrefixCount,
             beforeTokens,
             afterTokens,

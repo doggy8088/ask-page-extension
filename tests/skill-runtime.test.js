@@ -69,6 +69,8 @@ globalThis.__runtime = {
     buildSystemPrompt,
     buildLoadSkillResult,
     ensureSkillsRuntime,
+    createSkillFromLearnDraft,
+    getPageConversationContext,
     hasAutoSkills,
     getRuntimeSkills,
     getRuntimeSkillsForCurrentUrl,
@@ -233,6 +235,7 @@ const autoSkills = Skills.getAutoSkills(skills);
     assert.ok(!/getOpenAIToolDefinitions\(\)/.test(contentSource), '不可再以預設值（含頁面工具）取得 OpenAI 工具定義');
     const initialUseToolsLines = [...contentSource.matchAll(/initialUseTools: (agentModeEnabled[^,\n]*)/g)].map((match) => match[1]);
     assert.strictEqual(initialUseToolsLines.length, 4, 'OpenAI、Azure、相容端點、Anthropic 四個呼叫端');
+    initialUseToolsLines.forEach((line) => assert.match(line, /isLearnModeEnabled\(taskContext\)/));
     initialUseToolsLines.forEach((line) => assert.match(line, /\|\| hasAutoSkills\(\)$/, `有自動技能時開啟工具：${line}`));
     assert.match(contentSource, /enableTools: learnMode \? true : \(agentModeEnabled \|\| skillToolsEnabled\),\n\s+agentModeEnabled,\n\s+includeSkillTools: learnMode \? false : skillToolsEnabled,\n\s+includeLearnTools: learnMode,/);
     const responsesBodies = [...contentSource.matchAll(/buildResponsesApiRequestBody\(messages, \{[^}]*\}/g)].map((match) => match[0]);
@@ -276,6 +279,10 @@ assert.strictEqual(AskPageToolPolicy.buildToolPolicy('load_skill').requiresExpli
     assert.strictEqual(runtime.getRuntimeSkills()[0].invocation, 'explicit');
     assert.strictEqual(runtime.hasAutoSkills(), false);
     assert.strictEqual(storageSetCalls.length, 0, '內容腳本不寫入技能');
+    const saved = await runtime.createSkillFromLearnDraft(skillRecords[0]);
+    assert.strictEqual(saved.ok, true);
+    assert.deepStrictEqual(plain(storageSetCalls[0].ASKPAGE_SKILLS).map((skill) => skill.command), ['/舊技能', '/翻譯']);
+
 
     // 無關的 storage 變更不會讓快取失效
     storageData = { ASKPAGE_SKILLS: skillRecords };
@@ -362,7 +369,13 @@ assert.strictEqual(AskPageToolPolicy.buildToolPolicy('load_skill').requiresExpli
     ));
     assert.strictEqual(scopedLoad.success, true);
 
+    sandbox.getPageContext = async () => ({ format: 'text', content: 'cached page text' });
+    const context = await runtime.getPageConversationContext('', {}, false);
+    assert.match(context.systemPrompt, /docs-only/);
     sandbox.window.location.href = 'https://example.com/other';
+    assert.strictEqual(await runtime.getPageConversationContext('', {}, false), context);
+    assert.doesNotMatch(context.systemPrompt, /docs-only/);
+    assert.match(context.conversationContextText, /cached page text/);
     assert.deepStrictEqual(
         plain(runtime.getRuntimeSkillsForCurrentUrl()).map((skill) => skill.name),
         ['translate-to-english'],

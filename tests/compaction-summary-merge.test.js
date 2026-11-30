@@ -51,6 +51,11 @@ async function run() {
         }
     });
 
+    const markers = compactor.advanceHistoryEndCounts(
+        [10, 10, 11, 12, 13, 14, 15], openaiResult.compactableItemCount, openaiResult.newSummaryPrefixCount
+    );
+    assert.strictEqual(markers.nextEndCounts.length, openaiResult.items.length - 1);
+    assert.strictEqual(markers.compactedTurnCount, 10 + openaiResult.compactableItemCount - 2);
     assert.ok(captured, '應呼叫 LLM 摘要');
     assert.match(captured.userPrompt, /Previous summary to merge:/, '提示要標明是合併既有摘要');
     assert.match(captured.userPrompt, /整理第 3 節/, '舊摘要本文要進提示');

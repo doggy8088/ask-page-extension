@@ -923,9 +923,7 @@ async function createSkillFromLearnDraft(draft) {
         return { ok: false, reason: 'skills-library-unavailable' };
     }
     try {
-        const stored = await chrome.storage.local.get([library.SKILLS_STORAGE_KEY]);
-        const raw = stored?.[library.SKILLS_STORAGE_KEY];
-        const existing = library.normalizeSkills(Array.isArray(raw) ? raw : []);
+        const { skills: existing } = await loadSkillsRuntime();
 
         const command = library.normalizeSkillCommand(draft.command);
         // 寫入前重讀：設定頁可能在這段期間新增了同一個觸發名稱。
@@ -7190,7 +7188,6 @@ async function preparePageConversationContext(capturedSelectedText = '', options
     const includeScreenshot = options.includeScreenshot === true;
     const inputImageCount = normalizeInputImageDataUrls(options.inputImageDataUrls).length;
     await ensureSkillsRuntime();
-    const autoSkills = getAutoSkillsForCurrentUrl();
     const contextMode = [
         hasSelectedText ? 'Selected text' : null,
         pageContext.format === 'html'
@@ -7204,18 +7201,21 @@ async function preparePageConversationContext(capturedSelectedText = '', options
 
     return {
         pageContext,
-        systemPrompt: buildSystemPrompt({
-            hasSelectedText,
-            includeScreenshot,
-            includeInputImages: inputImageCount > 0,
-            inputImageCount,
-            pageContextFormat: pageContext.format,
-            pageContextIsFiltered: pageContext.isFiltered,
-            pageContextIsTruncated: pageContext.isTruncated,
-            customSystemPrompt,
-            autoSkills,
-            skillToolsEnabled: autoSkills.length > 0
-        }),
+        get systemPrompt() {
+            const autoSkills = getAutoSkillsForCurrentUrl();
+            return buildSystemPrompt({
+                hasSelectedText,
+                includeScreenshot,
+                includeInputImages: inputImageCount > 0,
+                inputImageCount,
+                pageContextFormat: pageContext.format,
+                pageContextIsFiltered: pageContext.isFiltered,
+                pageContextIsTruncated: pageContext.isTruncated,
+                customSystemPrompt,
+                autoSkills,
+                skillToolsEnabled: autoSkills.length > 0
+            });
+        },
         conversationContextText: buildConversationContextText(pageContext, capturedSelectedText),
         contextMode
     };
@@ -8766,7 +8766,6 @@ async function createDialog() {
     let inputContextImageNoticeLevel = 'info';
     // 截圖（直接或標注）是一次性附件：記錄哪些縮圖是截圖，詢問模式下只保留這些，送出後一併清掉
     const screenshotImageKinds = new Map();
-    let skillScreenshotRequested = false;
     let dragEnterDepth = 0;
     let intelliActive = false;
     let intelliIndex = 0;
@@ -10128,8 +10127,6 @@ async function createDialog() {
 
     async function applyCustomCommandExecutionMode(customCommand) {
         const targetMode = normalizeCustomCommandMode(customCommand.mode);
-        // 技能設定「附帶截圖」時，只在這次送出自動截一張，不改變任何會被記住的狀態
-        skillScreenshotRequested = customCommand.screenshotEnabled === true;
 
         const currentAgentMode = await getAgentModeEnabled();
 
@@ -10352,11 +10349,11 @@ async function createDialog() {
     }
 
     async function handleAsk() {
+        let skillScreenshotRequested = snippetState?.screenshotEnabled === true;
         async function resolveSubmissionPayload(rawQuestion, rawImages = [], { allowModeSwitch = true, signal = null } = {}) {
             let question = rawQuestion;
             let displayedQuestion = rawQuestion;
             const inputImageDataUrls = normalizeInputImageDataUrls(rawImages);
-            skillScreenshotRequested = false;
 
             if (question.startsWith('/')) {
                 await ensureSkillsRuntime();
@@ -10470,9 +10467,8 @@ async function createDialog() {
                     }
                     if (allowModeSwitch) {
                         await applyCustomCommandExecutionMode(customCommand);
-                    } else {
-                        skillScreenshotRequested = customCommand.screenshotEnabled === true;
                     }
+                    skillScreenshotRequested ||= customCommand.screenshotEnabled === true;
                     await incrementCustomCommandUsage(customCommand.cmd);
                     // 以技能提示詞取代輸入，展開 ${SELECTED_TEXT} 等保留變數，並套用使用者補充的文字
                     question = customResolution.prompt;
@@ -10491,7 +10487,6 @@ async function createDialog() {
             }
             const screenshotDataUrl = attachedViewportScreenshot
                 || (skillScreenshotRequested && !hasAttachedScreenshot ? await captureViewportScreenshot(signal) : null);
-            skillScreenshotRequested = false;
 
             return {
                 question,
@@ -10817,6 +10812,7 @@ async function createDialog() {
             showVariableLabels: item.showVariableLabels === true,
             builtinValues,
             origin: origin ?? null,
+            screenshotEnabled: item.screenshotEnabled === true,
             executeCustomCommand
         };
         inputWrapper.classList.add('askpage-snippet-active');
@@ -18333,7 +18329,7 @@ async function createDialog() {
                 providerLabel,
                 initialMessages: buildTextProviderMessages(pageConversationContext),
                 compaction: compactionConfig,
-                initialUseTools: agentModeEnabled || hasAutoSkills(),
+                initialUseTools: agentModeEnabled || isLearnModeEnabled(taskContext) || hasAutoSkills(),
                 // 詢問模式的工具只為了技能而開啟，模型不支援工具時退回純聊天
                 allowToolFallback: !agentModeEnabled,
                 signal: taskContext?.signal,
@@ -18600,7 +18596,7 @@ async function createDialog() {
                 providerLabel,
                 initialMessages: buildTextProviderMessages(pageConversationContext),
                 compaction: compactionConfig,
-                initialUseTools: agentModeEnabled || hasAutoSkills(),
+                initialUseTools: agentModeEnabled || isLearnModeEnabled(taskContext) || hasAutoSkills(),
                 // 詢問模式的工具只為了技能而開啟，模型不支援工具時退回純聊天
                 allowToolFallback: !agentModeEnabled,
                 signal: taskContext?.signal,
@@ -18929,7 +18925,7 @@ async function createDialog() {
                 providerLabel: providerLabel,
                 initialMessages: buildTextProviderMessages(pageConversationContext),
                 compaction: compactionConfig,
-                initialUseTools: agentModeEnabled || webSearchEnabled || hasAutoSkills(),
+                initialUseTools: agentModeEnabled || webSearchEnabled || isLearnModeEnabled(taskContext) || hasAutoSkills(),
                 signal: taskContext?.signal,
                 task: taskContext,
                 initialMaxOutputTokens: maxOutputTokens,
@@ -19801,7 +19797,7 @@ async function createDialog() {
             const answer = await runAnthropicToolLoop({
                 providerLabel,
                 initialMessages: messages,
-                initialUseTools: agentModeEnabled || anthropicWebSearchEnabled || hasAutoSkills(),
+                initialUseTools: agentModeEnabled || anthropicWebSearchEnabled || isLearnModeEnabled(taskContext) || hasAutoSkills(),
                 signal: taskContext?.signal,
                 task: taskContext,
                 compaction: compactionConfig,

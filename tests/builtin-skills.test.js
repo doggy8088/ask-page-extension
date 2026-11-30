@@ -231,6 +231,14 @@ async function ask(question) {
     assert.strictEqual(messages[1].text, translate('customCommandTemplateVariablesError', { command: '/stylebot', usage: '/stylebot [site] [what]' }));
     assert.ok(!messages[1].text.includes('Tab'), '錯誤訊息不再要求按 Tab 展開');
 
+    let captures = 0;
+    sandbox.captureViewportScreenshot = async () => { captures++; return null; };
+    sandbox.snippetState = { screenshotEnabled: true, executeCustomCommand: async () => {} };
+    await ask('已填好的技能內容');
+    sandbox.snippetState = null;
+    await ask('下一個一般提問');
+    assert.strictEqual(captures, 1);
+
     // ---------- 語系 ----------
     const removedKeys = ['builtInCommandCopyText', 'commandScreenshot', 'commandAgent', 'enableScreenshot', 'disableScreenshot', 'switchToInquiryMode', 'switchToAgentMode'];
     for (const locale of locales) {
