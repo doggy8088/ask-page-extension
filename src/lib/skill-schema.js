@@ -595,6 +595,15 @@
         };
     }
 
+    // /learn 在 1.0.0 成為內建指令；已存在的自訂技能改用尚未占用的觸發名稱。
+    function migrateLearnCommand(skills, commands) {
+        const legacyLearn = skills.find((skill) => skill.command === '/learn');
+        if (legacyLearn) {
+            legacyLearn.command = makeUniqueSkillName('/learn', commands);
+        }
+        return skills;
+    }
+
     // 丟棄無效項目；觸發名稱重複時只保留第一筆。name 重複時改成加上 -2、-3 等後綴，不丟資料
     // （觸發名稱是使用者看得到的唯一識別，name 由系統維護）。
     function normalizeSkills(list) {
@@ -621,7 +630,7 @@
             seenCommands.add(skill.command);
             skills.push(skill);
         });
-        return skills;
+        return migrateLearnCommand(skills, seenCommands);
     }
 
     // 由 SKILL.md 文字建立技能紀錄；回傳 { skill, error }，error 為錯誤碼。
@@ -722,7 +731,7 @@
                 }
             }));
         });
-        return skills;
+        return migrateLearnCommand(skills, seenCommands);
     }
 
     // ---------- 查詢 ----------

@@ -149,6 +149,18 @@ assert.notStrictEqual(Skills.slugifySkillName('/摘要'), chineseName);
 assert.strictEqual(Skills.makeUniqueSkillName('foo', new Set(['foo', 'foo-2'])), 'foo-3');
 assert.strictEqual(Skills.makeUniqueSkillName('a'.repeat(64), new Set(['a'.repeat(64)])).length, 64);
 
+// /learn 升級前可以自訂，改名時保留既有的 /learn-2。
+{
+    const oldCommands = [{ cmd: '/learn', prompt: 'my prompt' }, { cmd: '/learn-2', prompt: 'second' }];
+    const oldSkills = oldCommands.map(({ cmd, prompt }) => ({ command: cmd, instructions: prompt }));
+    for (const upgraded of [Skills.migrateLegacyCommands(oldCommands), Skills.normalizeSkills(oldSkills)]) {
+        assert.deepStrictEqual(upgraded.map(({ command, instructions }) => [command, instructions]), [
+            ['/learn-3', 'my prompt'], ['/learn-2', 'second']
+        ]);
+        assert.deepStrictEqual(Skills.normalizeSkills(upgraded), upgraded);
+    }
+}
+
 // ---------- normalizeSkills ----------
 {
     const skills = Skills.normalizeSkills([
