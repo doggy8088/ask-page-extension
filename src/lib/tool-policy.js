@@ -21,6 +21,14 @@ const TOOL_RISK_MAP = Object.freeze({
     read_page: TOOL_RISK.READ_ONLY,
     find: TOOL_RISK.READ_ONLY,
     get_page_text: TOOL_RISK.READ_ONLY,
+    // 只回傳使用者自己撰寫的技能本文，不讀取也不改動頁面。
+    load_skill: TOOL_RISK.READ_ONLY,
+    // 只更新 AskPage 對話框自己的進度清單 UI，不讀取也不改動網頁內容。
+    update_todo: TOOL_RISK.READ_ONLY,
+    // /learn 用：讀取本次頁面工作階段的工具軌跡摘要，不讀取也不改動頁面。
+    inspect_learning_context: TOOL_RISK.READ_ONLY,
+    // /learn 用：只在內容腳本記憶體產生技能草稿；真正寫入要等使用者按下「建立技能」。
+    propose_skill: TOOL_RISK.READ_ONLY,
     // 點擊會觸發頁面自身的 click 處理器，可能送出表單或導向外部資源。
     click: TOOL_RISK.EXTERNAL_SIDE_EFFECT,
     // type / select_option / fill_form_fields 雖然只是填值，但實作會派發

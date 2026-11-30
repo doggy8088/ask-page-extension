@@ -391,6 +391,11 @@
       border-color: var(--primary-color);
     }
 
+    input:not([type="checkbox"]):not([type="radio"]):disabled, select:disabled, textarea:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
     .input-error,
     .input-error:hover,
     .input-error:focus {
@@ -506,6 +511,346 @@
       border-radius: 999px;
       font-size: 12px;
       font-weight: 800;
+    }
+
+    .skills-toolbar {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px 20px;
+      flex-wrap: wrap;
+    }
+
+    .skills-toolbar-text {
+      flex: 1 1 360px;
+      min-width: 0;
+    }
+
+    .skills-toolbar-text .card-description {
+      text-wrap: balance;
+    }
+
+    .skills-toolbar-actions {
+      display: flex;
+      gap: 8px;
+      flex: none;
+    }
+
+    .skills-toolbar-actions button {
+      min-width: auto;
+      padding: 8px 16px;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+
+    .skills-group-title {
+      margin: 14px 0 0;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      color: var(--text-secondary);
+    }
+
+    .skills-empty {
+      color: var(--text-secondary);
+      font-size: 14px;
+      padding: 12px 14px;
+      border: 1px dashed rgba(117, 216, 255, 0.24);
+      border-radius: 16px;
+    }
+
+    /* 技能列：開關｜內容｜操作，操作區不參與壓縮，避免按鈕文字被擠成直排 */
+    .skill-row {
+      display: grid;
+      grid-template-columns: 40px minmax(0, 1fr) auto;
+      column-gap: 12px;
+      align-items: center;
+    }
+
+    .skill-toggle-cell {
+      align-self: start;
+      padding-top: 1px;
+    }
+
+    .skill-body {
+      min-width: 0;
+    }
+
+    .skill-title-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 8px;
+      min-width: 0;
+    }
+
+    .skill-title-line .command-name {
+      overflow-wrap: anywhere;
+    }
+
+    .skill-id-label {
+      margin-right: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: rgba(142, 162, 188, 0.75);
+    }
+
+    .skill-id {
+      padding: 0 6px;
+      font-family: var(--font-code);
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--text-secondary);
+      border: 1px dashed rgba(140, 160, 186, 0.4);
+      border-radius: 6px;
+    }
+
+    .skill-desc {
+      margin: 6px 0 0;
+      color: var(--text-secondary);
+      font-size: 14px;
+      line-height: 1.55;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+
+    .skill-url-prefix {
+      margin: 6px 0 0;
+      color: var(--cyan);
+      font-family: var(--font-code);
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .skill-desc.is-expanded {
+      -webkit-line-clamp: unset;
+    }
+
+    .skill-desc-toggle {
+      display: inline-flex;
+      min-width: auto;
+      margin-top: 4px;
+      padding: 0;
+      background: none;
+      border: none;
+      box-shadow: none;
+      color: var(--cyan);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .skill-desc-toggle:hover {
+      text-decoration: underline;
+    }
+
+    .skill-desc-toggle[hidden] {
+      display: none;
+    }
+
+    .skill-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .skill-actions button {
+      white-space: nowrap;
+    }
+
+    .skill-actions:empty {
+      display: none;
+    }
+
+    .skill-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.5;
+      white-space: nowrap;
+    }
+
+    .skill-badge--auto {
+      color: #9fe7ff;
+      background: rgba(117, 216, 255, 0.12);
+      border-color: rgba(117, 216, 255, 0.36);
+    }
+
+    .skill-badge--explicit {
+      color: #c9d6e4;
+      background: rgba(140, 160, 186, 0.12);
+      border-color: rgba(140, 160, 186, 0.34);
+    }
+
+    .skill-badge--disabled {
+      color: #ffb4bd;
+      background: rgba(255, 107, 122, 0.1);
+      border-color: rgba(255, 107, 122, 0.32);
+    }
+
+    .skill-badge--builtin {
+      color: #ffd5ad;
+      background: rgba(255, 154, 74, 0.16);
+      border-color: rgba(255, 154, 74, 0.32);
+    }
+
+    .btn-ghost-danger {
+      background: transparent;
+      color: #ff9aa6;
+      border: 1px solid rgba(255, 107, 122, 0.45);
+      box-shadow: none;
+    }
+
+    .btn-ghost-danger:hover {
+      background: rgba(255, 107, 122, 0.14);
+      border-color: rgba(255, 139, 153, 0.8);
+      transform: translateY(-1px);
+    }
+
+    /* 啟用開關：沿用 checkbox 語意與事件，只改外觀 */
+    input[type="checkbox"].skill-switch {
+      appearance: none;
+      -webkit-appearance: none;
+      position: relative;
+      width: 40px;
+      height: 24px;
+      margin: 0;
+      flex: none;
+      border-radius: 999px;
+      background: rgba(111, 140, 173, 0.3);
+      border: 1px solid rgba(111, 140, 173, 0.55);
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+
+    input[type="checkbox"].skill-switch::before {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #b8c8da;
+      transition: transform 0.18s ease, background 0.18s ease;
+    }
+
+    input[type="checkbox"].skill-switch:checked {
+      background: var(--primary-color);
+      border-color: rgba(107, 181, 255, 0.88);
+    }
+
+    input[type="checkbox"].skill-switch:checked::before {
+      transform: translateX(16px);
+      background: #ffffff;
+    }
+
+    input[type="checkbox"].skill-switch:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* /clear 永遠啟用：維持開啟的配色，只降低飽和度，避免看起來像關閉或壞掉 */
+    input[type="checkbox"].skill-switch:disabled:checked {
+      opacity: 1;
+      background: rgba(22, 135, 255, 0.45);
+      border-color: rgba(107, 181, 255, 0.5);
+    }
+
+    input[type="checkbox"].skill-switch:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 2px;
+    }
+
+    .command-item.is-disabled .command-name,
+    .command-item.is-disabled .skill-id,
+    .command-item.is-disabled .skill-desc {
+      opacity: 0.7;
+    }
+
+    @media (max-width: 720px) {
+      .skill-row {
+        grid-template-columns: 40px minmax(0, 1fr);
+        row-gap: 10px;
+      }
+
+      .skill-actions {
+        grid-column: 2;
+        flex-wrap: wrap;
+      }
+
+      .skill-desc {
+        -webkit-line-clamp: unset;
+      }
+    }
+
+    /* 技能名稱欄位前方固定顯示 /，使用者只需輸入名稱本身 */
+    .command-name-field {
+      position: relative;
+    }
+
+    .command-name-field .command-name-prefix {
+      position: absolute;
+      top: 50%;
+      left: 13px;
+      transform: translateY(-50%);
+      font-family: var(--font-code);
+      font-size: 14px;
+      color: var(--text-secondary);
+      pointer-events: none;
+    }
+
+    .command-name-field input#modalCommandName {
+      width: 100%;
+      padding-left: 26px;
+    }
+
+    /* 技能編輯視窗：空的錯誤訊息不佔位、錯誤欄位聚焦時仍顯示紅框、按鈕列固定在底部 */
+    #commandModal .field-error:empty {
+      min-height: 0;
+      margin-top: 0;
+    }
+
+    #commandModal .input-error,
+    #commandModal .input-error:hover,
+    #commandModal .input-error:focus {
+      border-color: var(--danger-color);
+      box-shadow: 0 0 0 4px rgba(255, 107, 122, 0.14);
+    }
+
+    #commandModal .modal-actions {
+      position: sticky;
+      bottom: -24px;
+      display: flex;
+      gap: 12px;
+      justify-content: flex-end;
+      margin: 24px -24px -24px;
+      padding: 16px 24px 24px;
+      background: rgb(7, 13, 24);
+      border-top: 1px solid var(--border-color);
+    }
+
+    #commandModal .field-error:not(:empty) + small {
+      display: none;
+    }
+
+    .field-warning {
+      display: block;
+      color: #ffd5ad;
+    }
+
+    .field-warning:empty {
+      display: none;
     }
 
     .add-command {
@@ -818,17 +1163,24 @@
         <!-- Custom Commands Tab -->
         <div id="commands-tab" class="tab-pane">
           <div class="card">
-            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;">
-              <div>
+            <div class="card-header skills-toolbar">
+              <div class="skills-toolbar-text">
                 <h2 class="card-title">
                   <span class="icon">⚡</span>
                   <span data-i18n="slashCommandManagement">技能管理</span>
                 </h2>
                 <p class="card-description" style="margin-top: 4px;" data-i18n="slashCommandManagementDescription">管理內建與自訂技能</p>
+                <p class="card-description" style="margin-top: 4px;" data-i18n="skillsIntro">技能採用 Agent Skills 格式（SKILL.md）。「自動調用」的技能由模型依描述自行載入；「僅明確調用」的技能只能輸入 /觸發名稱 執行。</p>
               </div>
-              <button id="addCommand" class="btn-primary" style="margin-top: 0; min-width: auto; padding: 8px 16px; display: flex; align-items: center; gap: 6px; font-weight: bold; font-size: 13px;" type="button">
-                <span aria-hidden="true">➕</span> <span data-i18n="addCustomSlashCommand">新增技能</span>
-              </button>
+              <div class="skills-toolbar-actions">
+                <button id="importSkill" class="btn-secondary" type="button">
+                  <span aria-hidden="true">📥</span> <span data-i18n="importSkill">匯入 SKILL.md</span>
+                </button>
+                <input type="file" id="importSkillFile" accept=".md,.markdown,text/markdown" style="display: none;">
+                <button id="addCommand" class="btn-primary" type="button">
+                  <span aria-hidden="true">➕</span> <span data-i18n="addCustomSlashCommand">新增技能</span>
+                </button>
+              </div>
             </div>
 
             <div class="commands-list" id="commandsList">
@@ -946,6 +1298,36 @@
 
           <div class="card">
             <div class="card-header">
+              <h2 class="card-title">
+                <span class="icon">🗜️</span>
+                <span data-i18n="autoCompactionTitle">自動上下文壓縮</span>
+              </h2>
+              <p class="card-description" data-i18n="autoCompactionDescription">當對話與工具結果接近模型上下文上限時自動摘要壓縮，同時適用於代理模式與詢問模式。</p>
+            </div>
+
+            <div class="form-group">
+              <label for="autoCompactionEnabled">
+                <input type="checkbox" id="autoCompactionEnabled" checked aria-describedby="autoCompactionEnabledHelp" />
+                <span data-i18n="autoCompactionEnabledLabel">啟用自動上下文壓縮</span>
+              </label>
+              <small id="autoCompactionEnabledHelp" style="color: var(--text-secondary);" data-i18n="autoCompactionEnabledHelp">啟用後，系統會在接近上限時自動壓縮對話，並在超過模型上下文上限時自動縮減重試。關閉後，超限時會直接顯示 API 錯誤。變更會自動儲存，於下次任務生效。</small>
+            </div>
+
+            <div class="form-group">
+              <label for="autoCompactionThresholdPercent" data-i18n="autoCompactionThresholdLabel">觸發壓縮比例（%）</label>
+              <input type="number" id="autoCompactionThresholdPercent" min="50" max="95" step="5" value="80" aria-describedby="autoCompactionThresholdHelp" />
+              <small id="autoCompactionThresholdHelp" style="color: var(--text-secondary);" data-i18n="autoCompactionThresholdHelp">達到模型 Context Window 的此百分比時自動觸發壓縮（50～95%，預設 80%）。數值越低越早壓縮、越省 Token，但較早期的對話細節也會較早轉為摘要。變更會自動儲存，於下次任務生效。</small>
+            </div>
+
+            <div class="form-group">
+              <label for="autoCompactionMaxTriggerTokens" data-i18n="autoCompactionMaxTriggerTokensLabel">觸發壓縮 Token 上限（選填）</label>
+              <input type="number" id="autoCompactionMaxTriggerTokens" min="8000" max="2000000" step="10000" value="" data-i18n-placeholder="autoCompactionMaxTriggerTokensPlaceholder" placeholder="留空表示不額外限制" aria-describedby="autoCompactionMaxTriggerTokensHelp" />
+              <small id="autoCompactionMaxTriggerTokensHelp" style="color: var(--text-secondary);" data-i18n="autoCompactionMaxTriggerTokensHelp">選填（8000～2000000，留空表示不限制）。實際觸發門檻會取「比例門檻」與「此上限」兩者較小值，適合為 1M 大視窗模型設定提早壓縮點（例如 150000）以控制費用與回應速度。變更會自動儲存，於下次任務生效。</small>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
               <h2 class="card-title" data-i18n="debugTitle">偵錯模式</h2>
               <p class="card-description" data-i18n="debugDescription">記錄目前分頁的任務、工具執行與錯誤，供後續排查問題。</p>
             </div>
@@ -980,15 +1362,46 @@
 
       <div class="form-group">
         <label for="modalCommandName" data-i18n="commandName">技能名稱</label>
-        <input id="modalCommandName" type="text" data-i18n-placeholder="commandNamePlaceholder" placeholder="例如：/help" pattern="^/[a-zA-Z0-9_\-]+$" aria-describedby="modalCommandNameError">
+        <div class="command-name-field">
+          <span class="command-name-prefix" aria-hidden="true">/</span>
+          <input id="modalCommandName" type="text" data-i18n-placeholder="commandNamePlaceholder" placeholder="例如：translate" aria-describedby="modalCommandNameError" autocomplete="off" spellcheck="false">
+        </div>
         <small id="modalCommandNameError" class="field-error"></small>
-        <small style="color: var(--text-secondary);" data-i18n="commandNameHelp">技能名稱必須以 / 開頭，只能包含字母、數字、底線和連字符</small>
+        <small style="color: var(--text-secondary);" data-i18n="commandNameHelp">在對話框輸入「/技能名稱」即可執行，這裡不用輸入 /。可使用中文，只能包含文字、數字、底線和連字號。</small>
+      </div>
+
+      <div class="form-group skill-only-field">
+        <label for="modalSkillDescription" data-i18n="skillDescriptionLabel">描述</label>
+        <textarea id="modalSkillDescription" rows="3" maxlength="1024" data-i18n-placeholder="skillDescriptionPlaceholder" placeholder="說明技能做什麼、何時使用，例如：將文字翻譯成自然的英文。當使用者要求翻譯成英文時使用。" aria-describedby="modalSkillDescriptionError" style="min-height: 72px;"></textarea>
+        <small id="modalSkillDescriptionError" class="field-error"></small>
+        <small style="color: var(--text-secondary);" data-i18n="skillDescriptionHelp">自動調用時，模型依這段描述判斷是否載入此技能。</small>
+      </div>
+
+      <div class="form-group skill-only-field">
+        <label for="modalSkillUrlPrefix" data-i18n="skillUrlPrefixLabel">URL 前綴（選填）</label>
+        <input id="modalSkillUrlPrefix" type="text" maxlength="2048" data-i18n-placeholder="skillUrlPrefixPlaceholder" placeholder="例如：https://github.com/" aria-describedby="modalSkillUrlPrefixError modalSkillUrlPrefixHelp" autocomplete="off" spellcheck="false">
+        <small id="modalSkillUrlPrefixError" class="field-error"></small>
+        <small id="modalSkillUrlPrefixHelp" style="color: var(--text-secondary);" data-i18n="skillUrlPrefixHelp">留空表示所有網站都會顯示此技能。填入完整網址後，只有網址以此開頭時才會出現在 / 選單，也才會被自動載入。</small>
+      </div>
+
+      <div class="form-group skill-only-field">
+        <div style="font-weight: 600; margin-bottom: 10px;" data-i18n="skillInvocationLabel">調用方式</div>
+        <label style="display: inline-flex; align-items: center; gap: 6px; margin-right: 16px;">
+          <input type="radio" name="modalSkillInvocation" id="modalSkillInvocationAuto" value="auto" checked>
+          <span data-i18n="skillInvocationAuto">自動調用</span>
+        </label>
+        <label style="display: inline-flex; align-items: center; gap: 6px;">
+          <input type="radio" name="modalSkillInvocation" id="modalSkillInvocationExplicit" value="explicit">
+          <span data-i18n="skillInvocationExplicit">僅明確調用</span>
+        </label>
+        <small style="display: block; color: var(--text-secondary); margin-top: 8px;" data-i18n="skillInvocationHelp">自動調用：模型依描述自行載入，也可輸入 /觸發名稱 執行。僅明確調用：不會出現在模型的技能清單中，只能輸入 /觸發名稱 執行。</small>
       </div>
 
       <div class="form-group">
         <label for="modalCommandPrompt" data-i18n="promptContent">提示內容</label>
         <textarea id="modalCommandPrompt" data-i18n-placeholder="promptContentPlaceholder" aria-describedby="modalCommandPromptError modalCommandPromptHelp modalCommandPromptBuiltinHelp" placeholder="請輸入執行此技能時要傳送給 AI 的提示內容。使用 ${變數名} 產生填空，例如：Hi, I'm ${name} from ${country:TW}。"></textarea>
         <small id="modalCommandPromptError" class="field-error"></small>
+        <small id="modalSkillInstructionsWarning" class="field-warning"></small>
         <small id="modalCommandPromptHelp" style="color: var(--text-secondary);" data-i18n="promptContentHelp">在提示內容中以 ${變數名} 產生填空，使用者執行技能後可逐一填寫；用 ${變數名:預設值} 設預設值。同名變數會同步填寫，最多只能有一組預設值。</small>
         <small id="modalCommandPromptBuiltinHelp" style="color: var(--text-secondary);" data-i18n="promptContentBuiltinVariablesHelp">${SELECTED_TEXT} 是內建變數，執行時自動替換成開啟對話框時選取的文字，不會變成填空欄位；可用 ${SELECTED_TEXT:備用文字} 在沒有選取文字時改用備用文字。</small>
       </div>
@@ -999,6 +1412,14 @@
           <span data-i18n="showVariableLabels">展開提示詞時顯示變數名稱</span>
         </label>
         <small style="color: var(--text-secondary);" data-i18n="showVariableLabelsHelp">未勾選時，未填寫的變數只會以空白提示顯示變數名稱，一旦輸入內容就會消失；勾選後則會持續顯示「變數名稱：」的標籤。</small>
+      </div>
+
+      <div class="form-group">
+        <label for="modalCommandAutoSubmit">
+          <input type="checkbox" id="modalCommandAutoSubmit" />
+          <span data-i18n="autoSubmitSkill">自動完成或點擊選單時直接送出</span>
+        </label>
+        <small style="color: var(--text-secondary);" data-i18n="autoSubmitSkillHelp">勾選後，在技能選單按 Tab 自動完成或以滑鼠點擊時，會直接送出提示詞（預設僅補上技能名稱）。提示詞中有使用填空變數時無法啟用此選項。</small>
       </div>
 
       <div class="form-group">
@@ -1021,12 +1442,12 @@
       <div class="form-group">
         <label for="modalCommandScreenshotEnabled">
           <input type="checkbox" id="modalCommandScreenshotEnabled" />
-          <span data-i18n="enableScreenshotMode">啟用截圖模式</span>
+          <span data-i18n="enableScreenshotMode">附帶截圖</span>
         </label>
-        <small style="color: var(--text-secondary);" data-i18n="enableScreenshotModeHelp">執行技能時會自動套用截圖模式。</small>
+        <small style="color: var(--text-secondary);" data-i18n="enableScreenshotModeHelp">執行技能時，會自動附帶一張目前畫面的截圖（只套用在這一次）。</small>
       </div>
 
-      <div style="display: flex; gap: 12px; justify-content: flex-end; margin-top: 24px;">
+      <div class="modal-actions">
         <button id="modalCancel" class="btn-secondary" data-i18n="cancel">取消</button>
         <button id="modalSave" class="btn-primary" data-i18n="save">儲存</button>
       </div>
@@ -1346,6 +1767,8 @@
   <script src="i18n.js"></script>
   <script src="endpoint-utils.js"></script>
   <script src="agent-glow.js"></script>
+  <script src="lib/skill-schema.js"></script>
+  <script src="lib/context-compaction.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

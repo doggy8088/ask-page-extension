@@ -11,14 +11,13 @@
 
 ### 1. 內建斜線指令
 
-以下四個指令是程式內建、固定存在的指令：
+以下三個指令是程式內建、固定存在的指令（原本的 `/screenshot`、`/agent` 已移除，改用對話框的截圖按鈕與模式切換按鈕）：
 
 | 指令 | 說明 | 是否送到 LLM | 備註 |
 | --- | --- | --- | --- |
-| `/clear` | 清除提問歷史紀錄 | 否 | 會清掉目前對話狀態與歷史 |
-| `/summary` | 總結本頁內容 | 是 | 實際會展開成摘要提示詞送給模型 |
-| `/screenshot` | 切換截圖功能狀態 | 否 | 影響提問時是否自動附帶目前可視範圍截圖；啟用時會立即測試一次截圖 |
-| `/agent` | 切換詢問模式 / 代理模式 | 否 | 詢問模式只做內容問答；代理模式預設改用帶 ref 的精簡 Accessibility 快照並允許工具調用（可在設定頁切回完整 HTML） |
+| `/clear` | 清除提問歷史紀錄 | 否 | 會清掉目前對話狀態、歷史與 `/learn` 的工具軌跡 |
+| `/summary` | 總結本頁內容 | 是 | 實際會展開成摘要提示詞送給模型；可在技能管理頁停用 |
+| `/learn` | 從這次工作階段學習並建立技能 | 是 | 實際會展開成「檢視軌跡」提示詞送給模型；沒有軌跡時直接回覆、不呼叫模型 |
 
 ### 2. 自訂斜線指令
 
@@ -90,6 +89,55 @@ Ollama Cloud 另有可選的 `web_search` 工具。使用者在 Ollama Cloud pro
 - **執行方式**：不同於 Ollama Cloud 的 `web_search`，這個工具由 Anthropic 伺服器執行，內容腳本不會另外呼叫搜尋 API；搜尋次數依 Anthropic 的計價方式收費
 - **回應處理**：AskPage 會保留 `server_tool_use`、`web_search_tool_result`、`citations`、`encrypted_content` 與 `encrypted_index`，並在回覆末尾列出參考來源；遇到 `pause_turn` 時會原樣送回 assistant 內容續跑
 - **與頁面工具併用**：代理模式會同時帶上頁面工具與原生搜尋工具；若模型在同一輪同時呼叫兩者，AskPage 會先執行頁面工具，再帶著相同工具定義續跑搜尋
+
+### 0-2. `load_skill`
+
+- **用途**：載入使用者建立的「自動調用」技能本文（Agent Skills 漸進揭露的第二層），詳見 [Agent Skills 技能格式說明](AGENT_SKILLS.md)
+- **適用模式**：詢問模式與代理模式；只有在至少一個啟用中的自動技能時才會送出此工具
+- **風險分類**：`read-only`
+- **參數**：
+
+| 參數 | 型別 | 說明 |
+| --- | --- | --- |
+| `name` | `string` | 必填，系統提示 Available skills 清單中的技能 `name`（不是 `/技能名稱`） |
+
+僅明確調用或已停用的技能一律拒絕載入。詢問模式下模型若呼叫其他頁面工具，AskPage 會直接拒絕而不執行。
+
+### 0-3. `inspect_learning_context`
+
+- **用途**：讀取目前頁面工作階段的工具呼叫軌跡。`scope="overview"` 回傳各任務的失敗摘要（呼叫數、失敗數、被治理層阻擋數、因中止而略過數、沒有對應結果的孤兒呼叫、重複呼叫與錯誤訊息）；`scope="task"` 回傳單一任務逐筆的工具呼叫與結果
+- **適用模式**：只在 `/learn` 回合送出。其他回合這兩個學習工具不會出現在工具清單中
+- **風險分類**：`read-only`
+- **參數**：
+
+| 參數 | 型別 | 說明 |
+| --- | --- | --- |
+| `scope` | `string` | 必填，`overview`（預設）或 `task` |
+| `task_id` | `integer` | `scope="task"` 時必填 |
+| `cursor` | `string` | 上一頁回傳的 `nextCursor`，用於續讀 |
+| `limit` | `integer` | 本頁最多幾筆事件，預設 12，最大 30 |
+
+回傳的 `data.payload` 是緊湊 JSON 字串（不縮排、不含換行），避免被工具結果格式化流程二次序列化撐大。內容有界：`truncated=true` 時用 `nextCursor` 續讀。沒有任何軌跡時回傳 `success: false`，不會編造內容。
+
+### 0-4. `propose_skill`
+
+- **用途**：提出一份 Agent Skill 草稿給使用者確認。**不會寫入技能管理**：草稿只放在內容腳本記憶體，等使用者按下草稿卡的「建立技能」才建立
+- **適用模式**：只在 `/learn` 回合送出
+- **風險分類**：`read-only`（不寫入任何儲存空間）
+- **參數**：
+
+| 參數 | 型別 | 說明 |
+| --- | --- | --- |
+| `name` | `string` | 必填，kebab-case 名稱，例如 `fill-checkout-form` |
+| `command` | `string` | 觸發名稱，省略時由 `name` 推導為 `/name` |
+| `description` | `string` | 必填，一句話說明做什麼、何時該用 |
+| `instructions` | `string` | 必填，`SKILL.md` 的 Markdown 本文 |
+| `mode` | `string` | `agent`（預設）或 `inquiry` |
+| `invocation` | `string` | `auto`（預設）或 `explicit` |
+| `url_prefix` | `string` | 只有站點特定時才填，留空表示所有網站 |
+| `evidence` | `array` | 必填，至少一筆，格式為 `{ task_id, round, reason }` |
+
+驗證失敗（觸發名稱是保留指令如 `/learn`、與既有技能撞名或撞觸發名稱、`evidence` 指向不存在的任務、本文過長等）會回傳 `success: false` 與具體的 `errors`，修正後可重新呼叫。同一個 `/learn` 回合只需要呼叫一次。
 
 ### 1. `get_page_metadata`
 

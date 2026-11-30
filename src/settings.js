@@ -172,6 +172,12 @@ function getProviderDisplayName(provider) {
         : providerName;
 }
 
+// 設定頁清單依顯示名稱升冪排列；只排序副本，不改動儲存的 PROVIDERS 順序。
+function sortProvidersByDisplayName(providerList) {
+    return [...providerList].sort((a, b) => getProviderDisplayName(a)
+        .localeCompare(getProviderDisplayName(b), undefined, { numeric: true, sensitivity: 'base' }));
+}
+
 const GEMINI_KEY_TIERS_STORAGE = 'GEMINI_KEY_TIERS';
 const GEMINI_INTERACTIONS_PROBE_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const GEMINI_INTERACTIONS_API_REVISION = '2026-05-20';
@@ -239,6 +245,45 @@ async function setCachedGeminiApiKeyTier(apiKey = '', tier = '') {
     await chrome.storage.local.set({ [GEMINI_KEY_TIERS_STORAGE]: nextTiers });
 }
 
+async function saveDiscoveredModelContextWindows(providerType = '', rawModels = []) {
+    const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+    if (!compactor || !Array.isArray(rawModels) || !rawModels.length) {
+        return;
+    }
+    if (typeof chrome === 'undefined' || !chrome?.storage?.local?.get || !chrome?.storage?.local?.set) {
+        return;
+    }
+
+    const discovered = {};
+    for (const entry of rawModels) {
+        if (!entry || typeof entry !== 'object') {
+            continue;
+        }
+        const rawModelName = entry.id || entry.name || '';
+        const cacheKey = compactor.buildContextWindowCacheKey(providerType, rawModelName);
+        const contextWindow = compactor.extractContextWindowFromModelEntry(providerType, entry);
+        if (cacheKey && contextWindow) {
+            discovered[cacheKey] = contextWindow;
+        }
+    }
+
+    if (!Object.keys(discovered).length) {
+        return;
+    }
+
+    try {
+        const storageKey = compactor.MODEL_CONTEXT_WINDOWS_STORAGE;
+        const result = await chrome.storage.local.get([storageKey]);
+        const existing = result?.[storageKey];
+        const nextLimits = existing && typeof existing === 'object' && !Array.isArray(existing)
+            ? { ...existing, ...discovered }
+            : discovered;
+        await chrome.storage.local.set({ [storageKey]: nextLimits });
+    } catch (storageError) {
+        console.warn('[AskPage] Failed to cache model context windows:', storageError);
+    }
+}
+
 async function probeGeminiApiKeyTier(apiKey = '', options = {}) {
     const { forceRefresh = false, fetchImpl = typeof fetch === 'function' ? fetch : null } = options;
     const trimmed = String(apiKey || '').trim();
@@ -303,11 +348,16 @@ async function probeGeminiApiKeyTier(apiKey = '', options = {}) {
 let resetButton, exportButton, importButton, importFileInput, statusDiv, appVersionSpan;
 let localePreferenceSelect;
 let commandsList, addCommandBtn, commandModal, modalTitle, modalCommandName, modalCommandPrompt;
-let modalCommandModeAgent, modalCommandModeInquiry, modalCommandModeUnspecified, modalCommandScreenshotEnabled, modalCommandShowVariableLabels;
+let modalCommandModeAgent, modalCommandModeInquiry, modalCommandModeUnspecified, modalCommandScreenshotEnabled, modalCommandShowVariableLabels, modalCommandAutoSubmit;
 let modalSave, modalCancel, modalCommandNameError, modalCommandPromptError;
+let modalSkillDescription, modalSkillDescriptionError;
+let modalSkillUrlPrefix, modalSkillUrlPrefixError;
+let modalSkillInvocationAuto, modalSkillInvocationExplicit, modalSkillInstructionsWarning;
+let importSkillBtn, importSkillFileInput;
 let customSystemPromptTextarea, customSystemPromptCount;
 let agentGlowEffectEnabledCheckbox;
 let toolCallMaxRoundsInput, readPageDefaultMaxCharsInput, toolResultMaxCharsInput;
+let autoCompactionEnabledCheckbox, autoCompactionThresholdPercentInput, autoCompactionMaxTriggerTokensInput;
 let agentContextFormatSelect, agentSnapshotTokenBudgetInput;
 
 // Multi-provider UI elements
@@ -332,8 +382,12 @@ let activeModel = '';
 
 // Storage keys
 const CUSTOM_COMMANDS_STORAGE = 'CUSTOM_COMMANDS';
+const ASKPAGE_SKILLS_STORAGE = 'ASKPAGE_SKILLS';
+const CUSTOM_COMMAND_USAGE_STORAGE = 'CUSTOM_COMMAND_USAGE';
+const CUSTOM_SUMMARY_ENABLED_STORAGE = 'CUSTOM_SUMMARY_ENABLED';
 const CUSTOM_SUMMARY_PROMPT_STORAGE = 'CUSTOM_SUMMARY_PROMPT';
 const CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE = 'CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS';
+const CUSTOM_SUMMARY_AUTO_SUBMIT_STORAGE = 'CUSTOM_SUMMARY_AUTO_SUBMIT';
 const CUSTOM_SYSTEM_PROMPT_STORAGE = 'CUSTOM_SYSTEM_PROMPT';
 const LAST_ACTIVE_TAB_STORAGE = 'LAST_ACTIVE_TAB';
 const PENDING_OPTIONS_TAB_STORAGE = 'PENDING_OPTIONS_TAB';
@@ -353,6 +407,17 @@ const TOOL_RESULT_MAX_CHARS_STORAGE = 'TOOL_RESULT_MAX_CHARS';
 const DEFAULT_TOOL_RESULT_MAX_CHARS = 6000;
 const MIN_TOOL_RESULT_MAX_CHARS = 1000;
 const MAX_TOOL_RESULT_MAX_CHARS = 200000;
+const AUTO_COMPACTION_ENABLED_STORAGE = (typeof AskPageContextCompaction !== 'undefined' && AskPageContextCompaction.AUTO_COMPACTION_ENABLED_STORAGE)
+    || 'AUTO_COMPACTION_ENABLED';
+const AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE = (typeof AskPageContextCompaction !== 'undefined' && AskPageContextCompaction.AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE)
+    || 'AUTO_COMPACTION_THRESHOLD_PERCENT';
+const AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE = (typeof AskPageContextCompaction !== 'undefined' && AskPageContextCompaction.AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE)
+    || 'AUTO_COMPACTION_MAX_TRIGGER_TOKENS';
+const DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT = 80;
+const MIN_AUTO_COMPACTION_THRESHOLD_PERCENT = 50;
+const MAX_AUTO_COMPACTION_THRESHOLD_PERCENT = 95;
+const MIN_AUTO_COMPACTION_MAX_TRIGGER_TOKENS = 8000;
+const MAX_AUTO_COMPACTION_MAX_TRIGGER_TOKENS = 2000000;
 
 function normalizeToolCallMaxRounds(value) {
     const numericValue = Number(value);
@@ -386,25 +451,123 @@ function normalizeToolResultMaxChars(value) {
     return normalizeBoundedIntegerSetting(value, DEFAULT_TOOL_RESULT_MAX_CHARS, MIN_TOOL_RESULT_MAX_CHARS, MAX_TOOL_RESULT_MAX_CHARS);
 }
 
+function normalizeAutoCompactionEnabled(value) {
+    if (typeof AskPageContextCompaction !== 'undefined' && typeof AskPageContextCompaction.normalizeAutoCompactionEnabled === 'function') {
+        return AskPageContextCompaction.normalizeAutoCompactionEnabled(value);
+    }
+    return value !== false;
+}
+
+function normalizeAutoCompactionThresholdPercent(value) {
+    if (typeof AskPageContextCompaction !== 'undefined' && typeof AskPageContextCompaction.normalizeAutoCompactionThresholdPercent === 'function') {
+        return AskPageContextCompaction.normalizeAutoCompactionThresholdPercent(value);
+    }
+    if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+        return DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT;
+    }
+    const numericValue = Number(value);
+    if (!Number.isFinite(numericValue)) {
+        return DEFAULT_AUTO_COMPACTION_THRESHOLD_PERCENT;
+    }
+    return Math.max(
+        MIN_AUTO_COMPACTION_THRESHOLD_PERCENT,
+        Math.min(MAX_AUTO_COMPACTION_THRESHOLD_PERCENT, Math.round(numericValue))
+    );
+}
+
+function normalizeAutoCompactionMaxTriggerTokens(value) {
+    if (typeof AskPageContextCompaction !== 'undefined' && typeof AskPageContextCompaction.normalizeAutoCompactionMaxTriggerTokens === 'function') {
+        return AskPageContextCompaction.normalizeAutoCompactionMaxTriggerTokens(value);
+    }
+    if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+        return null;
+    }
+    const numericValue = Number(value);
+    if (!Number.isFinite(numericValue) || numericValue <= 0) {
+        return null;
+    }
+    return Math.max(
+        MIN_AUTO_COMPACTION_MAX_TRIGGER_TOKENS,
+        Math.min(MAX_AUTO_COMPACTION_MAX_TRIGGER_TOKENS, Math.round(numericValue))
+    );
+}
+
+function syncAutoCompactionInputsDisabled() {
+    const disabled = Boolean(autoCompactionEnabledCheckbox && !autoCompactionEnabledCheckbox.checked);
+    if (autoCompactionThresholdPercentInput) {
+        autoCompactionThresholdPercentInput.disabled = disabled;
+    }
+    if (autoCompactionMaxTriggerTokensInput) {
+        autoCompactionMaxTriggerTokensInput.disabled = disabled;
+    }
+}
+
 const CUSTOM_COMMAND_MODE_AGENT = 'agent';
 const CUSTOM_COMMAND_MODE_INQUIRY = 'inquiry';
 const CUSTOM_COMMAND_MODE_UNSPECIFIED = 'unspecified';
 const DEFAULT_CUSTOM_COMMAND_MODE = CUSTOM_COMMAND_MODE_UNSPECIFIED;
 const CUSTOM_COMMAND_PREVIEW_LENGTH = 50;
 
-// Built-in commands that cannot be deleted or modified
+// 內建技能：不進 ASKPAGE_SKILLS、不可刪除；/clear 沒有停用開關，/summary 可停用
 const BUILT_IN_COMMANDS = [
     { cmd: '/clear', descKey: 'commandClearHistory', builtin: true },
-    { cmd: '/summary', descKey: 'commandSummaryPage', builtin: true, editable: true },
-    { cmd: '/screenshot', descKey: 'commandScreenshot', builtin: true },
-    { cmd: '/agent', descKey: 'commandAgent', builtin: true }
+    { cmd: '/summary', descKey: 'commandSummaryPage', builtin: true, editable: true, toggleable: true, enabled: true },
+    { cmd: '/learn', descKey: 'commandLearnSkills', builtin: true }
 ];
+
+const SKILL_COMMAND_ERROR_KEYS = {
+    'required': 'commandNameRequired',
+    'missing-slash': 'commandNameInvalid',
+    'too-long': 'commandNameTooLong',
+    'invalid': 'commandNameInvalid',
+    'reserved': 'commandNameBuiltinDuplicate'
+};
+const SKILL_DESCRIPTION_ERROR_KEYS = {
+    'required': 'skillDescriptionRequired',
+    'too-long': 'skillDescriptionTooLong'
+};
+const SKILL_URL_PREFIX_ERROR_KEYS = {
+    'too-long': 'skillUrlPrefixTooLong',
+    'invalid': 'skillUrlPrefixInvalid'
+};
+
+// 技能編輯表單驗證：回傳各欄位的 locale key，空字串代表合法。
+// 技能名稱欄位不需要輸入 /（輸入了也接受）；editingName 為正在編輯的技能 name，比對重複時排除自己。
+function getSkillFieldErrors(fields, skills, editingName = '') {
+    const others = (Array.isArray(skills) ? skills : []).filter((skill) => skill.name !== editingName);
+    const command = AskPageSkills.normalizeSkillCommand(fields.command);
+    const errors = { command: '', description: '', urlPrefix: '' };
+
+    const commandError = AskPageSkills.validateSkillCommand(command);
+    if (commandError) {
+        errors.command = SKILL_COMMAND_ERROR_KEYS[commandError];
+    } else if (others.some((skill) => skill.command === command)) {
+        errors.command = 'commandNameCustomDuplicate';
+    }
+
+    const descriptionError = AskPageSkills.validateSkillDescription(fields.description);
+    if (descriptionError) {
+        errors.description = SKILL_DESCRIPTION_ERROR_KEYS[descriptionError];
+    }
+
+    const urlPrefixError = AskPageSkills.validateSkillUrlPrefix(fields.urlPrefix);
+    if (urlPrefixError) {
+        errors.urlPrefix = SKILL_URL_PREFIX_ERROR_KEYS[urlPrefixError];
+    }
+    return errors;
+}
+
+// 啟用開關只改這一筆的 enabled。
+function setSkillEnabled(skills, name, enabled) {
+    return skills.map((skill) => (skill.name === name ? { ...skill, enabled: enabled === true } : skill));
+}
 
 const PREDEFINED_MODELS = {
     gemini: [
         'gemini-4-carbon',
         'gemini-4-argon',
         'gemini-4-hydrogen',
+        'gemini-4-neon',
         'gemini-3.8-flash',
         'gemini-3.6-flash',
         'gemini-3.5-flash-lite',
@@ -485,7 +648,7 @@ const PREDEFINED_MODELS = {
 
 // Current edit state
 let currentEditingCommand = null;
-let customCommands = [];
+let skills = [];
 let statusMessageSource = null;
 
 // Load the saved settings when the page loads
@@ -598,6 +761,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     modalCommandModeUnspecified = document.getElementById('modalCommandModeUnspecified');
     modalCommandScreenshotEnabled = document.getElementById('modalCommandScreenshotEnabled');
     modalCommandShowVariableLabels = document.getElementById('modalCommandShowVariableLabels');
+    modalCommandAutoSubmit = document.getElementById('modalCommandAutoSubmit');
+    modalSkillDescription = document.getElementById('modalSkillDescription');
+    modalSkillDescriptionError = document.getElementById('modalSkillDescriptionError');
+    modalSkillUrlPrefix = document.getElementById('modalSkillUrlPrefix');
+    modalSkillUrlPrefixError = document.getElementById('modalSkillUrlPrefixError');
+    modalSkillInvocationAuto = document.getElementById('modalSkillInvocationAuto');
+    modalSkillInvocationExplicit = document.getElementById('modalSkillInvocationExplicit');
+    modalSkillInstructionsWarning = document.getElementById('modalSkillInstructionsWarning');
+    importSkillBtn = document.getElementById('importSkill');
+    importSkillFileInput = document.getElementById('importSkillFile');
     modalSave = document.getElementById('modalSave');
     modalCancel = document.getElementById('modalCancel');
     customSystemPromptTextarea = document.getElementById('customSystemPrompt');
@@ -605,6 +778,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     toolCallMaxRoundsInput = document.getElementById('toolCallMaxRounds');
     readPageDefaultMaxCharsInput = document.getElementById('readPageDefaultMaxChars');
     toolResultMaxCharsInput = document.getElementById('toolResultMaxChars');
+    autoCompactionEnabledCheckbox = document.getElementById('autoCompactionEnabled');
+    autoCompactionThresholdPercentInput = document.getElementById('autoCompactionThresholdPercent');
+    autoCompactionMaxTriggerTokensInput = document.getElementById('autoCompactionMaxTriggerTokens');
     agentGlowEffectEnabledCheckbox = document.getElementById('agentGlowEffectEnabled');
     agentContextFormatSelect = document.getElementById('agentContextFormat');
     agentSnapshotTokenBudgetInput = document.getElementById('agentSnapshotTokenBudget');
@@ -683,6 +859,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             tabPanes.forEach(pane => pane.classList.remove('active'));
             document.getElementById(`${targetTab}-tab`).classList.add('active');
 
+            if (targetTab === 'commands') {
+                scheduleSkillDescriptionToggleUpdate();
+            }
+
             // Save active tab
             chrome.storage.local.set({ [LAST_ACTIVE_TAB_STORAGE]: targetTab });
         });
@@ -700,7 +880,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     modalCommandPrompt.addEventListener('input', () => {
         validateCommandPromptInput({ showEmptyError: false });
+        updateSkillInstructionsWarning();
+        updateModalAutoSubmitState();
     });
+    modalSkillDescription.addEventListener('input', () => {
+        validateSkillDescriptionInput({ showEmptyError: false });
+        updateSkillInstructionsWarning();
+    });
+    modalSkillUrlPrefix.addEventListener('input', () => {
+        validateSkillUrlPrefixInput();
+    });
+    [modalSkillInvocationAuto, modalSkillInvocationExplicit].forEach((radio) => {
+        radio.addEventListener('change', updateSkillInstructionsWarning);
+    });
+    importSkillBtn.addEventListener('click', () => importSkillFileInput.click());
+    importSkillFileInput.addEventListener('change', handleSkillImport);
     let promptSaveTimeout;
     customSystemPromptTextarea.addEventListener('input', () => {
         updateCustomSystemPromptCount();
@@ -734,6 +928,39 @@ document.addEventListener('DOMContentLoaded', async () => {
             const maxChars = normalizeToolResultMaxChars(toolResultMaxCharsInput.value);
             toolResultMaxCharsInput.value = String(maxChars);
             await chrome.storage.local.set({ [TOOL_RESULT_MAX_CHARS_STORAGE]: maxChars });
+            showLocalizedStatus('settingsAutoSaved', undefined, 'success');
+        });
+    }
+
+    if (autoCompactionEnabledCheckbox) {
+        autoCompactionEnabledCheckbox.addEventListener('change', async () => {
+            syncAutoCompactionInputsDisabled();
+            await chrome.storage.local.set({
+                [AUTO_COMPACTION_ENABLED_STORAGE]: autoCompactionEnabledCheckbox.checked
+            });
+            showLocalizedStatus('settingsAutoSaved', undefined, 'success');
+        });
+    }
+
+    if (autoCompactionThresholdPercentInput) {
+        autoCompactionThresholdPercentInput.addEventListener('change', async () => {
+            const percent = normalizeAutoCompactionThresholdPercent(autoCompactionThresholdPercentInput.value);
+            autoCompactionThresholdPercentInput.value = String(percent);
+            await chrome.storage.local.set({ [AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE]: percent });
+            showLocalizedStatus('settingsAutoSaved', undefined, 'success');
+        });
+    }
+
+    if (autoCompactionMaxTriggerTokensInput) {
+        autoCompactionMaxTriggerTokensInput.addEventListener('change', async () => {
+            const cap = normalizeAutoCompactionMaxTriggerTokens(autoCompactionMaxTriggerTokensInput.value);
+            if (cap === null) {
+                autoCompactionMaxTriggerTokensInput.value = '';
+                await chrome.storage.local.remove(AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE);
+            } else {
+                autoCompactionMaxTriggerTokensInput.value = String(cap);
+                await chrome.storage.local.set({ [AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE]: cap });
+            }
             showLocalizedStatus('settingsAutoSaved', undefined, 'success');
         });
     }
@@ -990,6 +1217,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                     throw new Error('Invalid API endpoint in imported settings');
                 }
 
+                // 舊版備份只有 CUSTOM_COMMANDS：轉成技能，否則已存在的 ASKPAGE_SKILLS 會讓舊資料被忽略
+                if (Array.isArray(settings[CUSTOM_COMMANDS_STORAGE]) && !Array.isArray(settings[ASKPAGE_SKILLS_STORAGE])) {
+                    settings[ASKPAGE_SKILLS_STORAGE] = AskPageSkills.migrateLegacyCommands(settings[CUSTOM_COMMANDS_STORAGE]);
+                }
+
                 if (Object.prototype.hasOwnProperty.call(settings, 'ASKPAGE_UI_LOCALE')) {
                     settings.ASKPAGE_UI_LOCALE = window.AskPageI18n?.normalizePreference?.(settings.ASKPAGE_UI_LOCALE) || 'auto';
                 }
@@ -1063,21 +1295,55 @@ document.addEventListener('DOMContentLoaded', async () => {
         return '';
     }
 
+    function hasActiveTemplateVariables(prompt) {
+        const template = String(prompt || '');
+        const pattern = /\$\{([^}]*)\}/g;
+        let match;
+        while ((match = pattern.exec(template)) !== null) {
+            const inner = match[1];
+            const colonIndex = inner.indexOf(':');
+            const rawName = colonIndex === -1 ? inner : inner.slice(0, colonIndex);
+            const name = rawName.normalize('NFC');
+            if (name && name !== 'SELECTED_TEXT') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function updateModalAutoSubmitState() {
+        if (!modalCommandAutoSubmit) {
+            return;
+        }
+        modalCommandAutoSubmit.disabled = hasActiveTemplateVariables(modalCommandPrompt.value);
+    }
+
+    function isEditingBuiltIn() {
+        return Boolean(currentEditingCommand && currentEditingCommand.builtin);
+    }
+
     function openModal(command = null) {
         currentEditingCommand = command;
         const isBuiltIn = Boolean(command && command.builtin);
 
         if (command) {
             modalTitle.textContent = command.builtin ? t('editBuiltInCommand') : t('editCustomCommand');
-            modalCommandName.value = command.cmd;
+            // 欄位前方固定顯示 /，這裡只填名稱本身
+            modalCommandName.value = (command.builtin ? command.cmd : command.command).replace(/^\//, '');
             modalCommandName.disabled = command.builtin;
-            modalCommandPrompt.value = command.prompt || '';
-            modalCommandShowVariableLabels.checked = Boolean(command.showVariableLabels);
+            modalCommandPrompt.value = (command.builtin ? command.prompt : command.instructions) || '';
+            modalCommandShowVariableLabels.checked = Boolean(command.builtin ? command.showVariableLabels : command.askpage.showVariableLabels);
+            if (modalCommandAutoSubmit) {
+                const rawAutoSubmit = Boolean(command.builtin ? command.autoSubmit : command.askpage.autoSubmit);
+                modalCommandAutoSubmit.checked = rawAutoSubmit && !hasActiveTemplateVariables(modalCommandPrompt.value);
+            }
 
             if (!isBuiltIn) {
-                const mode = normalizeCustomCommandMode(command.mode);
-                setCustomCommandMode(mode);
-                modalCommandScreenshotEnabled.checked = Boolean(command.screenshotEnabled);
+                modalSkillDescription.value = command.description;
+                modalSkillUrlPrefix.value = command.askpage.urlPrefix || '';
+                setSkillInvocation(command.invocation);
+                setCustomCommandMode(normalizeCustomCommandMode(command.askpage.mode));
+                modalCommandScreenshotEnabled.checked = Boolean(command.askpage.screenshotEnabled);
             } else {
                 setCustomCommandMode(DEFAULT_CUSTOM_COMMAND_MODE);
                 modalCommandScreenshotEnabled.checked = false;
@@ -1088,14 +1354,27 @@ document.addEventListener('DOMContentLoaded', async () => {
             modalCommandName.disabled = false;
             modalCommandPrompt.value = '';
             modalCommandShowVariableLabels.checked = false;
+            if (modalCommandAutoSubmit) {
+                modalCommandAutoSubmit.checked = false;
+            }
+            modalSkillDescription.value = '';
+            modalSkillUrlPrefix.value = '';
+            setSkillInvocation(AskPageSkills.SKILL_INVOCATION.AUTO);
             setCustomCommandMode(DEFAULT_CUSTOM_COMMAND_MODE);
             modalCommandScreenshotEnabled.checked = false;
         }
 
+        updateModalAutoSubmitState();
         toggleModalCommandModeInputs(!isBuiltIn);
+        commandModal.querySelectorAll('.skill-only-field').forEach((field) => {
+            field.style.display = isBuiltIn ? 'none' : '';
+        });
 
         clearCommandNameValidation();
         clearCommandPromptValidation();
+        setFieldValidationError(modalSkillDescription, modalSkillDescriptionError, '');
+        setFieldValidationError(modalSkillUrlPrefix, modalSkillUrlPrefixError, '');
+        updateSkillInstructionsWarning();
         commandModal.style.display = 'block';
         if (!modalCommandName.disabled) {
             modalCommandName.focus();
@@ -1111,88 +1390,102 @@ document.addEventListener('DOMContentLoaded', async () => {
         clearCommandPromptValidation();
     }
 
-    // Validate command name
-    function isValidCommandName(name) {
-        return /^\/[a-zA-Z0-9_-]+$/.test(name);
+    function getSkillInvocation() {
+        return modalSkillInvocationExplicit.checked
+            ? AskPageSkills.SKILL_INVOCATION.EXPLICIT
+            : AskPageSkills.SKILL_INVOCATION.AUTO;
     }
 
-    // Check if command already exists
-    function findExistingCommand(name, excludeCurrent = false) {
-        const allCommands = [...BUILT_IN_COMMANDS, ...customCommands];
-        return allCommands.find(cmd =>
-            cmd.cmd === name &&
-            (!excludeCurrent || !currentEditingCommand || cmd.cmd !== currentEditingCommand.cmd)
-        );
+    function setSkillInvocation(invocation) {
+        const isExplicit = invocation === AskPageSkills.SKILL_INVOCATION.EXPLICIT;
+        modalSkillInvocationExplicit.checked = isExplicit;
+        modalSkillInvocationAuto.checked = !isExplicit;
+    }
+
+    function getEditingSkillName() {
+        return currentEditingCommand && !currentEditingCommand.builtin ? currentEditingCommand.name : '';
+    }
+
+    function getSkillFormFields() {
+        return {
+            command: AskPageSkills.normalizeSkillCommand(modalCommandName.value),
+            description: modalSkillDescription.value.trim(),
+            urlPrefix: AskPageSkills.normalizeSkillUrlPrefix(modalSkillUrlPrefix.value)
+        };
+    }
+
+    function setFieldValidationError(field, errorElement, message) {
+        if (message) {
+            field.classList.add('input-error');
+            field.setAttribute('aria-invalid', 'true');
+        } else {
+            field.classList.remove('input-error');
+            field.removeAttribute('aria-invalid');
+        }
+        errorElement.textContent = message || '';
+        return !message;
     }
 
     function clearCommandNameValidation() {
-        modalCommandName.classList.remove('input-error');
-        modalCommandName.removeAttribute('aria-invalid');
-        modalCommandNameError.textContent = '';
+        setFieldValidationError(modalCommandName, modalCommandNameError, '');
     }
 
-    function setCommandNameValidationError(message) {
-        if (message) {
-            modalCommandName.classList.add('input-error');
-            modalCommandName.setAttribute('aria-invalid', 'true');
-            modalCommandNameError.textContent = message;
-            return false;
-        }
-
-        clearCommandNameValidation();
-        return true;
-    }
-
-    function getCommandNameValidationMessage(name, { showEmptyError = true, excludeCurrent = false } = {}) {
+    function getCommandNameValidationMessage({ showEmptyError = true } = {}) {
         if (modalCommandName.disabled) {
             return '';
         }
-
-        if (!name) {
-            return showEmptyError ? t('commandNameRequired') : '';
+        const fields = getSkillFormFields();
+        if (!fields.command && !showEmptyError) {
+            return '';
         }
-
-        if (!isValidCommandName(name)) {
-            return t('commandNameInvalid');
-        }
-
-        const existingCommand = findExistingCommand(name, excludeCurrent);
-        if (existingCommand) {
-            return existingCommand.builtin ?
-                t('commandNameBuiltinDuplicate') :
-                t('commandNameCustomDuplicate');
-        }
-
-        return '';
+        const errorKey = getSkillFieldErrors(fields, skills, getEditingSkillName()).command;
+        return errorKey ? t(errorKey) : '';
     }
 
     function validateCommandNameInput(options = {}) {
-        const name = modalCommandName.value.trim();
-        const excludeCurrent = Boolean(currentEditingCommand && !currentEditingCommand.builtin);
-        const message = getCommandNameValidationMessage(name, {
-            showEmptyError: options.showEmptyError !== false,
-            excludeCurrent
-        });
+        const message = getCommandNameValidationMessage({ showEmptyError: options.showEmptyError !== false });
+        return setFieldValidationError(modalCommandName, modalCommandNameError, message);
+    }
 
-        return setCommandNameValidationError(message);
+    function validateSkillDescriptionInput({ showEmptyError = true } = {}) {
+        if (isEditingBuiltIn()) {
+            return true;
+        }
+        const fields = getSkillFormFields();
+        const errorKey = !fields.description && !showEmptyError
+            ? ''
+            : getSkillFieldErrors(fields, skills, getEditingSkillName()).description;
+        return setFieldValidationError(modalSkillDescription, modalSkillDescriptionError, errorKey ? t(errorKey) : '');
+    }
+
+    function validateSkillUrlPrefixInput() {
+        if (isEditingBuiltIn()) {
+            return true;
+        }
+        const fields = getSkillFormFields();
+        const errorKey = getSkillFieldErrors(fields, skills, getEditingSkillName()).urlPrefix;
+        return setFieldValidationError(modalSkillUrlPrefix, modalSkillUrlPrefixError, errorKey ? t(errorKey) : '');
+    }
+
+    // 自動技能的本文經由 load_skill 工具結果回傳；內容腳本會把整個結果 JSON 化（換行、引號會被跳脫）
+    // 後依工具結果上限截斷。這裡以同樣的 JSON 化方式估算，另外保留訊息、技能名稱與欄位結構的額度。
+    const LOAD_SKILL_RESULT_OVERHEAD_CHARS = 400;
+    function updateSkillInstructionsWarning() {
+        const estimatedLength = JSON.stringify({
+            description: modalSkillDescription.value.trim(),
+            instructions: modalCommandPrompt.value.trim()
+        }, null, 2).length + LOAD_SKILL_RESULT_OVERHEAD_CHARS;
+        const limit = normalizeToolResultMaxChars(toolResultMaxCharsInput?.value);
+        const shouldWarn = !isEditingBuiltIn()
+            && getSkillInvocation() === AskPageSkills.SKILL_INVOCATION.AUTO
+            && estimatedLength > limit;
+        modalSkillInstructionsWarning.textContent = shouldWarn
+            ? t('skillInstructionsTooLong', { count: estimatedLength, limit })
+            : '';
     }
 
     function clearCommandPromptValidation() {
-        modalCommandPrompt.classList.remove('input-error');
-        modalCommandPrompt.removeAttribute('aria-invalid');
-        modalCommandPromptError.textContent = '';
-    }
-
-    function setCommandPromptValidationError(message) {
-        if (message) {
-            modalCommandPrompt.classList.add('input-error');
-            modalCommandPrompt.setAttribute('aria-invalid', 'true');
-            modalCommandPromptError.textContent = message;
-            return false;
-        }
-
-        clearCommandPromptValidation();
-        return true;
+        setFieldValidationError(modalCommandPrompt, modalCommandPromptError, '');
     }
 
     function getCommandPromptValidationMessage(prompt, { showEmptyError = true } = {}) {
@@ -1214,89 +1507,178 @@ document.addEventListener('DOMContentLoaded', async () => {
         const message = getCommandPromptValidationMessage(prompt, {
             showEmptyError: options.showEmptyError !== false
         });
-        return setCommandPromptValidationError(message);
+        return setFieldValidationError(modalCommandPrompt, modalCommandPromptError, message);
+    }
+
+    // 技能名稱改名時，把用量計數搬到新名稱，避免使用說明中的常用排序歸零。
+    async function moveSkillUsage(oldCommand, newCommand) {
+        if (!oldCommand || oldCommand === newCommand) {
+            return;
+        }
+        const result = await chrome.storage.local.get(CUSTOM_COMMAND_USAGE_STORAGE);
+        const usageMap = result[CUSTOM_COMMAND_USAGE_STORAGE];
+        if (!usageMap || typeof usageMap !== 'object' || !Object.prototype.hasOwnProperty.call(usageMap, oldCommand)) {
+            return;
+        }
+        const nextUsageMap = { ...usageMap };
+        nextUsageMap[newCommand] = (Number(nextUsageMap[newCommand]) || 0) + (Number(nextUsageMap[oldCommand]) || 0);
+        delete nextUsageMap[oldCommand];
+        await chrome.storage.local.set({ [CUSTOM_COMMAND_USAGE_STORAGE]: nextUsageMap });
     }
 
     // Save command from modal
     function saveCommand() {
-        const name = modalCommandName.value.trim();
         const prompt = modalCommandPrompt.value.trim();
-        const mode = getCustomCommandMode();
-        const screenshotEnabled = Boolean(modalCommandScreenshotEnabled && modalCommandScreenshotEnabled.checked);
         const showVariableLabels = Boolean(modalCommandShowVariableLabels && modalCommandShowVariableLabels.checked);
+        const autoSubmit = !hasActiveTemplateVariables(prompt) && Boolean(modalCommandAutoSubmit && modalCommandAutoSubmit.checked);
 
-        if (!validateCommandNameInput({ showEmptyError: true })) {
-            return;
-        }
-
-        if (!validateCommandPromptInput({ showEmptyError: true })) {
-            return;
-        }
-
-        if (currentEditingCommand) {
-            // Editing existing command
-            if (currentEditingCommand.builtin) {
-                // Special handling for built-in commands
-                if (currentEditingCommand.cmd === '/summary') {
-                    // Save custom summary prompt
-                    chrome.storage.local.set({
-                        [CUSTOM_SUMMARY_PROMPT_STORAGE]: prompt,
-                        [CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE]: showVariableLabels
-                    });
-                    currentEditingCommand.prompt = prompt;
-                    currentEditingCommand.showVariableLabels = showVariableLabels;
-                }
-            } else {
-                // Editing custom command
-                const index = customCommands.findIndex(cmd => cmd.cmd === currentEditingCommand.cmd);
-                if (index !== -1) {
-                    customCommands[index] = {
-                        cmd: name,
-                        prompt,
-                        mode,
-                        screenshotEnabled,
-                        showVariableLabels
-                    };
-                }
+        if (isEditingBuiltIn()) {
+            if (!validateCommandPromptInput({ showEmptyError: true })) {
+                return;
             }
-        } else {
-            // Adding new command
-            customCommands.push({
-                cmd: name,
-                prompt,
-                mode,
-                screenshotEnabled,
-                showVariableLabels
-            });
+            if (currentEditingCommand.cmd === '/summary') {
+                chrome.storage.local.set({
+                    [CUSTOM_SUMMARY_PROMPT_STORAGE]: prompt,
+                    [CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE]: showVariableLabels,
+                    [CUSTOM_SUMMARY_AUTO_SUBMIT_STORAGE]: autoSubmit
+                });
+                currentEditingCommand.prompt = prompt;
+                currentEditingCommand.showVariableLabels = showVariableLabels;
+                currentEditingCommand.autoSubmit = autoSubmit;
+            }
+            renderCommands();
+            closeModal();
+            showLocalizedStatus('commandSaved', undefined, 'success');
+            return;
         }
 
-        saveCustomCommands();
+        const isCommandValid = validateCommandNameInput({ showEmptyError: true });
+        const isDescriptionValid = validateSkillDescriptionInput({ showEmptyError: true });
+        const isUrlPrefixValid = validateSkillUrlPrefixInput();
+        const isPromptValid = validateCommandPromptInput({ showEmptyError: true });
+        if (!isCommandValid || !isDescriptionValid || !isUrlPrefixValid || !isPromptValid) {
+            return;
+        }
+
+        const fields = getSkillFormFields();
+        const editingSkill = currentEditingCommand;
+        const editingName = getEditingSkillName();
+        const takenNames = skills.filter((skill) => skill.name !== editingName).map((skill) => skill.name);
+        const name = AskPageSkills.resolveSkillNameForCommand(fields.command, { previous: editingSkill, takenNames });
+        const skill = AskPageSkills.normalizeSkill({
+            // 保留匯入時帶進來、但表單沒有編輯的欄位（license、metadata 等）與啟用狀態
+            ...(editingSkill || {}),
+            name,
+            command: fields.command,
+            description: fields.description,
+            instructions: prompt,
+            invocation: getSkillInvocation(),
+            askpage: {
+                mode: getCustomCommandMode(),
+                screenshotEnabled: Boolean(modalCommandScreenshotEnabled && modalCommandScreenshotEnabled.checked),
+                showVariableLabels,
+                autoSubmit,
+                urlPrefix: fields.urlPrefix
+            }
+        });
+
+        if (editingSkill) {
+            const index = skills.findIndex((item) => item.name === editingName);
+            if (index !== -1) {
+                skills[index] = skill;
+            }
+            moveSkillUsage(editingSkill.command, skill.command).catch((error) => {
+                console.warn('Failed to move skill usage count:', error);
+            });
+        } else {
+            skills.push(skill);
+        }
+
+        saveSkills();
         renderCommands();
         closeModal();
         showLocalizedStatus('commandSaved', undefined, 'success');
     }
 
-    // Delete custom command
-    function deleteCommand(command) {
-        if (command.builtin) {
-            showLocalizedStatus('builtInCommandCannotDelete', undefined, 'error');
-            return;
-        }
-
-        if (confirm(t('deleteCommandConfirm', { command: command.cmd }))) {
-            const index = customCommands.findIndex(cmd => cmd.cmd === command.cmd);
-            if (index !== -1) {
-                customCommands.splice(index, 1);
-                saveCustomCommands();
-                renderCommands();
-                showLocalizedStatus('commandDeleted', undefined, 'success');
-            }
+    // Delete skill
+    function deleteCommand(skill) {
+        if (confirm(t('deleteCommandConfirm', { command: skill.command }))) {
+            skills = skills.filter((item) => item.name !== skill.name);
+            saveSkills();
+            renderCommands();
+            showLocalizedStatus('commandDeleted', undefined, 'success');
         }
     }
 
-    // Save custom commands to storage
-    function saveCustomCommands() {
-        chrome.storage.local.set({ [CUSTOM_COMMANDS_STORAGE]: customCommands });
+    // ASKPAGE_SKILLS 只由設定頁寫入；內容腳本透過 storage 變更事件同步。
+    function saveSkills() {
+        chrome.storage.local.set({ [ASKPAGE_SKILLS_STORAGE]: skills });
+    }
+
+    function toggleSkillEnabled(name, enabled) {
+        const skill = AskPageSkills.findSkillByName(skills, name, { includeDisabled: true });
+        if (!skill) {
+            return;
+        }
+        skills = setSkillEnabled(skills, skill.name, enabled);
+        saveSkills();
+        renderCommands();
+        showLocalizedStatus(enabled ? 'skillEnabledStatus' : 'skillDisabledStatus', { skill: skill.command }, 'success');
+    }
+
+    function toggleSummaryEnabled(enabled) {
+        const summaryCommand = BUILT_IN_COMMANDS.find((command) => command.cmd === '/summary');
+        summaryCommand.enabled = enabled;
+        chrome.storage.local.set({ [CUSTOM_SUMMARY_ENABLED_STORAGE]: enabled });
+        renderCommands();
+        showLocalizedStatus(enabled ? 'skillEnabledStatus' : 'skillDisabledStatus', { skill: '/summary' }, 'success');
+    }
+
+    const SKILL_IMPORT_ERROR_KEYS = {
+        'missing-frontmatter': 'skillImportMissingFrontmatter',
+        'missing-description': 'skillImportMissingDescription',
+        'invalid-name': 'skillImportInvalidName'
+    };
+
+    function importSkillFromText(text, fileName) {
+        const fallbackName = String(fileName || '').replace(/\.(md|markdown)$/i, '');
+        const { skill, error } = AskPageSkills.createSkillFromMarkdown(text, { fallbackName });
+        if (error) {
+            showLocalizedStatus(SKILL_IMPORT_ERROR_KEYS[error] || 'skillImportReadFailed', undefined, 'error');
+            return;
+        }
+        if (AskPageSkills.validateSkillCommand(skill.command)) {
+            showLocalizedStatus('skillImportInvalidTrigger', { trigger: skill.command }, 'error');
+            return;
+        }
+        if (AskPageSkills.findSkillByCommand(skills, skill.command, { includeDisabled: true })) {
+            showLocalizedStatus('skillImportTriggerConflict', { trigger: skill.command }, 'error');
+            return;
+        }
+        // name 由系統維護、使用者看不到，與既有技能重複時自動加後綴，不讓匯入失敗
+        skill.name = AskPageSkills.makeUniqueSkillName(skill.name, skills.map((item) => item.name.toLowerCase()));
+
+        skills.push(skill);
+        saveSkills();
+        renderCommands();
+        showLocalizedStatus('skillImported', { skill: skill.command }, 'success');
+    }
+
+    function handleSkillImport(event) {
+        const file = event.target.files?.[0];
+        if (!file) {
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+            importSkillFromText(String(reader.result || ''), file.name);
+        };
+        reader.onerror = () => {
+            showLocalizedStatus('skillImportReadFailed', undefined, 'error');
+        };
+        reader.readAsText(file);
+        // 清空以便重複匯入同一個檔案
+        importSkillFileInput.value = '';
     }
 
     function updateCustomSystemPromptCount() {
@@ -1309,57 +1691,122 @@ document.addEventListener('DOMContentLoaded', async () => {
         await chrome.storage.local.set({ [CUSTOM_SYSTEM_PROMPT_STORAGE]: customSystemPrompt });
     }
 
-    // Render commands list
+    function createSkillsGroupTitle(key) {
+        const title = document.createElement('div');
+        title.className = 'skills-group-title';
+        title.textContent = t(key);
+        return title;
+    }
+
+    // Render skills list
     function renderCommands() {
         commandsList.innerHTML = '';
 
-        // Render built-in commands
+        commandsList.appendChild(createSkillsGroupTitle('builtInSkillsGroup'));
         BUILT_IN_COMMANDS.forEach(command => {
-            const commandElement = createCommandElement(command);
-            commandsList.appendChild(commandElement);
+            commandsList.appendChild(createCommandElement(command));
         });
 
-        // Render custom commands
-        customCommands.forEach(command => {
-            const commandElement = createCommandElement(command);
-            commandsList.appendChild(commandElement);
+        commandsList.appendChild(createSkillsGroupTitle('userSkillsGroup'));
+        if (!skills.length) {
+            const empty = document.createElement('div');
+            empty.className = 'skills-empty';
+            empty.textContent = t('noUserSkills');
+            commandsList.appendChild(empty);
+        }
+        skills.forEach(skill => {
+            commandsList.appendChild(createSkillElement(skill));
+        });
+        scheduleSkillDescriptionToggleUpdate();
+    }
+
+    function createEnabledToggleHtml(label, enabled, dataAttributes) {
+        const escapedLabel = escapeHtml(t('skillEnabledToggleLabel', { skill: label }));
+        return `<input type="checkbox" class="skill-switch" role="switch" data-action="toggle" ${dataAttributes} ${enabled ? 'checked' : ''} title="${escapedLabel}" aria-label="${escapedLabel}">`;
+    }
+
+    // /clear 不能停用：顯示鎖定在開啟狀態的開關，讓每列左側都有同樣的控制項
+    function createLockedToggleHtml() {
+        const escapedLabel = escapeHtml(t('skillAlwaysEnabled'));
+        return `<input type="checkbox" class="skill-switch" role="switch" checked disabled title="${escapedLabel}" aria-label="${escapedLabel}">`;
+    }
+
+    function createSkillBadgeHtml(variant, labelKey) {
+        return `<span class="skill-badge skill-badge--${variant}">${escapeHtml(t(labelKey))}</span>`;
+    }
+
+    // 內建與使用者技能共用同一個三欄版面：開關｜標題與描述｜操作按鈕
+    function createSkillRowElement({ isDisabled, toggleHtml, titleHtml, description, urlPrefix = '', actionsHtml }) {
+        const div = document.createElement('div');
+        div.className = `command-item skill-row${isDisabled ? ' is-disabled' : ''}`;
+        const escapedDescription = escapeHtml(description);
+        const escapedUrlPrefix = escapeHtml(urlPrefix);
+        div.innerHTML = `
+            <div class="skill-toggle-cell">${toggleHtml}</div>
+            <div class="skill-body">
+                <div class="skill-title-line">${titleHtml}</div>
+                ${escapedUrlPrefix ? `<p class="skill-url-prefix"><span aria-hidden="true">🌐</span> ${escapedUrlPrefix}</p>` : ''}
+                ${escapedDescription ? `<p class="skill-desc">${escapedDescription}</p>
+                <button type="button" class="skill-desc-toggle" data-action="toggle-description" aria-expanded="false" hidden>${escapeHtml(t('skillDescriptionShowMore'))}</button>` : ''}
+            </div>
+            <div class="skill-actions">${actionsHtml}</div>
+        `;
+        return div;
+    }
+
+    // 每列都有同名的「編輯」「刪除」，可及名稱帶上技能名稱，螢幕閱讀器才分得出是哪個技能
+    function createSkillActionButtonHtml(action, dataAttributes, labelKey, { icon, className = 'btn-secondary', ariaLabelKey = '', skillLabel = '' } = {}) {
+        const ariaLabel = ariaLabelKey ? escapeHtml(t(ariaLabelKey, { skill: skillLabel })) : '';
+        const title = ariaLabel ? ` title="${ariaLabel}" aria-label="${ariaLabel}"` : '';
+        return `<button type="button" class="${className} btn-small" data-action="${action}" ${dataAttributes}${title}>
+            <span class="icon" aria-hidden="true">${icon}</span>${escapeHtml(t(labelKey))}
+        </button>`;
+    }
+
+    // Create built-in skill element
+    function createCommandElement(command) {
+        const isDisabled = command.toggleable && command.enabled === false;
+        const escapedCommand = escapeHtml(command.cmd);
+        const commandData = `data-command="${escapedCommand}"`;
+
+        return createSkillRowElement({
+            isDisabled,
+            toggleHtml: command.toggleable
+                ? createEnabledToggleHtml(command.cmd, command.enabled !== false, commandData)
+                : createLockedToggleHtml(),
+            titleHtml: `
+                <span class="command-name">${escapedCommand}</span>
+                ${createSkillBadgeHtml('builtin', 'builtin')}
+                ${isDisabled ? createSkillBadgeHtml('disabled', 'skillDisabledBadge') : ''}
+            `,
+            description: getCommandListDescription(command),
+            actionsHtml: command.editable
+                ? createSkillActionButtonHtml('edit', commandData, 'edit', { icon: '✏️', ariaLabelKey: 'skillEditLabel', skillLabel: command.cmd })
+                : ''
         });
     }
 
-    // Create command element
-    function createCommandElement(command) {
-        const div = document.createElement('div');
-        div.className = 'command-item';
+    function createSkillElement(skill) {
+        const skillData = `data-skill="${escapeHtml(skill.name)}"`;
+        const isAuto = skill.invocation === AskPageSkills.SKILL_INVOCATION.AUTO;
+        // 另外標示匯入檔自帶的 name，方便對照模型的技能清單。
 
-        const isBuiltIn = command.builtin;
-        const isEditable = command.editable || !isBuiltIn;
-        const desc = getCommandListDescription(command);
-        const escapedCommand = escapeHtml(command.cmd);
-        const escapedDescription = escapeHtml(desc);
-
-        div.innerHTML = `
-            <div class="command-header">
-                <div>
-                    <div class="command-name">${escapedCommand}</div>
-                    <div style="color: var(--text-secondary); font-size: 14px; margin-top: 4px;">
-                        ${escapedDescription}
-                    </div>
-                </div>
-                <div class="command-actions">
-                    ${isEditable ? `<button class="btn-secondary btn-small" data-action="edit" data-command="${command.cmd}">
-                        <span class="icon">✏️</span>
-                        ${escapeHtml(t('edit'))}
-                    </button>` : ''}
-                    ${isBuiltIn ? `<span class="built-in-badge">${escapeHtml(t('builtin'))}</span>` : ''}
-                    ${!isBuiltIn ? `<button class="btn-danger btn-small" data-action="delete" data-command="${command.cmd}">
-                        <span class="icon">✕</span>
-                        ${escapeHtml(t('delete'))}
-                    </button>` : ''}
-                </div>
-            </div>
-        `;
-
-        return div;
+        return createSkillRowElement({
+            isDisabled: !skill.enabled,
+            toggleHtml: createEnabledToggleHtml(skill.command, skill.enabled, skillData),
+            titleHtml: `
+                <span class="command-name">${escapeHtml(skill.command)}</span>
+                ${AskPageSkills.isAutoSkillName(skill.name, skill.command) ? '' : `<span class="skill-id"><span class="skill-id-label">ID</span>${escapeHtml(skill.name)}</span>`}
+                ${isAuto ? createSkillBadgeHtml('auto', 'skillInvocationAutoBadge') : createSkillBadgeHtml('explicit', 'skillInvocationExplicitBadge')}
+                ${skill.enabled ? '' : createSkillBadgeHtml('disabled', 'skillDisabledBadge')}
+            `,
+            description: AskPageSkills.getSkillDescription(skill),
+            urlPrefix: skill.askpage.urlPrefix,
+            actionsHtml: [
+                createSkillActionButtonHtml('edit', skillData, 'edit', { icon: '✏️', ariaLabelKey: 'skillEditLabel', skillLabel: skill.command }),
+                createSkillActionButtonHtml('delete', skillData, 'delete', { icon: '✕', className: 'btn-ghost-danger', ariaLabelKey: 'skillDeleteLabel', skillLabel: skill.command })
+            ].join('')
+        });
     }
 
     function normalizeCustomCommandMode(mode) {
@@ -1370,38 +1817,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         return DEFAULT_CUSTOM_COMMAND_MODE;
     }
 
-    function normalizeCustomCommand(command) {
-        if (!command || typeof command !== 'object') {
-            return null;
-        }
-
-        const cmd = String(command.cmd || '').trim();
-        if (!cmd) {
-            return null;
-        }
-
-        return {
-            cmd: cmd,
-            prompt: String(command.prompt || ''),
-            mode: normalizeCustomCommandMode(command.mode),
-            screenshotEnabled: command.screenshotEnabled === true,
-            showVariableLabels: command.showVariableLabels === true
-        };
-    }
-
-    function normalizeCustomCommands(commands) {
-        if (!Array.isArray(commands)) {
-            return [];
-        }
-
-        return commands
-            .map(normalizeCustomCommand)
-            .filter(Boolean);
-    }
-
     function getCustomCommandMode() {
         if (modalCommandModeInquiry && modalCommandModeInquiry.checked) {
             return CUSTOM_COMMAND_MODE_INQUIRY;
+        }
+        if (modalCommandModeAgent && modalCommandModeAgent.checked) {
+            return CUSTOM_COMMAND_MODE_AGENT;
         }
         if (modalCommandModeUnspecified && modalCommandModeUnspecified.checked) {
             return CUSTOM_COMMAND_MODE_UNSPECIFIED;
@@ -1466,29 +1887,78 @@ document.addEventListener('DOMContentLoaded', async () => {
         return getPromptPreview(promptText);
     }
 
-    // Add event delegation for command buttons
+    // 描述預設最多三行；只有實際被截斷時才顯示「顯示全文」按鈕。
+    // 頁籤隱藏時量不到高度，因此在切到技能頁籤與視窗縮放時重新判斷。
+    function updateSkillDescriptionToggles() {
+        commandsList.querySelectorAll('.skill-desc-toggle').forEach((toggle) => {
+            const description = toggle.previousElementSibling;
+            if (description.classList.contains('is-expanded')) {
+                toggle.hidden = false;
+                return;
+            }
+            if (!description.clientHeight) {
+                return;
+            }
+            toggle.hidden = description.scrollHeight <= description.clientHeight + 1;
+        });
+    }
+
+    let descriptionToggleFrame = 0;
+    function scheduleSkillDescriptionToggleUpdate() {
+        cancelAnimationFrame(descriptionToggleFrame);
+        descriptionToggleFrame = requestAnimationFrame(updateSkillDescriptionToggles);
+    }
+    window.addEventListener('resize', scheduleSkillDescriptionToggleUpdate);
+
+    function toggleSkillDescription(toggle) {
+        const expanded = toggle.previousElementSibling.classList.toggle('is-expanded');
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.textContent = t(expanded ? 'skillDescriptionShowLess' : 'skillDescriptionShowMore');
+    }
+
+    // Add event delegation for skill buttons
     commandsList.addEventListener('click', (e) => {
-        const button = e.target.closest('[data-action]');
+        const descriptionToggle = e.target.closest('[data-action="toggle-description"]');
+        if (descriptionToggle) {
+            toggleSkillDescription(descriptionToggle);
+            return;
+        }
+
+        const button = e.target.closest('button[data-action]');
         if (!button) {
             return;
         }
 
         const action = button.dataset.action;
-        const cmdName = button.dataset.command;
-
-        if (action === 'edit') {
-            let command = BUILT_IN_COMMANDS.find(cmd => cmd.cmd === cmdName);
-            if (!command) {
-                command = customCommands.find(cmd => cmd.cmd === cmdName);
-            }
-            if (command) {
+        if (button.dataset.command) {
+            const command = BUILT_IN_COMMANDS.find(cmd => cmd.cmd === button.dataset.command);
+            if (command && action === 'edit') {
                 openModal(command);
             }
+            return;
+        }
+
+        const skill = AskPageSkills.findSkillByName(skills, button.dataset.skill, { includeDisabled: true });
+        if (!skill) {
+            return;
+        }
+        if (action === 'edit') {
+            openModal(skill);
         } else if (action === 'delete') {
-            const command = customCommands.find(cmd => cmd.cmd === cmdName);
-            if (command) {
-                deleteCommand(command);
-            }
+            deleteCommand(skill);
+        }
+    });
+
+    // 啟用開關直接寫入，不需按儲存
+    commandsList.addEventListener('change', (e) => {
+        const toggle = e.target.closest('input[data-action="toggle"]');
+        if (!toggle) {
+            return;
+        }
+        if (toggle.dataset.command === '/summary') {
+            toggleSummaryEnabled(toggle.checked);
+        } else if (toggle.dataset.skill) {
+            toggleSkillEnabled(toggle.dataset.skill, toggle.checked);
         }
     });
 
@@ -1515,11 +1985,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     chrome.storage.local.get([
         'PROVIDERS', 'ACTIVE_PROVIDER_ID', 'ACTIVE_MODEL',
-        CUSTOM_SUMMARY_PROMPT_STORAGE, CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE,
-        CUSTOM_COMMANDS_STORAGE, CUSTOM_SYSTEM_PROMPT_STORAGE,
+        CUSTOM_SUMMARY_PROMPT_STORAGE, CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE, CUSTOM_SUMMARY_AUTO_SUBMIT_STORAGE,
+        CUSTOM_COMMANDS_STORAGE, ASKPAGE_SKILLS_STORAGE, CUSTOM_SUMMARY_ENABLED_STORAGE, CUSTOM_SYSTEM_PROMPT_STORAGE,
         LAST_ACTIVE_TAB_STORAGE, PENDING_OPTIONS_TAB_STORAGE, AGENT_GLOW_EFFECT_ENABLED_STORAGE,
         AGENT_CONTEXT_FORMAT_STORAGE, AGENT_SNAPSHOT_TOKEN_BUDGET_STORAGE, TOOL_CALL_MAX_ROUNDS_STORAGE,
         READ_PAGE_DEFAULT_MAX_CHARS_STORAGE, TOOL_RESULT_MAX_CHARS_STORAGE,
+        AUTO_COMPACTION_ENABLED_STORAGE, AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE, AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE,
         AskPageAgentGlow.STORAGE_KEY, 'ASKPAGE_DEBUG_ENABLED'
     ], async (result) => {
         activeProviderId = result.ACTIVE_PROVIDER_ID || '';
@@ -1537,8 +2008,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Render providers list
         renderProviders(activeProviderId, activeModel);
 
-        // Load custom commands
-        customCommands = normalizeCustomCommands(result[CUSTOM_COMMANDS_STORAGE]);
+        // 載入技能；ASKPAGE_SKILLS 不存在時由舊版 CUSTOM_COMMANDS 遷移並寫入（設定頁是唯一的遷移寫入者）。
+        // 已存在的空陣列代表使用者刪光了技能，不可再從舊資料復活。
+        if (Array.isArray(result[ASKPAGE_SKILLS_STORAGE])) {
+            skills = AskPageSkills.normalizeSkills(result[ASKPAGE_SKILLS_STORAGE]);
+            // 舊格式（技能名稱少了 /、name 不合規則或重複）在正規化時已修正；有變動才寫回，避免多個設定分頁互相觸發寫入
+            if (JSON.stringify(skills) !== JSON.stringify(result[ASKPAGE_SKILLS_STORAGE])) {
+                saveSkills();
+            }
+        } else {
+            skills = AskPageSkills.migrateLegacyCommands(result[CUSTOM_COMMANDS_STORAGE]);
+            saveSkills();
+        }
 
         // Load custom summary prompt for built-in /summary command
         const summaryCommand = BUILT_IN_COMMANDS.find(cmd => cmd.cmd === '/summary');
@@ -1548,6 +2029,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 summaryCommand.prompt = customSummaryPrompt;
             }
             summaryCommand.showVariableLabels = result[CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE] === true;
+            summaryCommand.autoSubmit = result[CUSTOM_SUMMARY_AUTO_SUBMIT_STORAGE] === true;
+            summaryCommand.enabled = result[CUSTOM_SUMMARY_ENABLED_STORAGE] !== false;
         }
 
         renderCommands();
@@ -1566,6 +2049,23 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (toolResultMaxCharsInput) {
             toolResultMaxCharsInput.value = String(normalizeToolResultMaxChars(result[TOOL_RESULT_MAX_CHARS_STORAGE]));
         }
+
+        if (autoCompactionEnabledCheckbox) {
+            autoCompactionEnabledCheckbox.checked = normalizeAutoCompactionEnabled(result[AUTO_COMPACTION_ENABLED_STORAGE]);
+        }
+
+        if (autoCompactionThresholdPercentInput) {
+            autoCompactionThresholdPercentInput.value = String(
+                normalizeAutoCompactionThresholdPercent(result[AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE])
+            );
+        }
+
+        if (autoCompactionMaxTriggerTokensInput) {
+            const cap = normalizeAutoCompactionMaxTriggerTokens(result[AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE]);
+            autoCompactionMaxTriggerTokensInput.value = cap === null ? '' : String(cap);
+        }
+
+        syncAutoCompactionInputsDisabled();
 
         loadGlowColor(result[AskPageAgentGlow.STORAGE_KEY]);
         debugEnabledInput.checked = result.ASKPAGE_DEBUG_ENABLED === true;
@@ -1586,6 +2086,32 @@ document.addEventListener('DOMContentLoaded', async () => {
         const pendingTab = consumePendingOptionsTab(result[PENDING_OPTIONS_TAB_STORAGE]);
         if (!activateTab(pendingTab)) {
             activateTab(result[LAST_ACTIVE_TAB_STORAGE]);
+        }
+    });
+
+    // 其他設定分頁修改了技能或 /summary 開關時同步畫面；以 JSON 比對略過自己剛寫入的變更。
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== 'local') {
+            return;
+        }
+        let shouldRender = false;
+        if (changes[ASKPAGE_SKILLS_STORAGE] && Array.isArray(changes[ASKPAGE_SKILLS_STORAGE].newValue)) {
+            const nextSkills = AskPageSkills.normalizeSkills(changes[ASKPAGE_SKILLS_STORAGE].newValue);
+            if (JSON.stringify(nextSkills) !== JSON.stringify(skills)) {
+                skills = nextSkills;
+                shouldRender = true;
+            }
+        }
+        if (changes[CUSTOM_SUMMARY_ENABLED_STORAGE]) {
+            const summaryCommand = BUILT_IN_COMMANDS.find(cmd => cmd.cmd === '/summary');
+            const nextEnabled = changes[CUSTOM_SUMMARY_ENABLED_STORAGE].newValue !== false;
+            if (summaryCommand && summaryCommand.enabled !== nextEnabled) {
+                summaryCommand.enabled = nextEnabled;
+                shouldRender = true;
+            }
+        }
+        if (shouldRender) {
+            renderCommands();
         }
     });
 
@@ -1614,7 +2140,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        providers.forEach(p => {
+        sortProvidersByDisplayName(providers).forEach(p => {
             const div = document.createElement('div');
             div.className = 'command-item';
             const providerDisplayName = getProviderDisplayName(p);
@@ -2617,9 +3143,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const data = await response.json();
         let models = [];
+        let rawModelEntries = [];
 
         if (providerType === 'gemini') {
             if (data.models && Array.isArray(data.models)) {
+                rawModelEntries = data.models;
                 models = data.models
                     .filter(m => m.name)
                     .map(m => m.name.replace(/^models\//, ''));
@@ -2627,6 +3155,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else if (['openai', 'deepseek', 'openrouter', 'groq', 'anthropic', 'mistral', 'meta', 'ollama-cloud'].includes(providerType)) {
             const list = data.data || data.models || [];
             if (Array.isArray(list)) {
+                rawModelEntries = list;
                 models = list.map(m => m.id || m.name).filter(Boolean);
             }
         }
@@ -2634,6 +3163,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (models.length === 0) {
             throw new Error(t('noModelsFound'));
         }
+
+        await saveDiscoveredModelContextWindows(providerType, rawModelEntries);
 
         // Get container
         const container = getModelListContainer(providerType);
@@ -2749,6 +3280,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const data = await response.json();
             const list = data.data || data.models || [];
             if (Array.isArray(list)) {
+                await saveDiscoveredModelContextWindows(providerType, list);
                 models = list.map(m => m.id || m.name).filter(Boolean);
             }
         }

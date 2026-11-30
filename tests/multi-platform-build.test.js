@@ -148,6 +148,9 @@ function createBackgroundSandbox({ userAgent, userScripts, hasSessionStorage = t
         'icons/icon128.png',
         'lib/marked.min.js',
         'lib/purify.min.js',
+        'lib/context-compaction.js',
+        'lib/skill-schema.js',
+        'lib/agent-progress.js',
         '_locales/zh_TW/messages.json',
         '_locales/en/messages.json'
     ];
@@ -206,8 +209,9 @@ function createBackgroundSandbox({ userAgent, userScripts, hasSessionStorage = t
     const safariPlatformAdapterPath = path.join(rootDir, 'dist', 'safari', 'platform-adapter.js');
     const safariBackgroundPath = path.join(rootDir, 'dist', 'safari', 'background.js');
     const safariContentPath = path.join(rootDir, 'dist', 'safari', 'content.js');
+    const safariProgressPath = path.join(rootDir, 'dist', 'safari', 'lib', 'agent-progress.js');
     const safariCssPath = path.join(rootDir, 'dist', 'safari', 'style.css');
-    for (const jsPath of [safariPlatformAdapterPath, safariBackgroundPath, safariContentPath]) {
+    for (const jsPath of [safariPlatformAdapterPath, safariBackgroundPath, safariContentPath, safariProgressPath]) {
         const jsSource = fs.readFileSync(jsPath, 'utf8');
         assert.strictEqual(/[\u0080-\uffff]/.test(jsSource), false, `${path.basename(jsPath)} in dist/safari must be pure ASCII`);
     }

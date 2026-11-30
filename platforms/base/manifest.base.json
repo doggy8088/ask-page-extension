@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extensionName__",
-  "version": "0.53.0",
+  "version": "1.0.0",
   "description": "__MSG_extensionDescription__",
   "default_locale": "zh_TW",
   "permissions": [
@@ -44,8 +44,12 @@
         "lib/tool-policy.js",
         "lib/tool-governance.js",
         "lib/anthropic-tools.js",
+        "lib/context-compaction.js",
+        "lib/skill-schema.js",
+        "lib/agent-progress.js",
         "agent-glow.js",
         "lib/debug-logger.js",
+        "lib/learn-context.js",
         "content.js"
       ]
     },

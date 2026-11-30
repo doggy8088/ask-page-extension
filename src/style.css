@@ -220,6 +220,136 @@
   pointer-events: auto;
   transform: translateY(0) scale(1);
 }
+.askpage-provider-model-control[data-mega-menu-open="true"] .askpage-reasoning-popover {
+  display: none;
+}
+.askpage-model-mega-menu[hidden] {
+  display: none;
+}
+.askpage-model-mega-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 12px;
+  z-index: 40;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 0.9fr);
+  width: min(640px, calc(100% - 24px));
+  height: 320px;
+  overflow: hidden;
+  border: 1px solid rgba(107, 136, 171, 0.32);
+  border-radius: 12px;
+  background: rgba(8, 17, 30, 0.98);
+  color: #d6e4f2;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+  cursor: default;
+  font-family: var(--askpage-font, system-ui, sans-serif);
+}
+.askpage-mega-menu-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid rgba(107, 136, 171, 0.18);
+}
+.askpage-mega-menu-column:first-child {
+  border-left: 0;
+}
+.askpage-mega-menu-heading {
+  padding: 10px 14px 6px;
+  color: #6f8aa6;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.askpage-mega-menu-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 6px 8px;
+}
+.askpage-mega-menu-row {
+  box-sizing: border-box;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.askpage-mega-menu-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.askpage-mega-menu-row.selected {
+  background: rgba(46, 125, 246, 0.55);
+  color: #ffffff;
+}
+.askpage-mega-menu-row:focus-visible {
+  outline: 2px solid rgba(96, 181, 255, 0.92);
+  outline-offset: -2px;
+}
+.askpage-mega-menu-check {
+  flex: 0 0 12px;
+  color: #35d07f;
+  font-size: 11px;
+}
+.askpage-mega-menu-row.selected .askpage-mega-menu-check {
+  color: #ffffff;
+}
+.askpage-mega-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.askpage-mega-menu-meta {
+  flex: 0 0 auto;
+  color: #6f8aa6;
+  font-size: 11px;
+}
+.askpage-mega-menu-row.selected .askpage-mega-menu-meta {
+  color: rgba(255, 255, 255, 0.78);
+}
+.askpage-mega-menu-empty {
+  padding: 6px 8px;
+  color: #6f8aa6;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.askpage-mega-menu-slider-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 8px;
+}
+.askpage-mega-menu-done {
+  align-self: flex-end;
+  padding: 5px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(46, 125, 246, 0.85);
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.askpage-mega-menu-done:hover {
+  background: rgba(66, 145, 255, 0.95);
+}
 .askpage-reasoning-header {
   display: flex;
   align-items: center;
@@ -924,70 +1054,6 @@
   gap: 8px;
   min-width: 0;
 }
-#askpage-input-image-strip {
-  display: block;
-  padding: 10px;
-  border: 1px dashed #b9d2f7;
-  border-radius: 10px;
-  background: #f7faff;
-}
-#gemini-qna-input-stack[data-askpage-image-context-enabled="false"][data-askpage-screenshot-enabled="false"] #askpage-input-image-strip {
-  display: none;
-}
-.askpage-input-image-strip-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 8px;
-}
-.askpage-input-image-strip-title {
-  color: #1e3a8a;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-.askpage-input-image-strip-actions {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex: 0 0 auto;
-}
-.askpage-input-image-strip-meta {
-  color: #64748b;
-  font-size: 12px;
-  font-weight: 600;
-}
-.askpage-annotate-screen-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 28px;
-  padding: 0 10px;
-  border: 1px solid #93c5fd;
-  border-radius: 999px;
-  background: #eff6ff;
-  color: #1d4ed8;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  cursor: pointer;
-}
-.askpage-annotate-screen-btn[hidden] {
-  display: none;
-}
-.askpage-annotate-screen-btn:hover,
-.askpage-annotate-screen-btn:focus-visible {
-  border-color: #60a5fa;
-  background: #dbeafe;
-  outline: none;
-}
-.askpage-annotate-screen-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.56;
-}
 .askpage-input-image-strip-list {
   display: flex;
   flex-wrap: wrap;
@@ -1064,15 +1130,6 @@
 .askpage-input-image-strip-notice[data-level="error"] {
   color: #b91c1c;
 }
-#gemini-qna-input-stack[data-askpage-drop-active="true"] #gemini-qna-input {
-  border-color: #1a73e8;
-  background: #f7fbff;
-  box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.14);
-}
-#gemini-qna-input-stack[data-askpage-drop-active="true"] #askpage-input-image-strip {
-  border-color: #1a73e8;
-  background: #eef5ff;
-}
 #gemini-qna-input {
   font-family: system-ui, -apple-system, Roboto, "Segoe UI", Helvetica, Arial, sans-serif, Apple Color Emoji, Segoe UI Emoji;
   flex: 1 1 auto;
@@ -1122,6 +1179,30 @@
   color: var(--askpage-ink);
   visibility: hidden;
   z-index: 0;
+}
+/* / 選單按 Tab 補上「/技能名稱 」後的 [變數] 提示：疊在輸入框上方，前段透明文字對齊輸入內容 */
+#gemini-qna-arg-hint {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  border-color: transparent;
+  background: transparent;
+  color: transparent;
+  z-index: 2;
+}
+#gemini-qna-input-wrapper.askpage-arg-hint-active #gemini-qna-arg-hint {
+  display: block;
+}
+#gemini-qna-arg-hint .askpage-arg-hint-mirror {
+  color: transparent;
+}
+#gemini-qna-arg-hint .askpage-arg-hint-text {
+  color: #7d8a9c;
 }
 #gemini-qna-input-wrapper.askpage-snippet-active #gemini-qna-snippet-overlay {
   visibility: visible;
@@ -1360,10 +1441,18 @@
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28), 0 0 18px rgba(0, 116, 255, 0.16) !important;
 }
 
+.askpage-toolbar-btn:disabled,
+.askpage-toolbar-btn:disabled:hover {
+  cursor: not-allowed;
+  opacity: 0.42;
+  transform: none;
+  border-color: rgba(107, 136, 171, 0.4) !important;
+  box-shadow: none !important;
+}
+
 .askpage-toolbar-btn:focus-visible,
-#gemini-qna-input:focus,
 #gemini-qna-btn:focus-visible,
-.askpage-annotate-screen-btn:focus-visible {
+.askpage-composer-btn:focus-visible {
   outline: 2px solid rgba(117, 216, 255, 0.92);
   outline-offset: 3px;
 }
@@ -2332,6 +2421,194 @@
   }
 }
 
+#gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-group {
+  padding: 0;
+  margin: 0 0 10px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-group::before {
+  display: none;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group {
+  border: 1px solid rgba(117, 216, 255, 0.16);
+  border-radius: 12px;
+  background: rgba(9, 21, 38, 0.56);
+  overflow: hidden;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background 0.15s ease;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-summary::-webkit-details-marker {
+  display: none;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-summary:hover {
+  background: rgba(117, 216, 255, 0.08);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-summary:focus-visible {
+  outline: 2px solid rgba(117, 216, 255, 0.5);
+  outline-offset: -2px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-chevron {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px 0 0;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  color: var(--askpage-subtle);
+  transform: rotate(-45deg);
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group[open] > .askpage-trace-group-summary .askpage-trace-group-chevron {
+  transform: rotate(45deg);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1px solid rgba(53, 208, 127, 0.55);
+  background: rgba(53, 208, 127, 0.14);
+  color: var(--askpage-green);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group[data-state="running"] .askpage-trace-group-icon {
+  border: 1.5px solid rgba(117, 216, 255, 0.22);
+  border-top-color: var(--askpage-cyan);
+  background: transparent;
+  animation: askpageTraceSpin 0.9s linear infinite;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-icon svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-label {
+  flex: 0 0 auto;
+  color: #dbeeff;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--askpage-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #gemini-qna-messages .gemini-msg-assistant .askpage-trace-group::details-content {
+    transition: block-size 0.22s ease, content-visibility 0.22s ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-body {
+  padding: 4px 12px 10px;
+  border-top: 1px solid rgba(117, 216, 255, 0.12);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry {
+  --askpage-trace-node-y: 16px;
+  position: relative;
+  padding: 5px 0 5px 28px;
+  color: var(--askpage-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 8px;
+  width: 1px;
+  background: rgba(117, 216, 255, 0.16);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry:first-child::before {
+  top: var(--askpage-trace-node-y);
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry:last-child::before {
+  bottom: calc(100% - var(--askpage-trace-node-y));
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry-status > p {
+  margin: 0;
+  color: var(--askpage-muted);
+  font-size: inherit;
+  line-height: inherit;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry-status::after {
+  content: '';
+  position: absolute;
+  top: calc(var(--askpage-trace-node-y) - 3.5px);
+  left: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3a4d66;
+  box-shadow: 0 0 0 3px #091526;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group[data-state="running"] .askpage-trace-group-entry-status:last-child::after {
+  background: var(--askpage-cyan);
+  animation: askpageTracePulse 1.6s ease-in-out infinite;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry-tool,
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group-entry-reasoning {
+  --askpage-trace-node-y: 19px;
+  padding-block: 2px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-trace-group[data-state="running"] .askpage-trace-group-entry-reasoning:last-child .askpage-tool-trace-icon {
+  animation: askpageTracePulse 1.6s ease-in-out infinite;
+}
+
 #gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-completion {
   border-color: rgba(75, 126, 191, 0.28);
   border-left-color: rgba(117, 216, 255, 0.48);
@@ -2346,8 +2623,48 @@
     radial-gradient(circle at 84% 10%, rgba(22, 135, 255, 0.12), transparent 34%);
 }
 
+/* 單一 composer：縮圖列、textarea、工具列共用同一個外框 */
 #gemini-qna-input-stack {
-  gap: 12px;
+  position: relative;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid rgba(111, 140, 173, 0.36);
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, rgba(17, 31, 49, 0.88), rgba(8, 17, 30, 0.88));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  box-sizing: border-box;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+#gemini-qna-input-stack:focus-within {
+  border-color: rgba(117, 216, 255, 0.68);
+  background: rgba(12, 25, 43, 0.96);
+  box-shadow: 0 0 0 4px rgba(22, 135, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+#gemini-qna-input-stack[data-askpage-drop-active="true"] {
+  border-style: dashed;
+  border-color: rgba(117, 216, 255, 0.92);
+  background: rgba(16, 48, 96, 0.6);
+}
+
+#gemini-qna-input-stack[data-askpage-drop-active="true"]::after {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  border-radius: 17px;
+  background: rgba(8, 30, 64, 0.86);
+  color: #cfe3ff;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+  pointer-events: none;
+  content: attr(data-drop-label);
 }
 
 #gemini-qna-input-row {
@@ -2355,19 +2672,18 @@
 }
 
 #gemini-qna-input {
-  min-height: 48px;
-  height: 48px;
-  max-height: calc((1.55em * 5) + 26px);
-  padding: 12px 14px;
-  border: 1px solid rgba(111, 140, 173, 0.36);
-  border-radius: 18px;
-  background:
-    linear-gradient(180deg, rgba(17, 31, 49, 0.88), rgba(8, 17, 30, 0.88));
+  min-height: 40px;
+  height: 40px;
+  max-height: calc((1.55em * 5) + 18px);
+  padding: 8px 6px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
   color: var(--askpage-ink);
   caret-color: var(--askpage-cyan);
   font-size: 14px;
   line-height: 1.55;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  box-shadow: none;
 }
 
 #gemini-qna-input::placeholder {
@@ -2375,19 +2691,122 @@
 }
 
 #gemini-qna-input:focus {
-  border-color: rgba(117, 216, 255, 0.68);
-  background: rgba(12, 25, 43, 0.96);
-  box-shadow: 0 0 0 4px rgba(22, 135, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  outline: none;
+}
+
+.askpage-composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.askpage-composer-spacer {
+  flex: 1 1 auto;
+}
+
+.askpage-composer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  min-width: 34px;
+  padding: 0 12px;
+  border: 1px solid rgba(117, 216, 255, 0.28);
+  border-radius: 10px;
+  background: rgba(15, 52, 92, 0.5);
+  color: #cdeeff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.askpage-composer-btn:hover,
+.askpage-screenshot-btn[aria-expanded="true"] {
+  border-color: rgba(151, 213, 255, 0.74);
+  background: rgba(23, 78, 134, 0.82);
+}
+
+.askpage-upload-image-btn {
+  width: 34px;
+  padding: 0;
+  font-size: 15px;
+  font-family: 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif;
+}
+
+.askpage-composer-btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.askpage-composer-btn[aria-disabled="true"]:hover {
+  border-color: rgba(117, 216, 255, 0.28);
+  background: rgba(15, 52, 92, 0.5);
+}
+
+.askpage-screenshot-menu {
+  position: absolute;
+  bottom: 50px;
+  left: 48px;
+  z-index: 60;
+  display: grid;
+  gap: 2px;
+  min-width: 168px;
+  padding: 6px;
+  border: 1px solid rgba(107, 136, 171, 0.38);
+  border-radius: 14px;
+  background: rgba(6, 14, 26, 0.98);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(117, 216, 255, 0.12);
+}
+
+.askpage-screenshot-menu[hidden],
+.askpage-input-image-strip-list[hidden],
+.askpage-input-image-strip-notice[hidden],
+.askpage-input-image-count[hidden] {
+  display: none;
+}
+
+.askpage-screenshot-menu-item {
+  padding: 9px 12px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: #dbeeff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: start;
+  cursor: pointer;
+}
+
+.askpage-screenshot-menu-item:hover,
+.askpage-screenshot-menu-item:focus-visible {
+  background: linear-gradient(90deg, rgba(51, 164, 255, 0.24), rgba(117, 216, 255, 0.12));
+  color: #ffffff;
+  outline: none;
+}
+
+.askpage-input-image-count {
+  margin-right: 4px;
+  color: var(--askpage-muted);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 #gemini-qna-btn {
-  width: 48px;
-  height: 48px;
-  min-width: 48px;
-  min-height: 48px;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
   padding: 0;
   border: 1px solid rgba(107, 181, 255, 0.88);
-  border-radius: 18px;
+  border-radius: 14px;
   background:
     radial-gradient(circle at 35% 20%, rgba(255, 255, 255, 0.42), transparent 24%),
     linear-gradient(145deg, var(--askpage-blue), var(--askpage-blue-2));
@@ -2405,6 +2824,29 @@
   transform: translateY(-1px);
   filter: saturate(1.1) brightness(1.05);
   box-shadow: 0 16px 34px rgba(0, 104, 240, 0.42), 0 0 26px rgba(0, 132, 255, 0.3);
+}
+
+#gemini-qna-btn .askpage-submit-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  /* 紙飛機的視覺重心偏右上，往左下微調才會看起來置中 */
+  transform: translate(-1px, 1px);
+  transition: transform 0.18s ease;
+  pointer-events: none;
+}
+
+#gemini-qna-btn:hover .askpage-submit-icon {
+  transform: translate(1px, -1px);
+}
+
+#gemini-qna-btn.askpage-submit-stop .askpage-submit-icon {
+  display: none;
 }
 
 #gemini-qna-btn.askpage-submit-stop {
@@ -2432,83 +2874,361 @@
   box-shadow: 0 16px 34px rgba(185, 28, 28, 0.52), 0 0 26px rgba(239, 68, 68, 0.34);
 }
 
-#askpage-input-image-strip {
-  padding: 12px 14px;
-  border: 1px dashed rgba(117, 216, 255, 0.36);
-  border-radius: 18px;
-  background: rgba(9, 23, 41, 0.64);
+#gemini-qna-btn.askpage-submit-steer {
+  border-color: rgba(117, 216, 255, 0.94);
+  background:
+    radial-gradient(circle at 35% 20%, rgba(255, 255, 255, 0.44), transparent 24%),
+    linear-gradient(145deg, #0ea5e9, #0284c7);
+  box-shadow: 0 12px 28px rgba(14, 165, 233, 0.38), 0 0 18px rgba(117, 216, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
-.askpage-input-image-strip-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 0;
+#gemini-qna-btn.askpage-submit-steer:hover {
+  filter: saturate(1.12) brightness(1.06);
+  box-shadow: 0 16px 34px rgba(14, 165, 233, 0.48), 0 0 24px rgba(117, 216, 255, 0.38);
 }
 
-.askpage-input-image-strip-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  border: 1px solid rgba(117, 216, 255, 0.34);
-  border-radius: 10px;
-  background: rgba(23, 47, 77, 0.76);
-  color: #dbeeff;
-  font-size: 20px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+/* --------------------------------------------------
+    上方 TODO 進度面板（非技術人員友善）與 Steer 引導標籤
+-------------------------------------------------- */
+#askpage-todo-panel[hidden] {
+  display: none;
 }
 
-.askpage-input-image-strip-copy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
+#askpage-todo-panel {
+  position: relative;
+  z-index: 8;
+  flex: 0 0 auto;
+  padding: 10px 18px 12px;
+  border-bottom: 1px solid rgba(107, 136, 171, 0.24);
+  background:
+    linear-gradient(180deg, rgba(9, 22, 39, 0.96), rgba(6, 15, 28, 0.94)),
+    radial-gradient(circle at 12% 0%, rgba(53, 208, 127, 0.12), transparent 42%);
+  color: var(--askpage-ink);
+  font-family: var(--askpage-font);
 }
 
-.askpage-input-image-strip-title {
-  color: #a8dfff;
-  font-size: 13px;
+#askpage-todo-panel.is-compact {
+  padding: 8px 18px;
 }
 
-.askpage-input-image-strip-meta,
-.askpage-input-image-strip-notice {
-  color: var(--askpage-muted);
-}
-
-.askpage-input-image-strip-actions {
+.askpage-todo-card {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 
-.askpage-upload-image-btn,
-.askpage-annotate-screen-btn {
-  display: inline-flex;
+.askpage-todo-header {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  min-height: 34px;
-  padding: 0 12px;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 800;
-  line-height: 1;
-  cursor: pointer;
-  border-color: rgba(117, 216, 255, 0.48);
-  border-radius: 10px;
-  background: rgba(15, 52, 92, 0.72);
-  color: #cdeeff;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.askpage-upload-image-btn:hover,
-.askpage-upload-image-btn:focus-visible,
-.askpage-annotate-screen-btn:hover,
-.askpage-annotate-screen-btn:focus-visible {
-  border-color: rgba(151, 213, 255, 0.74);
-  background: rgba(23, 78, 134, 0.82);
+.askpage-todo-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.askpage-todo-title {
+  color: #e6f2ff;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.askpage-todo-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid rgba(117, 216, 255, 0.26);
+  border-radius: 999px;
+  background: rgba(16, 42, 72, 0.68);
+  color: #a8dcff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.askpage-todo-header-actions,
+.askpage-todo-compact-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.askpage-todo-toggle-btn {
+  padding: 3px 10px;
+  border: 1px solid rgba(117, 216, 255, 0.24);
+  border-radius: 8px;
+  background: rgba(15, 32, 54, 0.72);
+  color: #cfe6ff;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.askpage-todo-toggle-btn:hover,
+.askpage-todo-toggle-btn:focus-visible {
+  border-color: rgba(117, 216, 255, 0.56);
+  background: rgba(24, 54, 90, 0.88);
+  color: #ffffff;
   outline: none;
 }
 
+.askpage-todo-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(148, 184, 226, 0.22);
+  border-radius: 7px;
+  background: rgba(15, 32, 54, 0.6);
+  color: #9cb6d3;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.askpage-todo-dismiss-btn:hover,
+.askpage-todo-dismiss-btn:focus-visible {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(127, 29, 29, 0.42);
+  color: #fecaca;
+  outline: none;
+}
+
+.askpage-todo-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(117, 216, 255, 0.14);
+  overflow: hidden;
+}
+
+.askpage-todo-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8 0%, #35d07f 100%);
+  transition: width 0.24s ease;
+}
+
+.askpage-todo-steer-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid rgba(117, 216, 255, 0.34);
+  border-radius: 10px;
+  background: rgba(14, 165, 233, 0.14);
+  color: #bae6fd;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.askpage-todo-steer-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: #38bdf8;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.85);
+  animation: askpageTodoPulse 1.2s ease-in-out infinite;
+}
+
+.askpage-todo-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 176px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.askpage-todo-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  color: #c5d7ea;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.askpage-todo-item.is-in-progress {
+  background: rgba(22, 135, 255, 0.16);
+  color: #f0f8ff;
+  font-weight: 700;
+}
+
+.askpage-todo-item.is-completed {
+  color: #88a4c0;
+}
+
+.askpage-todo-item.is-skipped {
+  color: #6f869f;
+  text-decoration: line-through;
+}
+
+.askpage-todo-item.is-stopped {
+  color: #fcd34d;
+}
+
+.askpage-todo-item.is-scroll-target {
+  scroll-initial-target: nearest;
+}
+
+.askpage-todo-item-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.askpage-todo-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.askpage-todo-status-icon svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.askpage-todo-status-icon.is-completed {
+  color: #35d07f;
+}
+
+.askpage-todo-status-icon.is-in-progress {
+  color: #38bdf8;
+  animation: askpageTodoSpin 1.3s linear infinite;
+}
+
+.askpage-todo-status-icon.is-pending {
+  color: #5e7a99;
+}
+
+.askpage-todo-status-icon.is-skipped {
+  color: #64748b;
+}
+
+.askpage-todo-status-icon.is-stopped {
+  color: #f59e0b;
+}
+
+.askpage-todo-compact-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+}
+
+.askpage-todo-compact-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #d6e9ff;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.askpage-todo-mini-track {
+  width: 72px;
+  height: 5px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: rgba(117, 216, 255, 0.16);
+  overflow: hidden;
+}
+
+#gemini-qna-messages .gemini-msg-user.askpage-msg-steer {
+  border-color: rgba(117, 216, 255, 0.72);
+  background:
+    linear-gradient(180deg, rgba(14, 116, 214, 0.94), rgba(7, 74, 158, 0.94)),
+    radial-gradient(circle at 18% 0%, rgba(125, 211, 252, 0.28), transparent 28%);
+}
+
+#gemini-qna-messages .gemini-msg-user .askpage-steer-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 8px;
+  margin-bottom: 2px;
+  padding: 1px 7px;
+  border: 1px solid rgba(186, 230, 253, 0.56);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+}
+
+@keyframes askpageTodoSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes askpageTodoPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+.askpage-input-image-strip-list {
+  padding: 6px 4px 2px;
+}
+
+.askpage-input-image-strip-notice {
+  margin: 8px 6px 0;
+  color: var(--askpage-muted);
+}
+
+.askpage-input-image-strip-notice[data-level="warning"] {
+  color: #f5b84a;
+}
+
+.askpage-input-image-strip-notice[data-level="error"] {
+  color: #ff8a8a;
+}
+
+.askpage-input-image-badge {
+  position: absolute;
+  left: 3px;
+  bottom: 1px;
+  font-size: 12px;
+  line-height: 1;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+
 .askpage-input-image-thumb {
+  width: 52px;
+  height: 52px;
   border-color: rgba(117, 216, 255, 0.34);
   background: rgba(4, 10, 18, 0.82);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
@@ -2538,6 +3258,198 @@
   background: linear-gradient(90deg, rgba(51, 164, 255, 0.24), rgba(117, 216, 255, 0.12));
   color: #ffffff;
   font-weight: 700;
+}
+
+/* --------------------------------------------------
+    /learn 技能草稿卡
+    模型只產生草稿；使用者按下「建立技能」才會寫入技能管理。
+    沿用深色主控台的色票（:host 的 --askpage-* 變數），
+    卡片是對話框裡的一塊面板，不另外開淺色主題。
+-------------------------------------------------- */
+#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft {
+  padding: 14px 16px;
+  /* 暖色左緣代表「有一件事等你決定」，與一般回答的青色區隔。 */
+  border-left-color: rgba(255, 154, 74, 0.62);
+}
+
+#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft p,
+#gemini-qna-messages .gemini-msg-assistant.askpage-msg-learn-draft li {
+  color: var(--askpage-ink);
+  font-weight: 400;
+}
+
+.askpage-learn-card {
+  display: grid;
+  gap: 10px;
+  color: var(--askpage-ink);
+  font-weight: 400;
+}
+
+.askpage-learn-card-heading {
+  color: #8fd8ff;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.askpage-learn-card-subtitle {
+  margin-top: -6px;
+  color: var(--askpage-muted);
+  font-size: 12px;
+}
+
+.askpage-learn-card-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.askpage-learn-card-fields dt {
+  color: var(--askpage-muted);
+  white-space: nowrap;
+}
+
+.askpage-learn-card-fields dd {
+  margin: 0;
+  color: var(--askpage-ink);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* 對話框既有的 p / li / pre 規則都帶 id + 類別，這裡必須同樣帶前綴才蓋得過。 */
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card-description {
+  margin: 0;
+  color: var(--askpage-ink);
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+/* 觸發名稱是斜線技能，沿用斜線清單 chip 的配色，而不是行內程式的橘字。 */
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card code {
+  background: rgba(27, 59, 99, 0.72);
+  border-color: rgba(117, 216, 255, 0.26);
+  color: #dbeeff;
+}
+
+.askpage-learn-card-body {
+  background: rgba(2, 8, 17, 0.54);
+  border: 1px solid rgba(117, 216, 255, 0.28);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.askpage-learn-card-body summary {
+  padding: 6px 10px;
+  color: #5fc8ff;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card-body pre {
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: none;
+  border-top: 1px solid rgba(93, 129, 170, 0.32);
+  border-radius: 0;
+  background: transparent;
+  color: #dbeaf8;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.askpage-learn-card-evidence {
+  color: var(--askpage-muted);
+  font-size: 12px;
+}
+
+.askpage-learn-card-evidence-title {
+  font-weight: 600;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card-evidence ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-learn-card-evidence li {
+  margin: 0;
+  color: var(--askpage-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+}
+
+.askpage-learn-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.askpage-learn-card-button {
+  padding: 6px 14px;
+  background: rgba(27, 59, 99, 0.72);
+  border: 1px solid rgba(117, 216, 255, 0.26);
+  border-radius: 8px;
+  color: #dbeeff;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.askpage-learn-card-button:hover:not(:disabled) {
+  background: rgba(22, 135, 255, 0.3);
+  border-color: rgba(117, 216, 255, 0.5);
+}
+
+.askpage-learn-card-button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.askpage-learn-card-primary {
+  background: var(--askpage-blue);
+  border-color: var(--askpage-blue-2);
+  color: #ffffff;
+}
+
+.askpage-learn-card-primary:hover:not(:disabled) {
+  background: var(--askpage-blue-2);
+  border-color: var(--askpage-blue-2);
+}
+
+.askpage-learn-card-status {
+  color: var(--askpage-muted);
+  font-size: 12.5px;
+}
+
+.askpage-learn-card-status[data-state="success"] {
+  color: var(--askpage-green);
+}
+
+.askpage-learn-card-status[data-state="error"] {
+  color: #ff7b7b;
+}
+
+.askpage-learn-card--created .askpage-learn-card-body,
+.askpage-learn-card--discarded .askpage-learn-card-body,
+.askpage-learn-card--discarded .askpage-learn-card-description {
+  opacity: 0.55;
+}
+
+@media (max-width: 720px) {
+  .askpage-learn-card-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .askpage-learn-card-fields dt {
+    white-space: normal;
+  }
 }
 
 @media (max-width: 720px) {
@@ -2589,21 +3501,39 @@
   .askpage-usage-command-item {
     grid-template-columns: minmax(72px, auto) minmax(0, 1fr);
   }
+
+  #askpage-todo-panel {
+    padding: 8px 14px 10px;
+  }
+
+  #askpage-todo-panel.is-compact {
+    padding: 7px 14px;
+  }
+
+  .askpage-todo-mini-track {
+    width: 48px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   #gemini-qna-dialog,
   .askpage-toolbar-btn,
   #gemini-qna-btn,
+  #gemini-qna-btn .askpage-submit-icon,
   #gemini-qna-input,
   #gemini-qna-messages .gemini-msg-assistant .askpage-tool-trace summary,
-  #gemini-qna-messages .gemini-msg-assistant .askpage-tool-trace-chevron {
+  #gemini-qna-messages .gemini-msg-assistant .askpage-tool-trace-chevron,
+  .askpage-todo-progress-fill,
+  .askpage-todo-toggle-btn,
+  .askpage-todo-dismiss-btn {
     transition: none;
   }
 
   #gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-status:last-child::after,
   #gemini-qna-messages .gemini-msg-assistant .askpage-tool-trace[data-state="pending"] .askpage-tool-trace-icon,
-  #gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-reasoning:last-child .askpage-tool-trace-icon {
+  #gemini-qna-messages .gemini-msg-assistant.askpage-agent-trace.askpage-agent-trace-reasoning:last-child .askpage-tool-trace-icon,
+  .askpage-todo-status-icon.is-in-progress,
+  .askpage-todo-steer-dot {
     animation: none;
   }
 }

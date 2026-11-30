@@ -10,6 +10,7 @@ console.log('[AskPage] Document ready state:', document.readyState);
 // Global state to prevent multiple dialogs
 let isDialogVisible = false;
 let conversationHistory = [];
+let conversationCompactionState = null;
 let conversationSelectedText = '';
 let inquiryConversationContext = null;
 let inquiryConversationContextPromise = null;
@@ -92,6 +93,7 @@ const GEMINI_MODEL_MAX_OUTPUT_TOKENS = {
     'gemini-4-carbon': 65536,
     'gemini-4-argon': 65536,
     'gemini-4-hydrogen': 65536,
+    'gemini-4-neon': 65536,
     'gemini-3.8-flash': 65536,
     'gemini-3.7-flash': 65536,
     'gemini-3.6-flash': 65536,
@@ -161,6 +163,8 @@ const AGENT_GLOW_VISIBLE_CLASS = 'askpage-agent-glow-visible';
 const AGENT_GLOW_FADE_DURATION_MS = 400;
 const ASK_TASK_CANCELLED_ERROR_NAME = 'AbortError';
 const ASK_TASK_STOP_BUTTON_CLASS = 'askpage-submit-stop';
+const ASK_TASK_STEER_BUTTON_CLASS = 'askpage-submit-steer';
+const TODO_PANEL_ID = 'askpage-todo-panel';
 const AUTO_SCROLL_PROGRAMMATIC_WINDOW_MS = 100;
 const AUTO_SCROLL_ANIMATION_DURATION_MS = 240;
 const ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX = 90;
@@ -269,25 +273,692 @@ function awaitWithAskTaskCancellation(value, signal) {
     });
 }
 
-function setAskTaskButtonState(button, isRunning) {
+function createTaskSteerBuffer() {
+    if (globalThis.AskPageAgentProgress && typeof globalThis.AskPageAgentProgress.createSteerBuffer === 'function') {
+        return globalThis.AskPageAgentProgress.createSteerBuffer();
+    }
+
+    const queue = [];
+    return {
+        enqueue(entry) {
+            if (!entry || !String(entry.question || '').trim()) {
+                return 0;
+            }
+            queue.push(entry);
+            return queue.length;
+        },
+        hasPending() {
+            return queue.length > 0;
+        },
+        peekCount() {
+            return queue.length;
+        },
+        drain() {
+            return queue.splice(0, queue.length);
+        }
+    };
+}
+
+function createEmptyAgentTodoState() {
+    return {
+        taskId: 0,
+        phase: 'idle',
+        items: [],
+        collapsed: false,
+        userCollapsedManually: false,
+        adjustingForSteer: false,
+        dismissed: false,
+        lastScrollTargetKey: '',
+        userScrolledList: false
+    };
+}
+
+let agentTodoState = createEmptyAgentTodoState();
+
+function resetAgentTodoStateForTask(taskId = 0) {
+    agentTodoState = {
+        ...createEmptyAgentTodoState(),
+        taskId
+    };
+    renderActiveTodoPanel();
+}
+
+function clearAgentTodoState() {
+    agentTodoState = createEmptyAgentTodoState();
+    renderActiveTodoPanel();
+}
+
+function applyAgentTodoUpdate(rawItems, task = null) {
+    if (task && activeAskTask && task !== activeAskTask) {
+        return [];
+    }
+    const progressLib = globalThis.AskPageAgentProgress;
+    const normalizedItems = progressLib && typeof progressLib.normalizeTodoItems === 'function'
+        ? progressLib.normalizeTodoItems(rawItems)
+        : (Array.isArray(rawItems) ? rawItems : []);
+    if (!normalizedItems.length) {
+        return [];
+    }
+
+    const targetTaskId = task?.id || activeAskTask?.id || agentTodoState.taskId;
+    const isSameTask = agentTodoState.taskId === targetTaskId && agentTodoState.taskId !== 0;
+    agentTodoState = {
+        taskId: targetTaskId,
+        phase: 'running',
+        items: normalizedItems,
+        collapsed: isSameTask ? agentTodoState.userCollapsedManually : false,
+        userCollapsedManually: isSameTask ? agentTodoState.userCollapsedManually : false,
+        adjustingForSteer: false,
+        dismissed: false,
+        lastScrollTargetKey: isSameTask ? agentTodoState.lastScrollTargetKey : '',
+        userScrolledList: isSameTask ? agentTodoState.userScrolledList : false
+    };
+    renderActiveTodoPanel();
+    return normalizedItems;
+}
+
+function markTodoPanelAdjustingForSteer(task = null) {
+    if (task && activeAskTask !== task) {
+        return;
+    }
+    const targetTaskId = task?.id || activeAskTask?.id || agentTodoState.taskId;
+    if (agentTodoState.taskId !== targetTaskId) {
+        agentTodoState = {
+            ...createEmptyAgentTodoState(),
+            taskId: targetTaskId,
+            phase: 'running'
+        };
+    } else if (agentTodoState.phase === 'idle') {
+        agentTodoState.phase = 'running';
+    }
+    agentTodoState.adjustingForSteer = true;
+    agentTodoState.dismissed = false;
+    renderActiveTodoPanel();
+}
+
+function finalizeAgentTodoStateForTask(task, outcome = 'completed') {
+    if (!task || (agentTodoState.taskId && agentTodoState.taskId !== task.id)) {
+        return;
+    }
+
+    agentTodoState.adjustingForSteer = false;
+    if (!agentTodoState.items.length) {
+        agentTodoState.phase = 'idle';
+        renderActiveTodoPanel();
+        return;
+    }
+
+    const progressLib = globalThis.AskPageAgentProgress;
+    agentTodoState.items = progressLib && typeof progressLib.finalizeTodoItemsOnTaskEnd === 'function'
+        ? progressLib.finalizeTodoItemsOnTaskEnd(agentTodoState.items, outcome)
+        : agentTodoState.items;
+    agentTodoState.phase = outcome === 'completed' ? 'completed' : 'stopped';
+    agentTodoState.collapsed = true;
+    renderActiveTodoPanel();
+}
+
+function computeAgentTodoSummary(items, phase) {
+    const progressLib = globalThis.AskPageAgentProgress;
+    if (progressLib && typeof progressLib.computeTodoSummary === 'function') {
+        return progressLib.computeTodoSummary(items, phase);
+    }
+    const list = Array.isArray(items) ? items : [];
+    const active = list.filter((item) => item?.status !== 'skipped');
+    const counted = active.length ? active : list;
+    const completed = counted.filter((item) => item?.status === 'completed').length;
+    const total = counted.length;
+    return {
+        total,
+        completed,
+        percent: total ? Math.round((completed / total) * 100) : 0,
+        currentItem: counted.find((item) => item?.status === 'in_progress') || counted.find((item) => item?.status === 'pending') || null,
+        hasItems: list.length > 0,
+        phase
+    };
+}
+
+function getTodoStatusIconSvg(status) {
+    if (status === 'completed') {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.8 8.3l2.7 2.7 5.7-5.8"/></svg>';
+    }
+    if (status === 'in_progress') {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5" stroke-dasharray="20 12"/></svg>';
+    }
+    if (status === 'stopped') {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="6" height="6" rx="1"/></svg>';
+    }
+    if (status === 'skipped') {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8h7"/></svg>';
+    }
+    return '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/></svg>';
+}
+
+function findAgentTodoScrollTargetIndex(items = [], phase = 'running') {
+    const progressLib = globalThis.AskPageAgentProgress;
+    if (progressLib && typeof progressLib.findTodoScrollTargetIndex === 'function') {
+        return progressLib.findTodoScrollTargetIndex(items, phase);
+    }
+    if (!Array.isArray(items) || !items.length) {
+        return -1;
+    }
+    const inProgressIndex = items.findIndex((item) => item?.status === 'in_progress');
+    if (inProgressIndex >= 0) {
+        return inProgressIndex;
+    }
+    if (phase === 'stopped') {
+        const stoppedIndex = items.findIndex((item) => item?.status === 'stopped');
+        if (stoppedIndex >= 0) {
+            return stoppedIndex;
+        }
+    }
+    if (phase === 'running') {
+        const pendingIndex = items.findIndex((item) => item?.status === 'pending');
+        if (pendingIndex >= 0) {
+            return pendingIndex;
+        }
+        for (let i = items.length - 1; i >= 0; i--) {
+            if (items[i]?.status === 'completed') {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+function scrollTodoRowIntoListView(listEl, targetRow) {
+    if (!listEl || !targetRow) {
+        return 0;
+    }
+    let itemTop = 0;
+    let itemHeight = 0;
+    let containerHeight = Number(listEl.clientHeight) || 0;
+    const scrollHeight = Number(listEl.scrollHeight) || 0;
+
+    if (typeof listEl.getBoundingClientRect === 'function' && typeof targetRow.getBoundingClientRect === 'function') {
+        const listRect = listEl.getBoundingClientRect();
+        const rowRect = targetRow.getBoundingClientRect();
+        if (listRect && rowRect && listRect.height > 0 && rowRect.height > 0) {
+            itemTop = (Number(listEl.scrollTop) || 0) + (rowRect.top - listRect.top);
+            itemHeight = rowRect.height;
+            if (!containerHeight) {
+                containerHeight = listRect.height;
+            }
+        } else {
+            itemTop = Number(targetRow.offsetTop) || 0;
+            itemHeight = Number(targetRow.offsetHeight) || 0;
+        }
+    } else {
+        itemTop = Number(targetRow.offsetTop) || 0;
+        itemHeight = Number(targetRow.offsetHeight) || 0;
+    }
+
+    const progressLib = globalThis.AskPageAgentProgress;
+    let nextScrollTop = 0;
+    if (progressLib && typeof progressLib.computeTodoScrollTop === 'function') {
+        nextScrollTop = progressLib.computeTodoScrollTop({
+            itemTop,
+            itemHeight,
+            containerHeight,
+            scrollHeight
+        });
+    } else {
+        const safeContainerHeight = Math.max(0, Number(containerHeight) || 0);
+        const safeScrollHeight = Math.max(0, Number(scrollHeight) || 0);
+        const maxScrollTop = Math.max(0, safeScrollHeight - safeContainerHeight);
+        if (safeContainerHeight > 0 && maxScrollTop > 0) {
+            const safeItemTop = Math.max(0, Number(itemTop) || 0);
+            const safeItemHeight = Math.max(0, Number(itemHeight) || 0);
+            const centered = Math.round(safeItemTop - Math.max(0, (safeContainerHeight - safeItemHeight) / 2));
+            nextScrollTop = Math.max(0, Math.min(maxScrollTop, centered));
+        }
+    }
+
+    listEl.scrollTop = nextScrollTop;
+    return nextScrollTop;
+}
+
+function syncMessagesScrollAfterTodoPanelLayout(phase) {
+    if (phase !== 'running'
+        || typeof activeDialogState === 'undefined'
+        || !activeDialogState?.messagesEl
+        || activeDialogState.autoScrollSuspended
+        || typeof scrollActiveMessagesToBottom !== 'function') {
+        return;
+    }
+    const targetEl = activeDialogState.messagesEl;
+    scrollActiveMessagesToBottom(targetEl, { duration: 0 });
+    if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+            if (activeDialogState?.messagesEl === targetEl && !activeDialogState.autoScrollSuspended) {
+                scrollActiveMessagesToBottom(targetEl, { duration: 0 });
+            }
+        });
+    }
+}
+
+function renderActiveTodoPanel() {
+    const panelId = typeof TODO_PANEL_ID !== 'undefined' ? TODO_PANEL_ID : 'askpage-todo-panel';
+    const panel = getActiveDialogElementById(panelId);
+    if (!panel || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        return;
+    }
+
+    const { phase, items, collapsed, adjustingForSteer, dismissed } = agentTodoState;
+    const hasItems = Array.isArray(items) && items.length > 0;
+    if (phase === 'idle' || dismissed || (!hasItems && !adjustingForSteer)) {
+        panel.hidden = true;
+        panel.classList.remove('is-compact');
+        panel.replaceChildren();
+        return;
+    }
+
+    panel.hidden = false;
+    panel.dataset.phase = phase;
+    const summary = computeAgentTodoSummary(items, phase);
+
+    // 剛送出 Steer 但模型尚未建立 TODO List 時，先顯示單行「調整計畫中」提示。
+    if (!hasItems && adjustingForSteer) {
+        panel.classList.add('is-compact');
+        const bar = document.createElement('div');
+        bar.className = 'askpage-todo-compact-bar';
+        const icon = document.createElement('span');
+        icon.className = 'askpage-todo-status-icon is-in-progress';
+        icon.innerHTML = getTodoStatusIconSvg('in_progress');
+        const text = document.createElement('span');
+        text.className = 'askpage-todo-compact-text';
+        text.textContent = getLocalizedText('todoAdjustingForSteer');
+        bar.appendChild(icon);
+        bar.appendChild(text);
+        panel.replaceChildren(bar);
+        syncMessagesScrollAfterTodoPanelLayout(phase);
+        return;
+    }
+
+    if (collapsed) {
+        panel.classList.add('is-compact');
+        const bar = document.createElement('div');
+        bar.className = 'askpage-todo-compact-bar';
+
+        const compactStatus = phase === 'completed'
+            ? 'completed'
+            : (phase === 'stopped' ? 'stopped' : 'in_progress');
+        const icon = document.createElement('span');
+        icon.className = `askpage-todo-status-icon is-${compactStatus.replace('_', '-')}`;
+        icon.innerHTML = getTodoStatusIconSvg(compactStatus);
+
+        const text = document.createElement('span');
+        text.className = 'askpage-todo-compact-text';
+        if (adjustingForSteer) {
+            text.textContent = getLocalizedText('todoAdjustingForSteer');
+        } else if (phase === 'running') {
+            const currentTitle = summary.currentItem?.title || getLocalizedText('todoPanelTitle');
+            text.textContent = getLocalizedText('todoCompactProgress', {
+                completed: summary.completed,
+                total: summary.total,
+                current: currentTitle
+            });
+        } else if (phase === 'completed') {
+            text.textContent = getLocalizedText('todoCompactCompleted', {
+                completed: summary.completed,
+                total: summary.total
+            });
+        } else {
+            text.textContent = getLocalizedText('todoCompactStopped', {
+                completed: summary.completed,
+                total: summary.total
+            });
+        }
+        text.title = text.textContent;
+
+        const miniTrack = document.createElement('div');
+        miniTrack.className = 'askpage-todo-mini-track';
+        const miniFill = document.createElement('div');
+        miniFill.className = 'askpage-todo-progress-fill';
+        miniFill.style.width = `${summary.percent}%`;
+        miniTrack.appendChild(miniFill);
+
+        const actions = document.createElement('div');
+        actions.className = 'askpage-todo-compact-actions';
+        const expandBtn = document.createElement('button');
+        expandBtn.type = 'button';
+        expandBtn.className = 'askpage-todo-toggle-btn';
+        expandBtn.textContent = getLocalizedText('todoExpandButton');
+        expandBtn.setAttribute('aria-expanded', 'false');
+        expandBtn.addEventListener('click', () => {
+            agentTodoState.collapsed = false;
+            agentTodoState.userCollapsedManually = false;
+            agentTodoState.userScrolledList = false;
+            renderActiveTodoPanel();
+        });
+        actions.appendChild(expandBtn);
+
+        if (phase !== 'running') {
+            const dismissBtn = document.createElement('button');
+            dismissBtn.type = 'button';
+            dismissBtn.className = 'askpage-todo-dismiss-btn';
+            dismissBtn.textContent = '×';
+            const dismissLabel = getLocalizedText('todoDismissButton');
+            dismissBtn.title = dismissLabel;
+            dismissBtn.setAttribute('aria-label', dismissLabel);
+            dismissBtn.addEventListener('click', () => {
+                agentTodoState.dismissed = true;
+                renderActiveTodoPanel();
+            });
+            actions.appendChild(dismissBtn);
+        }
+
+        bar.appendChild(icon);
+        bar.appendChild(text);
+        bar.appendChild(miniTrack);
+        bar.appendChild(actions);
+        panel.replaceChildren(bar);
+        syncMessagesScrollAfterTodoPanelLayout(phase);
+        return;
+    }
+
+    const previousListEl = typeof panel.querySelector === 'function'
+        ? panel.querySelector('.askpage-todo-list')
+        : null;
+    const previousScrollTop = previousListEl ? (Number(previousListEl.scrollTop) || 0) : null;
+
+    panel.classList.remove('is-compact');
+    const card = document.createElement('div');
+    card.className = 'askpage-todo-card';
+
+    const header = document.createElement('div');
+    header.className = 'askpage-todo-header';
+
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'askpage-todo-title-group';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'askpage-todo-title';
+    titleEl.textContent = getLocalizedText('todoPanelTitle');
+    const countEl = document.createElement('span');
+    countEl.className = 'askpage-todo-count';
+    countEl.textContent = getLocalizedText('todoProgressCount', {
+        completed: summary.completed,
+        total: summary.total
+    });
+    titleGroup.appendChild(titleEl);
+    titleGroup.appendChild(countEl);
+
+    const headerActions = document.createElement('div');
+    headerActions.className = 'askpage-todo-header-actions';
+    const hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'askpage-todo-toggle-btn';
+    hideBtn.textContent = getLocalizedText('todoHideButton');
+    hideBtn.setAttribute('aria-expanded', 'true');
+    hideBtn.addEventListener('click', () => {
+        agentTodoState.collapsed = true;
+        agentTodoState.userCollapsedManually = true;
+        renderActiveTodoPanel();
+    });
+    headerActions.appendChild(hideBtn);
+
+    if (phase !== 'running') {
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'askpage-todo-dismiss-btn';
+        dismissBtn.textContent = '×';
+        const dismissLabel = getLocalizedText('todoDismissButton');
+        dismissBtn.title = dismissLabel;
+        dismissBtn.setAttribute('aria-label', dismissLabel);
+        dismissBtn.addEventListener('click', () => {
+            agentTodoState.dismissed = true;
+            renderActiveTodoPanel();
+        });
+        headerActions.appendChild(dismissBtn);
+    }
+
+    header.appendChild(titleGroup);
+    header.appendChild(headerActions);
+    card.appendChild(header);
+
+    const progressTrack = document.createElement('div');
+    progressTrack.className = 'askpage-todo-progress-track';
+    const progressFill = document.createElement('div');
+    progressFill.className = 'askpage-todo-progress-fill';
+    progressFill.style.width = `${summary.percent}%`;
+    progressTrack.appendChild(progressFill);
+    card.appendChild(progressTrack);
+
+    if (adjustingForSteer) {
+        const steerBanner = document.createElement('div');
+        steerBanner.className = 'askpage-todo-steer-banner';
+        const dot = document.createElement('span');
+        dot.className = 'askpage-todo-steer-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        const bannerText = document.createElement('span');
+        bannerText.textContent = getLocalizedText('todoAdjustingForSteer');
+        steerBanner.appendChild(dot);
+        steerBanner.appendChild(bannerText);
+        card.appendChild(steerBanner);
+    }
+
+    const targetIndex = findAgentTodoScrollTargetIndex(items, phase);
+    const targetItem = targetIndex >= 0 ? items[targetIndex] : null;
+    const targetKey = targetItem ? `${phase}:${targetIndex}:${targetItem.status}:${targetItem.title}` : '';
+    const shouldPreserveUserScroll = Boolean(
+        previousListEl
+        && agentTodoState.userScrolledList
+        && targetKey === agentTodoState.lastScrollTargetKey
+    );
+    const shouldAutoScroll = targetIndex >= 0 && !shouldPreserveUserScroll;
+    agentTodoState.lastScrollTargetKey = targetKey;
+    if (shouldAutoScroll) {
+        agentTodoState.userScrolledList = false;
+    }
+
+    const listEl = document.createElement('ol');
+    listEl.className = 'askpage-todo-list';
+    let targetRow = null;
+    items.forEach((item, index) => {
+        const row = document.createElement('li');
+        row.className = `askpage-todo-item is-${item.status.replace('_', '-')}`;
+        if (index === targetIndex) {
+            targetRow = row;
+            if (shouldAutoScroll) {
+                row.classList.add('is-scroll-target');
+            }
+        }
+        row.dataset.status = item.status;
+
+        const statusIcon = document.createElement('span');
+        statusIcon.className = `askpage-todo-status-icon is-${item.status.replace('_', '-')}`;
+        statusIcon.innerHTML = getTodoStatusIconSvg(item.status);
+
+        const labelEl = document.createElement('span');
+        labelEl.className = 'askpage-todo-item-title';
+        labelEl.textContent = item.title;
+
+        row.appendChild(statusIcon);
+        row.appendChild(labelEl);
+        listEl.appendChild(row);
+    });
+    card.appendChild(listEl);
+    panel.replaceChildren(card);
+
+    let lastProgrammaticScrollTop = 0;
+    if (typeof listEl.addEventListener === 'function') {
+        listEl.addEventListener('scroll', () => {
+            if (Math.abs((Number(listEl.scrollTop) || 0) - lastProgrammaticScrollTop) > 2) {
+                agentTodoState.userScrolledList = true;
+            }
+        }, { passive: true });
+    }
+
+    if (shouldAutoScroll && targetRow) {
+        const applyTargetScroll = () => {
+            lastProgrammaticScrollTop = scrollTodoRowIntoListView(listEl, targetRow);
+        };
+        applyTargetScroll();
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+                if ((typeof panel.contains !== 'function' || panel.contains(listEl)) && !agentTodoState.userScrolledList) {
+                    applyTargetScroll();
+                }
+            });
+        }
+    } else if (shouldPreserveUserScroll && previousScrollTop !== null) {
+        lastProgrammaticScrollTop = previousScrollTop;
+        listEl.scrollTop = previousScrollTop;
+    }
+    syncMessagesScrollAfterTodoPanelLayout(phase);
+}
+
+function getActiveAskTaskButtonMode(inputValue = null) {
+    if (!activeAskTask) {
+        return 'idle';
+    }
+    const resolvedValue = inputValue !== null && inputValue !== undefined
+        ? inputValue
+        : (getActiveDialogElementById('gemini-qna-input')?.value || '');
+    return String(resolvedValue).trim().length > 0 ? 'steer' : 'running';
+}
+
+function setAskTaskButtonState(button, stateOrIsRunning) {
     if (!button) {
         return;
     }
 
-    const labelKey = isRunning ? 'stopTask' : 'submitQuestion';
+    const mode = typeof stateOrIsRunning === 'string'
+        ? stateOrIsRunning
+        : (stateOrIsRunning ? 'running' : 'idle');
+    const isRunningStop = mode === 'running';
+    const isSteer = mode === 'steer';
+    const labelKey = isRunningStop ? 'stopTask' : (isSteer ? 'steerTask' : 'submitQuestion');
     const label = getLocalizedText(labelKey);
-    button.classList.toggle(ASK_TASK_STOP_BUTTON_CLASS, isRunning);
+    const steerButtonClass = typeof ASK_TASK_STEER_BUTTON_CLASS !== 'undefined'
+        ? ASK_TASK_STEER_BUTTON_CLASS
+        : 'askpage-submit-steer';
+    button.classList.toggle(ASK_TASK_STOP_BUTTON_CLASS, isRunningStop);
+    button.classList.toggle(steerButtonClass, isSteer);
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.setAttribute('aria-busy', isRunning ? 'true' : 'false');
-    button.dataset.askpageTaskState = isRunning ? 'running' : 'idle';
+    button.setAttribute('aria-busy', isRunningStop ? 'true' : 'false');
+    button.dataset.askpageTaskState = mode;
 }
 
 function refreshActiveAskTaskButton() {
     setAskTaskButtonState(
         getActiveDialogElementById('gemini-qna-btn'),
-        Boolean(activeAskTask)
+        getActiveAskTaskButtonMode()
     );
+    refreshClearConversationButton();
+}
+
+// 沒有對話可清、或回答生成中（handleAsk 會直接 return）時停用清除按鈕
+function refreshClearConversationButton() {
+    const clearButton = getActiveDialogElementById('askpage-clear-conversation-btn');
+    if (clearButton) {
+        clearButton.disabled = Boolean(activeAskTask) || conversationHistory.length === 0;
+    }
+}
+
+// ---------- /learn：目前頁面工作階段的工具軌跡 ----------
+// 只存在內容腳本記憶體：換頁、重新整理、重新載入擴充功能或清除對話都會消失，
+// 也刻意不寫入 chrome.storage.session / local。真正的「保存」只有使用者按下
+// 草稿卡的「建立技能」時才會發生。
+let learnTraceStore = null;
+let activeLearnTaskId = null;
+const learnDrafts = new Map();
+let learnDraftSequence = 0;
+
+function getLearnTraceStore() {
+    const library = globalThis.AskPageLearnContext;
+    if (!library) {
+        return null;
+    }
+    if (!learnTraceStore) {
+        learnTraceStore = library.createTraceStore({
+            pageUrl: getCurrentPageUrl(),
+            now: Date.now()
+        });
+    }
+    return learnTraceStore;
+}
+
+function resetLearnTraceStore() {
+    if (learnTraceStore) {
+        globalThis.AskPageLearnContext?.resetTraceStore?.(learnTraceStore);
+    }
+    learnDrafts.clear();
+    activeLearnTaskId = null;
+}
+
+// 收集器永遠不拋錯：軌跡只是加分項，不能影響對話本身。
+function collectLearnTrace(traceEvent) {
+    const library = globalThis.AskPageLearnContext;
+    const store = getLearnTraceStore();
+    if (!library || !store || activeLearnTaskId === null || !traceEvent) {
+        return;
+    }
+    try {
+        if (traceEvent.type === 'tool-call') {
+            library.recordToolCalls(store, activeLearnTaskId, {
+                round: traceEvent.round,
+                toolCalls: traceEvent.toolCalls || []
+            });
+        } else if (traceEvent.type === 'tool-result') {
+            library.recordToolResults(store, activeLearnTaskId, {
+                round: traceEvent.round,
+                toolResults: traceEvent.toolResults || []
+            });
+        }
+    } catch (error) {
+        console.warn('[AskPage] Failed to record learn trace:', error);
+    }
+}
+
+function isLearnModeEnabled(task) {
+    return Boolean(task && task.learnMode === true);
+}
+
+// 內容腳本唯一會寫入 ASKPAGE_SKILLS 的地方：只有使用者按下草稿卡的「建立技能」才會走到這裡。
+// 設定頁的 saveSkills 寫的是陣列（不是 JSON 字串），這裡必須一致。
+async function createSkillFromLearnDraft(draft) {
+    const library = getSkillsLibrary();
+    if (!library || !draft) {
+        return { ok: false, reason: 'skills-library-unavailable' };
+    }
+    try {
+        const { skills: existing } = await loadSkillsRuntime();
+
+        const command = library.normalizeSkillCommand(draft.command);
+        // 寫入前重讀：設定頁可能在這段期間新增了同一個觸發名稱。
+        if (library.findSkillByCommand(existing, command, { includeDisabled: true })
+            || library.findSkillByName(existing, draft.name, { includeDisabled: true })) {
+            return { ok: false, reason: 'conflict' };
+        }
+
+        const name = library.makeUniqueSkillName(
+            library.slugifySkillName(draft.name || command),
+            existing.map((skill) => skill.name)
+        );
+        const skill = library.normalizeSkill({
+            name,
+            command,
+            description: draft.description,
+            instructions: draft.instructions,
+            invocation: draft.invocation,
+            enabled: true,
+            userInvocable: true,
+            askpage: {
+                mode: draft.mode,
+                urlPrefix: draft.urlPrefix
+            }
+        });
+        if (!skill) {
+            return { ok: false, reason: 'invalid' };
+        }
+        await chrome.storage.local.set({ [library.SKILLS_STORAGE_KEY]: [...existing, skill] });
+        // chrome.storage.onChanged 會讓技能快取失效，/ 自動完成下一次就會看到新技能。
+        return { ok: true, skill };
+    } catch (error) {
+        console.error('[AskPage] Failed to save learned skill:', error);
+        return { ok: false, reason: 'storage-failed', error: error?.message || String(error) };
+    }
 }
 
 function beginAskTask() {
@@ -300,9 +971,14 @@ function beginAskTask() {
         id: ++askTaskSequence,
         controller,
         signal: controller.signal,
-        cancelRequested: false
+        cancelRequested: false,
+        steerBuffer: createTaskSteerBuffer(),
+        agentModeEnabled: false,
+        outcome: 'completed',
+        suppressCancelledNotice: false
     };
     activeAskTask = task;
+    resetAgentTodoStateForTask(task.id);
     refreshActiveAskTaskButton();
     return task;
 }
@@ -313,6 +989,7 @@ function cancelActiveAskTask() {
     }
 
     activeAskTask.cancelRequested = true;
+    activeAskTask.outcome = 'stopped';
     if (!activeAskTask.signal.aborted) {
         activeAskTask.controller.abort();
     }
@@ -324,7 +1001,9 @@ function finishAskTask(task) {
         return;
     }
 
+    const outcome = task.cancelRequested ? 'stopped' : (task.outcome || 'completed');
     activeAskTask = null;
+    finalizeAgentTodoStateForTask(task, outcome);
     refreshActiveAskTaskButton();
 }
 
@@ -741,11 +1420,14 @@ function clearAutoScrollAnimationFrame(dialogState) {
 }
 
 function shouldIgnoreProgrammaticMessagesScroll(dialogState, messagesElement) {
-    const isAtLastProgrammaticPosition = Math.abs(messagesElement.scrollTop - dialogState.lastProgrammaticScrollTop) <= 1;
-    const maxScrollTop = Math.max(0, messagesElement.scrollHeight - messagesElement.clientHeight);
+    const currentScrollTop = Number(messagesElement.scrollTop) || 0;
+    const maxScrollTop = Math.max(0, (Number(messagesElement.scrollHeight) || 0) - (Number(messagesElement.clientHeight) || 0));
+    const isAtBottom = Math.abs(currentScrollTop - maxScrollTop) <= 2;
+    const isAtLastProgrammaticPosition = Math.abs(currentScrollTop - (Number(dialogState.lastProgrammaticScrollTop) || 0)) <= 2;
 
-    return isAtLastProgrammaticPosition
-        && (dialogState.isAutoScrolling || Math.abs(messagesElement.scrollTop - maxScrollTop) <= 1);
+    return dialogState.isAutoScrolling
+        || isAtBottom
+        || isAtLastProgrammaticPosition;
 }
 
 function suspendMessagesAutoScroll(messagesElement) {
@@ -755,16 +1437,33 @@ function suspendMessagesAutoScroll(messagesElement) {
     }
 
     dialogState.autoScrollSuspended = true;
+    dialogState.isAutoScrolling = false;
+    clearAutoScrollAnimationFrame(dialogState);
+    clearAutoScrollResetTimer(dialogState);
 }
 
-function resumeActiveMessagesAutoScroll(fallbackMessagesEl) {
+function resumeActiveMessagesAutoScroll(fallbackMessagesEl, options = {}) {
     const targetMessagesEl = getActiveMessagesElement(fallbackMessagesEl);
     const dialogState = getActiveDialogStateForMessages(targetMessagesEl);
     if (dialogState) {
         dialogState.autoScrollSuspended = false;
     }
 
-    scrollMessagesToBottom(targetMessagesEl);
+    const duration = Number.isFinite(options.duration) ? options.duration : 0;
+    scrollMessagesToBottom(targetMessagesEl, {
+        force: true,
+        duration
+    });
+
+    if (options.deferFollowUp !== false && typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+            const latestMessagesEl = getActiveMessagesElement(fallbackMessagesEl);
+            const latestState = getActiveDialogStateForMessages(latestMessagesEl);
+            if (latestMessagesEl && (!latestState || !latestState.autoScrollSuspended)) {
+                scrollMessagesToBottom(latestMessagesEl, { force: false, duration: 0 });
+            }
+        });
+    }
 }
 
 function setAutoScrollResetState(dialogState) {
@@ -800,6 +1499,7 @@ function animateScrollTo(messagesElement, targetScrollTop, options = {}) {
     const currentScrollTop = messagesElement.scrollTop;
     const distance = clampedScrollTop - currentScrollTop;
 
+    dialogState.lastProgrammaticScrollTop = currentScrollTop;
     dialogState.isAutoScrolling = true;
     clearAutoScrollResetTimer(dialogState);
     clearAutoScrollAnimationFrame(dialogState);
@@ -818,7 +1518,12 @@ function animateScrollTo(messagesElement, targetScrollTop, options = {}) {
     };
 
     const step = (now) => {
-        const elapsed = now - start;
+        if (!dialogState.isAutoScrolling || (dialogState.autoScrollSuspended && !force)) {
+            clearAutoScrollAnimationFrame(dialogState);
+            dialogState.isAutoScrolling = false;
+            return;
+        }
+        const elapsed = Math.max(0, now - start);
         const progress = Math.min(1, elapsed / duration);
         const eased = easeOutCubic(progress);
         messagesElement.scrollTop = currentScrollTop + (distance * eased);
@@ -858,6 +1563,23 @@ function appendNodeToActiveMessages(messageNode, fallbackMessagesEl, options = {
         });
     }
     return messageNode;
+}
+
+function removeActiveUsagePromptMessages(fallbackMessagesEl) {
+    const targetMessagesEl = getActiveMessagesElement(fallbackMessagesEl);
+    if (!targetMessagesEl || typeof targetMessagesEl.querySelectorAll !== 'function') {
+        return 0;
+    }
+
+    const usagePromptNodes = Array.from(targetMessagesEl.querySelectorAll('.askpage-usage-prompt'));
+    usagePromptNodes.forEach((node) => {
+        if (typeof node.remove === 'function') {
+            node.remove();
+        } else if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+            node.parentNode.removeChild(node);
+        }
+    });
+    return usagePromptNodes.length;
 }
 
 function containsLocalizedMessageTemplate(text, key) {
@@ -910,6 +1632,23 @@ function scrollMessagesToBottom(messagesElement, options = {}) {
 
 function scrollActiveMessagesToBottom(fallbackMessagesEl, options = {}) {
     scrollMessagesToBottom(getActiveMessagesElement(fallbackMessagesEl), options);
+}
+
+// 「/」技能提示框的位置：預設貼在輸入框下方；下方放不下而上方空間較大時改放到上方，
+// 並依可用空間縮小最大高度，避免提示框超出視窗、使用者看不到可用的技能。
+const INTELLI_BOX_MAX_HEIGHT = 180;
+const INTELLI_BOX_GAP = 2;
+const INTELLI_BOX_VIEWPORT_MARGIN = 8;
+function computeIntelliBoxPlacement({ anchorTop, anchorBottom, viewportHeight, contentHeight }) {
+    const naturalHeight = Math.min(Math.max(Number(contentHeight) || 0, 0), INTELLI_BOX_MAX_HEIGHT);
+    const spaceBelow = Math.max(viewportHeight - anchorBottom - INTELLI_BOX_GAP - INTELLI_BOX_VIEWPORT_MARGIN, 0);
+    const spaceAbove = Math.max(anchorTop - INTELLI_BOX_GAP - INTELLI_BOX_VIEWPORT_MARGIN, 0);
+    if (naturalHeight <= spaceBelow || spaceBelow >= spaceAbove) {
+        const height = Math.min(naturalHeight, spaceBelow) || naturalHeight;
+        return { placement: 'below', top: anchorBottom + INTELLI_BOX_GAP, maxHeight: height };
+    }
+    const height = Math.min(naturalHeight, spaceAbove);
+    return { placement: 'above', top: anchorTop - INTELLI_BOX_GAP - height, maxHeight: height };
 }
 
 function closeActiveDialog() {
@@ -1002,10 +1741,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 const PROMPT_HISTORY_STORAGE = 'ASKPAGE_PROMPT_HISTORY';
 
 // New storage keys for multi-provider support
-const SCREENSHOT_ENABLED_STORAGE = 'SCREENSHOT_ENABLED';
 const HTML_MODE_ENABLED_STORAGE = 'HTML_MODE_ENABLED';
 const AGENT_GLOW_EFFECT_ENABLED_STORAGE = 'AGENT_GLOW_EFFECT_ENABLED';
 const REASONING_EFFORTS_STORAGE = 'ASKPAGE_REASONING_EFFORTS';
+const OPENAI_COMPATIBLE_REQUEST_QUIRKS_STORAGE = 'ASKPAGE_OPENAI_COMPATIBLE_REQUEST_QUIRKS';
+const MODEL_CONTEXT_WINDOWS_STORAGE = 'ASKPAGE_MODEL_CONTEXT_WINDOWS';
 const CUSTOM_COMMAND_MODE_AGENT = 'agent';
 const CUSTOM_COMMAND_MODE_INQUIRY = 'inquiry';
 const CUSTOM_COMMAND_MODE_UNSPECIFIED = 'unspecified';
@@ -1014,8 +1754,11 @@ const CUSTOM_COMMAND_MODE_DEFAULT = CUSTOM_COMMAND_MODE_UNSPECIFIED;
 // Storage keys for custom slash command prompts
 const CUSTOM_SUMMARY_PROMPT_STORAGE = 'CUSTOM_SUMMARY_PROMPT';
 const CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE = 'CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS';
+const CUSTOM_SUMMARY_AUTO_SUBMIT_STORAGE = 'CUSTOM_SUMMARY_AUTO_SUBMIT';
 const CUSTOM_COMMANDS_STORAGE = 'CUSTOM_COMMANDS';
 const CUSTOM_COMMAND_USAGE_STORAGE = 'CUSTOM_COMMAND_USAGE';
+const ASKPAGE_SKILLS_STORAGE = 'ASKPAGE_SKILLS';
+const CUSTOM_SUMMARY_ENABLED_STORAGE = 'CUSTOM_SUMMARY_ENABLED';
 const CUSTOM_SYSTEM_PROMPT_STORAGE = 'CUSTOM_SYSTEM_PROMPT';
 const pendingReasoningValues = new Map();
 
@@ -1317,6 +2060,18 @@ function resolveBuiltinTemplate(template, builtinValues) {
     return expandSnippetTemplate(template, {}, false, builtinValues).prompt;
 }
 
+// 只替換保留變數，使用者變數維持 ${名稱} 原文，讓模型看得到哪些值還需要向使用者確認。
+function resolveBuiltinTemplateKeepingVariables(template, builtinValues) {
+    return tokenizeSnippetTemplate(template, builtinValues)
+        .map((token) => {
+            if (token.type === 'literal') {
+                return token.text;
+            }
+            return token.hasDefault ? `\${${token.name}:${token.defaultValue}}` : `\${${token.name}}`;
+        })
+        .join('');
+}
+
 // 重用 expandSnippetTemplate 已算出的 hint/value 邊界，避免重新解析變數語意。
 // showVariableLabels 必須與產生該 displayOffset 的畫面採用同一顯示模式，偏移量才不會偏移。
 // builtinValues 必須與產生畫面時相同，否則保留變數展開長度不一致會讓偏移量漂移。
@@ -1415,6 +2170,128 @@ function getSnippetExecution(state) {
         return null;
     }
     return state.executeCustomCommand;
+}
+
+// ---------- 「/技能名稱 補充文字」 ----------
+
+// 第一個空白之前是技能名稱，之後（去掉前後空白）是使用者補充的文字；不是以 / 開頭時整段都是 command。
+function splitSkillInvocation(text) {
+    const value = String(text ?? '').trim();
+    const match = value.match(/^(\/\S+)(?:\s+([\s\S]*))?$/);
+    if (!match) {
+        return { command: value, args: '' };
+    }
+    return { command: match[1], args: (match[2] || '').trim() };
+}
+
+// 補充文字接在技能提示詞全文的最後面；提示詞不是以換行結尾時，先補兩個換行再接上。
+function appendSkillArguments(prompt, args) {
+    const extra = String(args ?? '').trim();
+    const base = String(prompt ?? '');
+    if (!extra) {
+        return base;
+    }
+    if (!base) {
+        return extra;
+    }
+    return base.endsWith('\n') ? `${base}${extra}` : `${base}\n\n${extra}`;
+}
+
+// 以 shell 風格切分參數（與 Claude Code 相同）：空白分隔，單引號或雙引號包住的內容算一個參數。
+// 回傳每個參數的值與它在原字串中的起訖位置。
+function tokenizeSkillArguments(args) {
+    const text = String(args ?? '');
+    const tokens = [];
+    let index = 0;
+    while (index < text.length) {
+        while (index < text.length && /\s/.test(text[index])) {
+            index += 1;
+        }
+        if (index >= text.length) {
+            break;
+        }
+        const start = index;
+        let value = '';
+        while (index < text.length && !/\s/.test(text[index])) {
+            const char = text[index];
+            if (char === '"' || char === '\'') {
+                const close = text.indexOf(char, index + 1);
+                if (close === -1) {
+                    value += text.slice(index + 1);
+                    index = text.length;
+                    break;
+                }
+                value += text.slice(index + 1, close);
+                index = close + 1;
+            } else {
+                value += char;
+                index += 1;
+            }
+        }
+        tokens.push({ value, start, end: index });
+    }
+    return tokens;
+}
+
+// 依序把參數填入變數。最後一個變數接收剩下的全部文字（含空白），
+// 所以「/stylebot example.com make the header blue」會得到 site=example.com、what=make the header blue。
+// 沒有對應參數的變數使用預設值；沒有預設值的列入 missing。
+function assignSkillArguments(variables, args) {
+    const list = Array.isArray(variables) ? variables : [];
+    const text = String(args ?? '');
+    const tokens = tokenizeSkillArguments(text);
+    const values = {};
+    const missing = [];
+    list.forEach((variable, index) => {
+        let value = '';
+        if (index < tokens.length) {
+            const isLast = index === list.length - 1;
+            value = isLast && tokens.length - index > 1
+                ? text.slice(tokens[index].start).trim()
+                : tokens[index].value;
+        }
+        if (value === '' && variable.hasDefault) {
+            value = variable.defaultValue;
+        }
+        if (value === '' && !variable.hasDefault) {
+            missing.push(variable.name);
+        }
+        values[variable.name] = value;
+    });
+    return { values, missing };
+}
+
+function formatSkillArgumentHint(variable) {
+    return variable.hasDefault ? `[${variable.name}:${variable.defaultValue}]` : `[${variable.name}]`;
+}
+
+// 輸入框中「/技能名稱 」後面顯示的灰色提示：只列出還沒開始輸入的變數。
+// rawArgs 是技能名稱與一個空白之後的原始文字（不 trim，才知道使用者是否已經打了下一個空白）。
+function buildSkillArgumentHint(variables, rawArgs) {
+    const list = Array.isArray(variables) ? variables : [];
+    const text = String(rawArgs ?? '');
+    const started = tokenizeSkillArguments(text).length;
+    const remaining = list.slice(started);
+    if (!remaining.length) {
+        return '';
+    }
+    const hint = remaining.map(formatSkillArgumentHint).join(' ');
+    return text === '' || /\s$/.test(text) ? hint : ` ${hint}`;
+}
+
+// 技能提示詞加上使用者補充的文字：有變數時依序填入變數，沒有變數時接在全文最後面。
+// missing 不為空時代表有必填變數沒有值，不可送出；usage 是給使用者看的用法範例。
+function resolveSkillPromptWithArguments(command, template, args, builtinValues) {
+    const variables = extractTemplateVariables(template, builtinValues);
+    if (!variables.length) {
+        return { prompt: appendSkillArguments(resolveBuiltinTemplate(template, builtinValues), args), missing: [], usage: command };
+    }
+    const usage = `${command} ${variables.map(formatSkillArgumentHint).join(' ')}`;
+    const { values, missing } = assignSkillArguments(variables, args);
+    if (missing.length) {
+        return { prompt: '', missing, usage };
+    }
+    return { prompt: expandSnippetTemplate(template, values, false, builtinValues).prompt, missing: [], usage };
 }
 
 // API key masking for console output
@@ -1567,6 +2444,14 @@ const GEMINI_REASONING_CAPABILITIES = {
         defaultValue: 'medium'
     },
     'gemini-4-hydrogen': {
+        kind: 'level',
+        options: ['low', 'medium', 'high', 'xhigh'],
+        valueAliases: { minimal: 'low' },
+        defaultValue: 'high'
+    },
+    // Neon 官方只接受 LOW／MEDIUM／HIGH（預設）／XHIGH，送 MINIMAL 會回 HTTP 400。
+    // https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-neon
+    'gemini-4-neon': {
         kind: 'level',
         options: ['low', 'medium', 'high', 'xhigh'],
         valueAliases: { minimal: 'low' },
@@ -2355,7 +3240,11 @@ async function getEnabledProviderModelOptions() {
             });
         }
     }
-    return options;
+    // providerName 保留原本的英文預設值；providerDisplayName 與標題列按鈕的名稱一致。
+    return options.map((option) => ({
+        ...option,
+        providerDisplayName: getProviderDialogDisplayName(providers.find((p) => p.id === option.providerId))
+    }));
 }
 
 // Get active provider config details
@@ -2437,6 +3326,137 @@ async function recordGeminiApiKeyTier(apiKey = '', tier = '') {
     }
 }
 
+async function getCachedModelContextWindows() {
+    try {
+        if (typeof chrome === 'undefined' || !chrome?.storage?.local?.get) {
+            return {};
+        }
+        const storageKey = globalThis.AskPageContextCompaction?.MODEL_CONTEXT_WINDOWS_STORAGE || MODEL_CONTEXT_WINDOWS_STORAGE;
+        const result = await chrome.storage.local.get([storageKey]);
+        const stored = result?.[storageKey];
+        return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+    } catch {
+        return {};
+    }
+}
+
+async function saveLearnedModelContextWindow(providerType = '', model = '', contextWindow = 0, providerId = '') {
+    const compactor = globalThis.AskPageContextCompaction;
+    if (!compactor || !Number.isFinite(Number(contextWindow)) || Number(contextWindow) <= 0) {
+        return;
+    }
+    try {
+        if (typeof chrome === 'undefined' || !chrome?.storage?.local?.get || !chrome?.storage?.local?.set) {
+            return;
+        }
+        const storageKey = compactor.MODEL_CONTEXT_WINDOWS_STORAGE || MODEL_CONTEXT_WINDOWS_STORAGE;
+        const typeKey = compactor.buildContextWindowCacheKey(providerType, model, '');
+        const idKey = providerId ? compactor.buildContextWindowCacheKey(providerType, model, providerId) : '';
+        if (!typeKey && !idKey) {
+            return;
+        }
+        const result = await chrome.storage.local.get([storageKey]);
+        const existing = result?.[storageKey];
+        const nextLimits = existing && typeof existing === 'object' && !Array.isArray(existing)
+            ? { ...existing }
+            : {};
+        const normalizedLimit = Math.floor(Number(contextWindow));
+        if (idKey) {
+            nextLimits[idKey] = normalizedLimit;
+        }
+        if (typeKey && !providerId) {
+            nextLimits[typeKey] = normalizedLimit;
+        }
+        await chrome.storage.local.set({ [storageKey]: nextLimits });
+    } catch (storageError) {
+        console.warn('[AskPage] Failed to persist learned model context window:', storageError);
+    }
+}
+
+async function resolveActiveModelContextWindow(providerType = '', model = '', providerId = '') {
+    const compactor = globalThis.AskPageContextCompaction;
+    if (!compactor) {
+        return null;
+    }
+    const cachedLimits = await getCachedModelContextWindows();
+    return compactor.resolveModelContextWindow(providerType, model, {
+        cachedLimits,
+        providerId
+    });
+}
+
+function applyConversationCompactionState(summaryText = '', compactedTurnCount = 0) {
+    const cleaned = String(summaryText || '').trim();
+    const validCount = Number.isInteger(compactedTurnCount) && compactedTurnCount > 0 ? compactedTurnCount : 0;
+    if (!cleaned || validCount <= 0) {
+        return;
+    }
+    conversationCompactionState = {
+        summaryText: cleaned,
+        compactedTurnCount: Math.min(validCount, conversationHistory.length),
+        updatedAt: Date.now()
+    };
+}
+
+async function loadAutoCompactionSettings() {
+    const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+    const defaults = compactor?.normalizeAutoCompactionSettings
+        ? compactor.normalizeAutoCompactionSettings()
+        : {
+            enabled: true,
+            thresholdPercent: 80,
+            maxTriggerTokens: null
+        };
+    if (!compactor || typeof chrome === 'undefined' || !chrome?.storage?.local?.get) {
+        return defaults;
+    }
+    try {
+        const stored = await chrome.storage.local.get([
+            compactor.AUTO_COMPACTION_ENABLED_STORAGE,
+            compactor.AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE,
+            compactor.AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE
+        ]);
+        return compactor.normalizeAutoCompactionSettings(stored);
+    } catch {
+        return defaults;
+    }
+}
+
+async function createLoopCompactionOptions({
+    providerType = '',
+    providerId = '',
+    model = '',
+    format = 'openai',
+    systemPrompt = '',
+    maxOutputTokens = 0,
+    sendCompactionRequest = null,
+    onResetStreamedAnswer = null
+} = {}) {
+    const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+    if (!compactor) {
+        return null;
+    }
+    const resolved = await resolveActiveModelContextWindow(providerType, model, providerId);
+    const autoCompactionSettings = await loadAutoCompactionSettings();
+    const historyPayload = buildHistoryPayloadWithEndCounts(format);
+    return {
+        providerType,
+        providerId,
+        model,
+        systemPrompt,
+        maxOutputTokens,
+        contextWindow: resolved?.contextWindow || 0,
+        enabled: autoCompactionSettings.enabled,
+        thresholdPercent: autoCompactionSettings.thresholdPercent,
+        maxTriggerTokens: autoCompactionSettings.maxTriggerTokens,
+        initialItemHistoryEndCounts: historyPayload.endCounts,
+        sendCompactionRequest,
+        onCompactedHistory: (summaryText, compactedTurnCount) => applyConversationCompactionState(summaryText, compactedTurnCount),
+        onContextWindowLearned: (learnedLimit) => saveLearnedModelContextWindow(providerType, model, learnedLimit, providerId),
+        onResetStreamedAnswer
+    };
+}
+
 function appendGeminiFreeTierSearchWarning(error) {
     if (!error || typeof error !== 'object') {
         return error;
@@ -2511,14 +3531,69 @@ async function switchProvider(step = 1) {
     const nextOption = options[nextIndex];
 
     console.log('[AskPage] Switching provider to:', nextOption.providerName, 'Model:', nextOption.model);
-    await setValue('ACTIVE_PROVIDER_ID', nextOption.providerId);
-    await setValue('ACTIVE_MODEL', nextOption.model);
+    await setActiveProviderModel(nextOption.providerId, nextOption.model);
+}
+
+async function setActiveProviderModel(providerId, model) {
+    await setValue('ACTIVE_PROVIDER_ID', providerId);
+    await setValue('ACTIVE_MODEL', model);
 
     // Update dialog UI if visible
     const overlay = getActiveDialogOverlay();
     if (overlay) {
         updateProviderDisplay();
     }
+}
+
+// 模型總數達到此數量時，點標題列的模型按鈕改為打開 mega-menu，而不是循環切換。
+const MODEL_MEGA_MENU_MIN_OPTIONS = 4;
+
+// 依提供者分組，提供者依顯示名稱升冪排序，組內模型維持設定順序。
+function groupModelOptionsForMegaMenu(options) {
+    const groups = new Map();
+    for (const option of options) {
+        if (!groups.has(option.providerId)) {
+            groups.set(option.providerId, {
+                providerId: option.providerId,
+                providerName: option.providerDisplayName,
+                options: []
+            });
+        }
+        groups.get(option.providerId).options.push(option);
+    }
+
+    return [...groups.values()].sort((a, b) => a.providerName
+        .localeCompare(b.providerName, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
+// 點選模型後的第二步：不支援或鎖定推理強度就直接完成，檔位型用按鈕，預算型用滑桿。
+function getMegaMenuSecondStep(capability) {
+    if (!capability || capability.locked) {
+        return 'none';
+    }
+    return capability.kind === 'budget' ? 'slider' : 'levels';
+}
+
+// 最近一次繪製的提供者與模型；回到頁面焦點時用來判斷設定頁是否已改過。
+let renderedProviderModelSignature = '';
+
+function getProviderModelSignature(activeConfig) {
+    return `${activeConfig?.id || ''}\u0000${activeConfig?.activeModel || ''}`;
+}
+
+// 設定頁可能在別的頁籤改了提供者模型；對話框開著時重讀設定，只有變更才重繪。
+async function syncProviderDisplayWithStoredSettings() {
+    if (!getActiveDialogOverlay()) {
+        return false;
+    }
+
+    const activeConfig = await getActiveProviderConfig();
+    if (getProviderModelSignature(activeConfig) === renderedProviderModelSignature) {
+        return false;
+    }
+
+    await updateProviderDisplay();
+    return true;
 }
 
 // Update provider display in dialog
@@ -2533,6 +3608,8 @@ async function updateProviderDisplay() {
         displayName = getProviderDialogDisplayName(activeConfig);
         model = activeConfig.activeModel;
     }
+
+    renderedProviderModelSignature = getProviderModelSignature(activeConfig);
 
     if (questionInput) {
         questionInput.placeholder = getLocalizedText('inputUsingProvider', {
@@ -2599,22 +3676,6 @@ async function updateProviderDisplay() {
     if (providerDisplayModel) {
         providerDisplayModel.title = getLocalizedText('switchProviderModelWithReasoning');
     }
-}
-
-// Screenshot state management
-async function getScreenshotEnabled() {
-    return await getValue(SCREENSHOT_ENABLED_STORAGE, false);
-}
-
-async function setScreenshotEnabled(enabled) {
-    await setValue(SCREENSHOT_ENABLED_STORAGE, enabled);
-}
-
-async function toggleScreenshotEnabled() {
-    const currentState = await getScreenshotEnabled();
-    const newState = !currentState;
-    await setScreenshotEnabled(newState);
-    return newState;
 }
 
 // HTML mode state management
@@ -5820,6 +6881,166 @@ function getActiveSelectedText(capturedSelectedText = '') {
     return capturedSelectedText || conversationSelectedText;
 }
 
+/* --------------------------------------------------
+    Agent Skills runtime
+-------------------------------------------------- */
+// 每個分頁一份快取；ASKPAGE_SKILLS 或 /summary 開關變更時失效。內容腳本只讀，不寫回 storage。
+let skillsRuntime = { skills: [], summaryEnabled: true };
+let skillsRuntimePromise = null;
+
+function getSkillsLibrary() {
+    return globalThis.AskPageSkills || null;
+}
+
+async function loadSkillsRuntime() {
+    const result = await chrome.storage.local.get([
+        ASKPAGE_SKILLS_STORAGE,
+        CUSTOM_COMMANDS_STORAGE,
+        CUSTOM_SUMMARY_ENABLED_STORAGE
+    ]);
+    const summaryEnabled = result?.[CUSTOM_SUMMARY_ENABLED_STORAGE] !== false;
+    const skillsLibrary = getSkillsLibrary();
+    if (!skillsLibrary) {
+        return { skills: [], summaryEnabled };
+    }
+    // 設定頁尚未遷移時只在記憶體中轉換舊資料，避免多個分頁同時寫入。
+    const skills = Array.isArray(result?.[ASKPAGE_SKILLS_STORAGE])
+        ? skillsLibrary.normalizeSkills(result[ASKPAGE_SKILLS_STORAGE])
+        : skillsLibrary.migrateLegacyCommands(result?.[CUSTOM_COMMANDS_STORAGE]);
+    return { skills, summaryEnabled };
+}
+
+async function ensureSkillsRuntime({ force = false } = {}) {
+    if (force || !skillsRuntimePromise) {
+        const runtimePromise = loadSkillsRuntime()
+            .then((runtime) => {
+                if (skillsRuntimePromise === runtimePromise) {
+                    skillsRuntime = runtime;
+                }
+                return runtime;
+            })
+            .catch((error) => {
+                console.warn('[AskPage] Failed to load skills:', error);
+                if (skillsRuntimePromise === runtimePromise) {
+                    skillsRuntimePromise = null;
+                }
+                return skillsRuntime;
+            });
+        skillsRuntimePromise = runtimePromise;
+    }
+    return await skillsRuntimePromise;
+}
+
+// 含停用技能的完整清單；停用技能只用來判斷 /名稱 是否該顯示「已停用」。
+function getRuntimeSkills() {
+    return skillsRuntime.skills;
+}
+
+function getCurrentPageUrl() {
+    return String(globalThis.window?.location?.href || '');
+}
+
+// URL 前綴限定在查詢時才比對目前網址，SPA 換頁後不必重新載入技能。
+function getRuntimeSkillsForCurrentUrl() {
+    const skillsLibrary = getSkillsLibrary();
+    return skillsLibrary
+        ? skillsLibrary.filterSkillsByUrl(getRuntimeSkills(), getCurrentPageUrl())
+        : getRuntimeSkills();
+}
+
+function getAutoSkillsForCurrentUrl() {
+    const skillsLibrary = getSkillsLibrary();
+    return skillsLibrary ? skillsLibrary.getAutoSkills(getRuntimeSkillsForCurrentUrl()) : [];
+}
+
+function hasAutoSkills() {
+    return getAutoSkillsForCurrentUrl().length > 0;
+}
+
+function isSummarySkillEnabled() {
+    return skillsRuntime.summaryEnabled !== false;
+}
+
+const skillsChangeListeners = new Set();
+
+// 已開啟的對話框用來重繪使用說明；回傳取消訂閱函式，比照 AskPageI18n.onLocaleChanged。
+function onSkillsChanged(listener) {
+    skillsChangeListeners.add(listener);
+    return () => skillsChangeListeners.delete(listener);
+}
+
+function invalidateSkillsRuntime() {
+    skillsRuntimePromise = null;
+    clearInquiryConversationContext();
+    skillsChangeListeners.forEach((listener) => {
+        try {
+            listener();
+        } catch (error) {
+            console.warn('[AskPage] Skills change listener failed:', error);
+        }
+    });
+}
+
+globalThis.chrome?.storage?.onChanged?.addListener?.((changes, areaName) => {
+    if (areaName === 'local' && (changes?.[ASKPAGE_SKILLS_STORAGE] || changes?.[CUSTOM_SUMMARY_ENABLED_STORAGE])) {
+        invalidateSkillsRuntime();
+    }
+});
+
+// load_skill 工具：只接受啟用中的自動技能，明確或停用技能一律拒絕且不洩漏內容。
+function buildLoadSkillResult(args, skills, { selectedText = '', agentModeEnabled = false } = {}) {
+    const requestedName = String(args?.name ?? '').trim();
+    const skillsLibrary = getSkillsLibrary();
+    const skill = skillsLibrary ? skillsLibrary.findSkillByName(skills, requestedName) : null;
+    if (!skill || skill.invocation !== skillsLibrary.SKILL_INVOCATION.AUTO) {
+        return {
+            success: false,
+            message: `找不到可自動載入的技能「${requestedName}」。只能載入系統提示 Available skills 清單中的名稱；其他技能只能由使用者輸入 /技能名稱 執行。`,
+            data: { name: requestedName },
+            warnings: [],
+            matchedTargets: []
+        };
+    }
+
+    const builtinValues = { [BUILTIN_TEMPLATE_VARIABLE_SELECTED_TEXT]: selectedText || '' };
+    const missingBuiltinVariables = getMissingBuiltinTemplateVariables(skill.instructions, builtinValues);
+    if (missingBuiltinVariables.length) {
+        return {
+            success: false,
+            message: `技能 ${skill.name} 需要使用者先在頁面選取文字（${missingBuiltinVariables.join(', ')}）。請告訴使用者先選取文字再重新提問。`,
+            data: { name: skill.name, missingVariables: missingBuiltinVariables },
+            warnings: [],
+            matchedTargets: []
+        };
+    }
+
+    const unfilledVariables = extractTemplateVariables(skill.instructions, builtinValues).map((variable) => (
+        variable.hasDefault ? { name: variable.name, defaultValue: variable.defaultValue } : { name: variable.name }
+    ));
+    const warnings = [];
+    if (skill.askpage.mode === CUSTOM_COMMAND_MODE_AGENT && !agentModeEnabled) {
+        warnings.push('此技能需要代理模式；請提示使用者切換到代理模式後再執行，不要聲稱已完成頁面操作。');
+    }
+    const message = unfilledVariables.length
+        ? `已載入技能 ${skill.name}。本文含未填變數（${unfilledVariables.map((variable) => variable.name).join(', ')}），請先向使用者確認這些值再依 instructions 執行。`
+        : `已載入技能 ${skill.name}，請依 instructions 完成本輪任務。`;
+
+    // 送回模型前會把整個結果 JSON 化後依 TOOL_RESULT_MAX_CHARS 截斷；warnings 與 unfilledVariables
+    // 放在本文之前，本文過長時只會截掉本文尾端。
+    return {
+        success: true,
+        message,
+        warnings,
+        data: {
+            name: skill.name,
+            unfilledVariables,
+            description: skillsLibrary.getSkillDescription(skill),
+            instructions: resolveBuiltinTemplateKeepingVariables(skill.instructions, builtinValues)
+        },
+        matchedTargets: []
+    };
+}
+
 function buildSystemPrompt({
     hasSelectedText = false,
     includeScreenshot = false,
@@ -5828,9 +7049,14 @@ function buildSystemPrompt({
     pageContextFormat = 'text',
     pageContextIsFiltered = false,
     pageContextIsTruncated = false,
-    customSystemPrompt = ''
+    customSystemPrompt = '',
+    autoSkills = [],
+    skillToolsEnabled = false
 } = {}) {
     const isAgentMode = isAgentPageContextFormat(pageContextFormat);
+    const skillCatalogText = autoSkills.length
+        ? (getSkillsLibrary()?.buildSkillCatalogText(autoSkills) || '')
+        : '';
     const isSnapshotContext = pageContextFormat === 'agent-snapshot';
     const pageContextDescription = pageContextFormat === 'html'
         ? `The page context is provided as ${pageContextIsTruncated ? 'filtered HTML markup' : 'filtered full-page HTML markup'} from the page container rather than plain text.${pageContextIsFiltered ? ' Script/style blocks, template-like noise, inline JavaScript URLs, inline event handlers, and inline styles have already been removed so you can focus on useful DOM structure for web automation.' : ''}`
@@ -5876,7 +7102,8 @@ function buildSystemPrompt({
             ? (isSnapshotContext
                 ? 'You are in agent mode. Use the available page tools whenever the user asks you to inspect or modify the current page, selected text, or form fields. Prefer the ref-based tools (click, type, select_option, fill_form_fields, read_page, find); run_js remains available to read or modify the DOM, inline styles, classes, attributes, text, layout, and behavior when those tools are not enough.'
                 : 'You are in agent mode. Use the available page tools whenever the user asks you to inspect or modify the current page, selected text, or form fields. In particular, you can use run_js to read or modify the current page DOM, inline styles, classes, attributes, text, layout, and behavior.')
-            : 'You are in inquiry mode. Do not use page tools in this mode. Answer only from the provided page content, selected text, and screenshot context. If the user asks for page modifications, say that agent mode can do it rather than claiming the page cannot be modified at all.',
+            : `You are in inquiry mode. Do not use page tools in this mode.${skillToolsEnabled ? ' Skill tools (load_skill) are allowed in this mode; page tools remain unavailable.' : ''} Answer only from the provided page content, selected text, and screenshot context. If the user asks for page modifications, say that agent mode can do it rather than claiming the page cannot be modified at all.`,
+        skillCatalogText,
         toolLadderDescription,
         isSnapshotContext
             ? 'Refs stay valid while the element remains on the page, including across turns. If a tool reports a stale or unknown ref, call find or read_page to obtain a fresh one instead of guessing.'
@@ -5911,6 +7138,9 @@ function buildSystemPrompt({
             : '',
         isAgentMode
             ? 'For non-trivial form filling, inspect the form fields first before mutating them.'
+            : '',
+        isAgentMode
+            ? 'Progress checklist (update_todo): Only when a task needs 2+ steps or modifies/interacts with the page, call update_todo first to create a short plain-language checklist for non-technical users (in the user\'s language; never include tool names, eN refs, CSS selectors, JSON, or code). Keep at most one item in_progress, update it as steps finish, and mark all done items completed before your final answer. Skip update_todo for simple one-turn questions. If you receive a [User steering update], immediately call update_todo first to adjust the checklist before running further page actions.'
             : '',
         'Please format your answer using Markdown when appropriate.',
         getSystemPromptLanguageInstruction(),
@@ -5957,6 +7187,7 @@ async function preparePageConversationContext(capturedSelectedText = '', options
     const customSystemPrompt = await getValue(CUSTOM_SYSTEM_PROMPT_STORAGE, '');
     const includeScreenshot = options.includeScreenshot === true;
     const inputImageCount = normalizeInputImageDataUrls(options.inputImageDataUrls).length;
+    await ensureSkillsRuntime();
     const contextMode = [
         hasSelectedText ? 'Selected text' : null,
         pageContext.format === 'html'
@@ -5970,16 +7201,21 @@ async function preparePageConversationContext(capturedSelectedText = '', options
 
     return {
         pageContext,
-        systemPrompt: buildSystemPrompt({
-            hasSelectedText,
-            includeScreenshot,
-            includeInputImages: inputImageCount > 0,
-            inputImageCount,
-            pageContextFormat: pageContext.format,
-            pageContextIsFiltered: pageContext.isFiltered,
-            pageContextIsTruncated: pageContext.isTruncated,
-            customSystemPrompt
-        }),
+        get systemPrompt() {
+            const autoSkills = getAutoSkillsForCurrentUrl();
+            return buildSystemPrompt({
+                hasSelectedText,
+                includeScreenshot,
+                includeInputImages: inputImageCount > 0,
+                inputImageCount,
+                pageContextFormat: pageContext.format,
+                pageContextIsFiltered: pageContext.isFiltered,
+                pageContextIsTruncated: pageContext.isTruncated,
+                customSystemPrompt,
+                autoSkills,
+                skillToolsEnabled: autoSkills.length > 0
+            });
+        },
         conversationContextText: buildConversationContextText(pageContext, capturedSelectedText),
         contextMode
     };
@@ -6096,69 +7332,183 @@ function buildTextProviderUserContent(question, screenshotDataUrl = null, inputI
     ];
 }
 
-function getConversationMessagesForTextProviders() {
-    return conversationHistory
-        .filter((turn) => turn.includeInModelContext !== false)
-        .map((turn) => ({
+function getUncompactedConversationEntries() {
+    const hasCompaction = Boolean(
+        conversationCompactionState
+        && conversationCompactionState.summaryText
+        && Number.isInteger(conversationCompactionState.compactedTurnCount)
+        && conversationCompactionState.compactedTurnCount > 0
+        && conversationCompactionState.compactedTurnCount <= conversationHistory.length
+    );
+    const startIndex = hasCompaction ? conversationCompactionState.compactedTurnCount : 0;
+    const entries = [];
+    for (let index = startIndex; index < conversationHistory.length; index++) {
+        const turn = conversationHistory[index];
+        if (turn && turn.includeInModelContext !== false) {
+            entries.push({ turn, endCount: index + 1 });
+        }
+    }
+    return {
+        hasCompaction,
+        baseCompactedCount: startIndex,
+        summaryText: hasCompaction ? conversationCompactionState.summaryText : '',
+        entries
+    };
+}
+
+const TOOL_SUMMARY_MAX_ENTRIES = 12;
+const TOOL_SUMMARY_MESSAGE_MAX_CHARS = 200;
+
+// 工具結果只存在單輪請求內；回合結束時留下一段摘要，下一輪才不會完全失去
+// 「上一輪做了什麼」。只記工具名稱、成敗與結果訊息，不記 tool_call id 或頁面 ref，
+// 避免重播失效的參照。
+function buildToolExecutionSummary(toolResults = []) {
+    const entries = (Array.isArray(toolResults) ? toolResults : [])
+        .filter((entry) => entry && entry.name && entry.name !== 'update_todo' && entry.skippedBySteer !== true)
+        .slice(-TOOL_SUMMARY_MAX_ENTRIES);
+    if (!entries.length) {
+        return '';
+    }
+
+    const lines = entries.map((entry) => {
+        const succeeded = entry.result ? entry.result.success !== false : false;
+        const message = String(entry.result?.message || '').trim().replace(/\s+/g, ' ');
+        const trimmedMessage = message.length > TOOL_SUMMARY_MESSAGE_MAX_CHARS
+            ? `${message.slice(0, TOOL_SUMMARY_MESSAGE_MAX_CHARS)}...`
+            : message;
+        return `- ${entry.name}: ${succeeded ? 'success' : 'failed'}${trimmedMessage ? ` - ${trimmedMessage}` : ''}`;
+    });
+    return `[Tool execution summary]\n${lines.join('\n')}`;
+}
+
+function buildTextProviderTurnMessage(turn) {
+    const content = turn.role === 'user'
+        ? buildTextProviderUserContent(turn.content, turn.screenshotDataUrl, turn.inputImageDataUrls)
+        : turn.content;
+    return {
+        role: turn.role,
+        content: turn.role === 'assistant' && turn.toolSummary && typeof content === 'string'
+            ? `${content}\n\n${turn.toolSummary}`
+            : content
+    };
+}
+
+function buildAnthropicTurnMessage(turn) {
+    if (turn.role === 'assistant' && Array.isArray(turn.anthropicBlocks) && turn.anthropicBlocks.length) {
+        return {
             role: turn.role,
-            content: turn.role === 'user'
-                ? buildTextProviderUserContent(turn.content, turn.screenshotDataUrl, turn.inputImageDataUrls)
-                : turn.content
-        }));
+            content: turn.toolSummary
+                ? [...turn.anthropicBlocks, { type: 'text', text: turn.toolSummary }]
+                : turn.anthropicBlocks
+        };
+    }
+
+    return buildTextProviderTurnMessage(turn);
+}
+
+function buildGeminiTurnSteps(turn) {
+    if (turn.role === 'assistant' && Array.isArray(turn.geminiSteps)) {
+        return turn.geminiSteps;
+    }
+    const content = [{ type: 'text', text: turn.content }];
+    if (turn.role === 'user') {
+        normalizeInputImageDataUrls(turn.inputImageDataUrls).forEach((imageDataUrl) => {
+            content.push({
+                type: 'image',
+                mime_type: getImageMimeTypeFromDataUrl(imageDataUrl),
+                data: imageDataUrl.split(',')[1]
+            });
+        });
+        if (turn.screenshotDataUrl) {
+            content.push({
+                type: 'image',
+                mime_type: getImageMimeTypeFromDataUrl(turn.screenshotDataUrl),
+                data: turn.screenshotDataUrl.split(',')[1]
+            });
+        }
+    }
+
+    return [{
+        type: turn.role === 'assistant' ? 'model_output' : 'user_input',
+        content
+    }];
+}
+
+function buildHistoryPayloadWithEndCounts(format = 'openai') {
+    const { hasCompaction, baseCompactedCount, summaryText, entries } = getUncompactedConversationEntries();
+    const compactor = globalThis.AskPageContextCompaction;
+
+    if (!hasCompaction) {
+        if (format === 'gemini') {
+            const items = [];
+            const endCounts = [];
+            for (const entry of entries) {
+                const steps = buildGeminiTurnSteps(entry.turn);
+                items.push(...steps);
+                steps.forEach(() => endCounts.push(entry.endCount));
+            }
+            return { items, endCounts };
+        }
+        const mapper = format === 'anthropic' ? buildAnthropicTurnMessage : buildTextProviderTurnMessage;
+        return {
+            items: entries.map((entry) => mapper(entry.turn)),
+            endCounts: entries.map((entry) => entry.endCount)
+        };
+    }
+
+    if (format === 'gemini') {
+        const tailItems = [];
+        const tailEndCounts = [];
+        for (const entry of entries) {
+            const steps = buildGeminiTurnSteps(entry.turn);
+            tailItems.push(...steps);
+            steps.forEach(() => tailEndCounts.push(entry.endCount));
+        }
+        const items = compactor
+            ? compactor.assembleCompactedMessages({ format: 'gemini', summaryText, keptTailItems: tailItems })
+            : tailItems;
+        const prefixCount = Math.max(0, items.length - tailItems.length);
+        return {
+            items,
+            endCounts: [...Array(prefixCount).fill(baseCompactedCount), ...tailEndCounts]
+        };
+    }
+
+    if (format === 'anthropic') {
+        const tailItems = entries.map((entry) => buildAnthropicTurnMessage(entry.turn));
+        const items = compactor
+            ? compactor.assembleCompactedMessages({ format: 'anthropic', summaryText, keptTailItems: tailItems })
+            : tailItems;
+        const prefixCount = Math.max(0, items.length - tailItems.length);
+        return {
+            items,
+            endCounts: [...Array(prefixCount).fill(baseCompactedCount), ...entries.map((entry) => entry.endCount)]
+        };
+    }
+
+    const tailItems = entries.map((entry) => buildTextProviderTurnMessage(entry.turn));
+    const items = compactor
+        ? compactor.assembleCompactedMessages({ format: 'openai', summaryText, keptTailItems: tailItems })
+        : tailItems;
+    const prefixCount = Math.max(0, items.length - tailItems.length);
+    return {
+        items,
+        endCounts: [...Array(prefixCount).fill(baseCompactedCount), ...entries.map((entry) => entry.endCount)]
+    };
+}
+
+function getConversationMessagesForTextProviders() {
+    return buildHistoryPayloadWithEndCounts('openai').items;
 }
 
 // Anthropic 的 thinking block 必須原封不動回傳，多輪對話才接得起來。
 // 助理回合改用保存下來的 block 內容，thinking 與其簽章才不會遺失。
 function buildAnthropicConversationMessages() {
-    return conversationHistory
-        .filter((turn) => turn.includeInModelContext !== false)
-        .map((turn) => {
-            if (turn.role === 'assistant' && Array.isArray(turn.anthropicBlocks) && turn.anthropicBlocks.length) {
-                return {
-                    role: turn.role,
-                    content: turn.anthropicBlocks
-                };
-            }
-
-            return {
-                role: turn.role,
-                content: turn.role === 'user'
-                    ? buildTextProviderUserContent(turn.content, turn.screenshotDataUrl, turn.inputImageDataUrls)
-                    : turn.content
-            };
-        });
+    return buildHistoryPayloadWithEndCounts('anthropic').items;
 }
 
 function buildGeminiConversationSteps() {
-    return conversationHistory
-        .filter((turn) => turn.includeInModelContext !== false)
-        .flatMap((turn) => {
-            if (turn.role === 'assistant' && Array.isArray(turn.geminiSteps)) {
-                return turn.geminiSteps;
-            }
-            const content = [{ type: 'text', text: turn.content }];
-            if (turn.role === 'user') {
-                normalizeInputImageDataUrls(turn.inputImageDataUrls).forEach((imageDataUrl) => {
-                    content.push({
-                        type: 'image',
-                        mime_type: getImageMimeTypeFromDataUrl(imageDataUrl),
-                        data: imageDataUrl.split(',')[1]
-                    });
-                });
-                if (turn.screenshotDataUrl) {
-                    content.push({
-                        type: 'image',
-                        mime_type: getImageMimeTypeFromDataUrl(turn.screenshotDataUrl),
-                        data: turn.screenshotDataUrl.split(',')[1]
-                    });
-                }
-            }
-
-            return {
-                type: turn.role === 'assistant' ? 'model_output' : 'user_input',
-                content
-            };
-        });
+    return buildHistoryPayloadWithEndCounts('gemini').items;
 }
 
 function doesOpenRouterModelNeedExplicitCacheControl(model = '') {
@@ -6236,6 +7586,105 @@ async function sendRequestWithPromptCacheKeyFallback(sendRequest, requestBody, o
     }
 }
 
+const PARAMETER_REJECTION_FRAGMENTS = [
+    'unsupported', 'not supported', 'does not support', 'only the default',
+    'unknown', 'unrecognized', 'not allowed', 'extra field', 'instead'
+];
+
+function normalizeOpenAICompatibleRequestQuirks(value) {
+    return {
+        maxTokensParam: value?.maxTokensParam === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens',
+        omitTemperature: value?.omitTemperature === true
+    };
+}
+
+async function getOpenAICompatibleRequestQuirks(activeConfig) {
+    const settingKey = getReasoningSettingKey(activeConfig);
+    const stored = settingKey ? await getValue(OPENAI_COMPATIBLE_REQUEST_QUIRKS_STORAGE, {}) : {};
+    return normalizeOpenAICompatibleRequestQuirks(stored?.[settingKey]);
+}
+
+async function saveOpenAICompatibleRequestQuirks(activeConfig, quirks) {
+    const settingKey = getReasoningSettingKey(activeConfig);
+    if (!settingKey) {
+        return;
+    }
+
+    const stored = await getValue(OPENAI_COMPATIBLE_REQUEST_QUIRKS_STORAGE, {});
+    const settings = stored && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored } : {};
+    settings[settingKey] = normalizeOpenAICompatibleRequestQuirks(quirks);
+    await setValue(OPENAI_COMPATIBLE_REQUEST_QUIRKS_STORAGE, settings);
+}
+
+function applyOpenAICompatibleRequestQuirks(requestBody, quirks) {
+    const adjustedBody = { ...requestBody };
+    const maxTokens = adjustedBody.max_tokens ?? adjustedBody.max_completion_tokens;
+    if (maxTokens !== undefined) {
+        delete adjustedBody.max_tokens;
+        delete adjustedBody.max_completion_tokens;
+        adjustedBody[quirks.maxTokensParam] = maxTokens;
+    }
+
+    if (quirks.omitTemperature) {
+        delete adjustedBody.temperature;
+    }
+
+    return adjustedBody;
+}
+
+// 依 HTTP 400 的錯誤內容判斷是哪個參數被拒收，回傳修正後的 quirks；認不出來就回傳 null。
+function getOpenAICompatibleQuirkFixForError(error, requestBody, quirks) {
+    if (Number(error?.status) !== 400) {
+        return null;
+    }
+
+    const errorText = `${error?.apiMessage || ''}\n${error?.body || ''}\n${error?.message || ''}`.toLowerCase();
+    const rejectsParameter = (name) => errorText.includes(name)
+        && PARAMETER_REJECTION_FRAGMENTS.some((fragment) => errorText.includes(fragment));
+
+    if ('max_tokens' in requestBody && rejectsParameter('max_tokens')) {
+        return { key: 'maxTokensParam', quirks: { ...quirks, maxTokensParam: 'max_completion_tokens' } };
+    }
+
+    if ('max_completion_tokens' in requestBody && rejectsParameter('max_completion_tokens')) {
+        return { key: 'maxTokensParam', quirks: { ...quirks, maxTokensParam: 'max_tokens' } };
+    }
+
+    if ('temperature' in requestBody && rejectsParameter('temperature')) {
+        return { key: 'omitTemperature', quirks: { ...quirks, omitTemperature: true } };
+    }
+
+    return null;
+}
+
+// OpenAI 相容端點的模型各自拒收不同參數（例如要求 max_completion_tokens）。
+// 遇到可辨識的參數錯誤時自動修正重送，並透過 onLearn 記住結果，下次直接送對的參數。
+async function sendRequestWithOpenAICompatibleQuirks(sendRequest, requestBody, onRetry, streamHandlers, quirkState) {
+    const adjustedKeys = new Set();
+    let adjustedBody = applyOpenAICompatibleRequestQuirks(requestBody, quirkState.quirks);
+
+    for (;;) {
+        try {
+            return await sendRequest(adjustedBody, onRetry, streamHandlers);
+        } catch (error) {
+            const fix = getOpenAICompatibleQuirkFixForError(error, adjustedBody, quirkState.quirks);
+            if (!fix || adjustedKeys.has(fix.key)) {
+                throw error;
+            }
+
+            console.warn(`[AskPage] Provider rejected a request parameter; retrying with adjusted ${fix.key}.`, error?.apiMessage || error?.message);
+            adjustedKeys.add(fix.key);
+            quirkState.quirks = fix.quirks;
+            try {
+                await quirkState.onLearn?.(fix.quirks);
+            } catch (saveError) {
+                console.warn('[AskPage] Failed to save provider request adjustments.', saveError);
+            }
+            adjustedBody = applyOpenAICompatibleRequestQuirks(requestBody, quirkState.quirks);
+        }
+    }
+}
+
 function addConversationTurn(role, content, displayContent = content, options = {}) {
     const turn = {
         role,
@@ -6243,14 +7692,18 @@ function addConversationTurn(role, content, displayContent = content, options = 
         displayContent,
         renderedHtml: options.renderedHtml || '',
         includeInModelContext: options.includeInModelContext !== false,
+        hiddenFromUi: options.hiddenFromUi === true,
         suppressCopyButton: options.suppressCopyButton === true,
         extraClassName: options.extraClassName || '',
         screenshotDataUrl: options.screenshotDataUrl || '',
         inputImageDataUrls: normalizeInputImageDataUrls(options.inputImageDataUrls),
+        ...(options.isSteer ? { isSteer: true } : {}),
         ...(options.geminiSteps ? { geminiSteps: options.geminiSteps } : {}),
-        ...(options.anthropicBlocks ? { anthropicBlocks: options.anthropicBlocks } : {})
+        ...(options.anthropicBlocks ? { anthropicBlocks: options.anthropicBlocks } : {}),
+        ...(options.toolSummary ? { toolSummary: String(options.toolSummary) } : {})
     };
     conversationHistory.push(turn);
+    refreshClearConversationButton();
     return turn;
 }
 
@@ -6260,6 +7713,9 @@ function truncateConversationFromTurn(turn, newContent, newDisplayContent = newC
         conversationHistory.length = turnIndex + 1;
         turn.content = newContent;
         turn.displayContent = newDisplayContent;
+        if (typeof conversationCompactionState !== 'undefined' && conversationCompactionState && turnIndex < conversationCompactionState.compactedTurnCount) {
+            conversationCompactionState = null;
+        }
         return turn;
     }
 
@@ -6268,6 +7724,9 @@ function truncateConversationFromTurn(turn, newContent, newDisplayContent = newC
         : -1;
     if (beforeTurnIndex !== -1) {
         conversationHistory.length = beforeTurnIndex;
+        if (typeof conversationCompactionState !== 'undefined' && conversationCompactionState && beforeTurnIndex <= conversationCompactionState.compactedTurnCount) {
+            conversationCompactionState = null;
+        }
     }
 
     return addConversationTurn('user', newContent, newDisplayContent, fallbackOptions);
@@ -6276,15 +7735,22 @@ function truncateConversationFromTurn(turn, newContent, newDisplayContent = newC
 const USER_MESSAGE_COPY_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15H4.5A2.5 2.5 0 0 1 2 12.5v-8A2.5 2.5 0 0 1 4.5 2h8A2.5 2.5 0 0 1 15 4.5V5"/></svg>';
 const USER_MESSAGE_COPIED_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>';
 const USER_MESSAGE_FAILED_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+// 送出鍵的紙飛機圖示；按鈕名稱由 aria-label（送出提問／終止任務）提供
+const SUBMIT_QUESTION_ICON_SVG = '<svg class="askpage-submit-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/></svg>';
 const USER_MESSAGE_EDIT_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/><path d="m15 5 4 4"/></svg>';
 
 function clearConversationHistory() {
     conversationHistory = [];
+    conversationCompactionState = null;
     conversationSelectedText = '';
     clearInquiryConversationContext();
     // 對話已清空，舊 ref 不會再被引用；重新編號也讓相同頁面的快照內容一致，有利提示詞快取。
     resetAgentSnapshotRefRegistry();
     setAgentSnapshotSelectionRange(null);
+    clearAgentTodoState();
+    // 清除對話等於結束這次頁面工作階段，/learn 的軌跡與草稿一起丟掉。
+    resetLearnTraceStore();
+    refreshClearConversationButton();
 }
 
 function requestOpenOptionsPage(targetTab = '') {
@@ -6349,29 +7815,6 @@ async function createDialog() {
         pointer-events: none;
     `;
     const modeToggleConfigs = {
-        screenshot: {
-            label: getLocalizedText('screenshotMode'),
-            activeText: getLocalizedText('screenshot'),
-            inactiveText: getLocalizedText('screenshot'),
-            activeStateLabel: getLocalizedText('screenshotEnabledState'),
-            inactiveStateLabel: getLocalizedText('screenshotDisabledState'),
-            activeColor: '#f5fbff',
-            activeBackground: 'linear-gradient(180deg, rgba(31, 130, 255, 0.9), rgba(4, 86, 211, 0.86))',
-            activeBorder: 'rgba(107, 181, 255, 0.95)',
-            activeShadow: '0 0 0 1px rgba(70, 154, 255, 0.2), 0 0 22px rgba(0, 120, 255, 0.34)',
-            inactiveColor: '#899bb2',
-            inactiveBackground: 'rgba(12, 24, 39, 0.66)',
-            inactiveBorder: 'rgba(94, 116, 146, 0.46)',
-            inactiveShadow: 'none',
-            activeIcon: '📸',
-            inactiveIcon: '📷',
-            activeIconFilter: 'none',
-            inactiveIconFilter: 'grayscale(1) saturate(0) opacity(0.62)',
-            iconFontSize: '15px',
-            iconFontWeight: '400',
-            iconFontFamily: '\'Segoe UI Emoji\', \'Apple Color Emoji\', sans-serif',
-            iconTransform: 'translateY(-0.5px)'
-        },
         html: {
             label: getLocalizedText('modeSwitch'),
             activeText: getLocalizedText('modeAgent'),
@@ -6412,6 +7855,12 @@ async function createDialog() {
     const dialog = document.createElement('div');
     dialog.id = 'gemini-qna-dialog';
 
+    const todoPanel = document.createElement('section');
+    todoPanel.id = TODO_PANEL_ID;
+    todoPanel.className = 'askpage-todo-panel';
+    todoPanel.setAttribute('aria-live', 'polite');
+    todoPanel.hidden = true;
+
     const messagesEl = document.createElement('div');
     messagesEl.id = DIALOG_MESSAGES_ID;
 
@@ -6442,7 +7891,19 @@ async function createDialog() {
     providerDisplayModel.title = getLocalizedText('switchProviderModel');
     providerDisplayModel.setAttribute('aria-label', getLocalizedText('switchProviderModel'));
     providerDisplayModel.textContent = getLocalizedText('loading');
+    providerDisplayModel.setAttribute('aria-expanded', 'false');
     providerDisplayModel.addEventListener('click', async (event) => {
+        if (isModelMegaMenuOpen()) {
+            closeModelMegaMenu();
+            return;
+        }
+
+        const options = await getEnabledProviderModelOptions();
+        if (options.length >= MODEL_MEGA_MENU_MIN_OPTIONS) {
+            await openModelMegaMenu();
+            return;
+        }
+
         await switchProvider(event.shiftKey ? -1 : 1);
     });
     const reasoningPopover = document.createElement('div');
@@ -6498,6 +7959,256 @@ async function createDialog() {
     reasoningPopover.appendChild(reasoningHint);
     providerModelControl.appendChild(providerDisplayModel);
     providerModelControl.appendChild(reasoningPopover);
+
+    // 模型很多時改用 Finder 風格的三欄選單：左欄提供者、中欄模型、右欄推理強度。
+    const modelMegaMenu = document.createElement('div');
+    modelMegaMenu.id = 'askpage-model-mega-menu';
+    modelMegaMenu.className = 'askpage-model-mega-menu';
+    modelMegaMenu.hidden = true;
+    modelMegaMenu.setAttribute('role', 'dialog');
+    modelMegaMenu.setAttribute('aria-label', getLocalizedText('modelMegaMenuTitle'));
+    modelMegaMenu.setAttribute('data-askpage-nondraggable', 'true');
+    let modelMegaMenuRenderToken = 0;
+    // groups：依提供者分組的模型；providerId：左欄選中的提供者；reasoning：右欄要顯示的推理強度。
+    const modelMegaMenuState = { groups: [], providerId: '', activeProviderId: '', activeModel: '', reasoning: null };
+    const MODEL_MEGA_MENU_MAX_WIDTH = 640;
+    const MODEL_MEGA_MENU_MAX_HEIGHT = 320;
+    const MODEL_MEGA_MENU_EDGE = 12;
+
+    function isModelMegaMenuOpen() {
+        return !modelMegaMenu.hidden;
+    }
+
+    function closeModelMegaMenu() {
+        modelMegaMenuRenderToken++;
+        modelMegaMenu.hidden = true;
+        modelMegaMenu.replaceChildren();
+        providerModelControl.removeAttribute('data-mega-menu-open');
+        providerDisplayModel.setAttribute('aria-expanded', 'false');
+    }
+
+    function finishModelMegaMenu() {
+        closeModelMegaMenu();
+        input.focus();
+    }
+
+    // 面板從模型按鈕下方展開，但寬高都限制在對話框內（對話框 overflow: hidden，超出會被裁掉）。
+    function positionModelMegaMenu() {
+        const headerRect = providerHeader.getBoundingClientRect();
+        const dialogRect = dialog.getBoundingClientRect();
+        const anchorRect = providerDisplayModel.getBoundingClientRect();
+        const width = Math.min(MODEL_MEGA_MENU_MAX_WIDTH, headerRect.width - MODEL_MEGA_MENU_EDGE * 2);
+        const left = Math.max(
+            MODEL_MEGA_MENU_EDGE,
+            Math.min(anchorRect.left - headerRect.left, headerRect.width - width - MODEL_MEGA_MENU_EDGE)
+        );
+        const height = Math.max(160, Math.min(MODEL_MEGA_MENU_MAX_HEIGHT, dialogRect.bottom - headerRect.bottom - 18));
+        modelMegaMenu.style.width = `${Math.round(width)}px`;
+        modelMegaMenu.style.left = `${Math.round(left)}px`;
+        modelMegaMenu.style.height = `${Math.round(height)}px`;
+    }
+
+    async function loadModelMegaMenuReasoning(activeConfig) {
+        const capability = getReasoningCapability(activeConfig?.type, activeConfig?.activeModel);
+        if (getMegaMenuSecondStep(capability) === 'none') {
+            return null;
+        }
+        return { activeConfig, capability, value: await getActiveReasoningValue(activeConfig) };
+    }
+
+    async function openModelMegaMenu() {
+        const renderToken = ++modelMegaMenuRenderToken;
+        positionModelMegaMenu();
+        modelMegaMenu.hidden = false;
+        providerModelControl.setAttribute('data-mega-menu-open', 'true');
+        providerDisplayModel.setAttribute('aria-expanded', 'true');
+
+        const [options, activeConfig] = await Promise.all([
+            getEnabledProviderModelOptions(),
+            getActiveProviderConfig()
+        ]);
+        const reasoning = await loadModelMegaMenuReasoning(activeConfig);
+        if (renderToken !== modelMegaMenuRenderToken) {
+            return;
+        }
+
+        const groups = groupModelOptionsForMegaMenu(options);
+        Object.assign(modelMegaMenuState, {
+            groups,
+            activeProviderId: activeConfig?.id || '',
+            activeModel: activeConfig?.activeModel || '',
+            providerId: groups.some((group) => group.providerId === activeConfig?.id)
+                ? activeConfig.id
+                : groups[0]?.providerId || '',
+            reasoning
+        });
+        renderModelMegaMenu();
+        (modelMegaMenu.querySelector('.askpage-mega-menu-model.selected')
+            || modelMegaMenu.querySelector('.askpage-mega-menu-provider.selected'))?.focus();
+    }
+
+    function createMegaMenuElement(tagName, className, text = '') {
+        const element = document.createElement(tagName);
+        element.className = className;
+        element.textContent = text;
+        if (tagName === 'button') {
+            element.type = 'button';
+        }
+        return element;
+    }
+
+    function createMegaMenuColumn(headingKey) {
+        const column = createMegaMenuElement('div', 'askpage-mega-menu-column');
+        const list = createMegaMenuElement('div', 'askpage-mega-menu-list');
+        column.appendChild(createMegaMenuElement('div', 'askpage-mega-menu-heading', getLocalizedText(headingKey)));
+        column.appendChild(list);
+        return { column, list };
+    }
+
+    // 每一列：左側勾選位置、中間文字、右側輔助資訊（數量或 ›）。
+    function createMegaMenuRow(className, { label, selected = false, checked = false, meta = '', onClick }) {
+        const row = createMegaMenuElement('button', `askpage-mega-menu-row ${className}${selected ? ' selected' : ''}`);
+        row.title = label;
+        row.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        row.appendChild(createMegaMenuElement('span', 'askpage-mega-menu-check', checked ? '✓' : ''));
+        row.appendChild(createMegaMenuElement('span', 'askpage-mega-menu-label', label));
+        if (meta) {
+            row.appendChild(createMegaMenuElement('span', 'askpage-mega-menu-meta', meta));
+        }
+        row.addEventListener('click', onClick);
+        return row;
+    }
+
+    function renderModelMegaMenu() {
+        const state = modelMegaMenuState;
+        const providerColumn = createMegaMenuColumn('modelMegaMenuProviders');
+        for (const group of state.groups) {
+            providerColumn.list.appendChild(createMegaMenuRow('askpage-mega-menu-provider', {
+                label: group.providerName,
+                selected: group.providerId === state.providerId,
+                checked: group.providerId === state.activeProviderId,
+                meta: `${group.options.length} ›`,
+                onClick: () => selectModelMegaMenuProvider(group.providerId)
+            }));
+        }
+
+        const modelColumn = createMegaMenuColumn('modelMegaMenuModels');
+        const selectedGroup = state.groups.find((group) => group.providerId === state.providerId);
+        for (const option of selectedGroup?.options || []) {
+            const isActive = option.providerId === state.activeProviderId && option.model === state.activeModel;
+            modelColumn.list.appendChild(createMegaMenuRow('askpage-mega-menu-model', {
+                label: option.model || getLocalizedText('noModelConfigured'),
+                selected: isActive,
+                checked: isActive,
+                onClick: () => selectModelMegaMenuOption(option)
+            }));
+        }
+
+        const reasoningColumn = createMegaMenuColumn('reasoningEffort');
+        const reasoning = state.providerId === state.activeProviderId ? state.reasoning : null;
+        if (!reasoning) {
+            reasoningColumn.list.appendChild(createMegaMenuElement(
+                'div',
+                'askpage-mega-menu-empty',
+                getLocalizedText(state.providerId === state.activeProviderId && state.activeModel
+                    ? 'modelMegaMenuNoReasoning'
+                    : 'modelMegaMenuPickModel')
+            ));
+        } else if (getMegaMenuSecondStep(reasoning.capability) === 'levels') {
+            for (const value of reasoning.capability.options) {
+                const isActive = value === reasoning.value;
+                reasoningColumn.list.appendChild(createMegaMenuRow('askpage-mega-menu-level', {
+                    label: getReasoningValueLabel(reasoning.capability, value),
+                    selected: isActive,
+                    checked: isActive,
+                    onClick: () => applyModelMegaMenuReasoning(value)
+                }));
+            }
+        } else {
+            reasoningColumn.list.appendChild(createModelMegaMenuSlider(reasoning));
+        }
+
+        // 重繪時保留左欄的捲動位置，再把各欄選中的列捲進可見範圍（只捲動欄位本身，不捲動網頁）。
+        const providerScrollTop = modelMegaMenu.querySelector('.askpage-mega-menu-list')?.scrollTop || 0;
+        modelMegaMenu.replaceChildren(providerColumn.column, modelColumn.column, reasoningColumn.column);
+        providerColumn.list.scrollTop = providerScrollTop;
+        for (const list of [providerColumn.list, modelColumn.list, reasoningColumn.list]) {
+            const selectedRow = list.querySelector('.askpage-mega-menu-row.selected');
+            if (selectedRow) {
+                scrollMegaMenuRowIntoView(list, selectedRow);
+            }
+        }
+    }
+
+    function scrollMegaMenuRowIntoView(list, row) {
+        const rowTop = row.offsetTop - list.offsetTop;
+        const rowBottom = rowTop + row.offsetHeight;
+        if (rowTop < list.scrollTop) {
+            list.scrollTop = rowTop;
+        } else if (rowBottom > list.scrollTop + list.clientHeight) {
+            list.scrollTop = rowBottom - list.clientHeight;
+        }
+    }
+
+    function createModelMegaMenuSlider(reasoning) {
+        const wrapper = createMegaMenuElement('div', 'askpage-mega-menu-slider-wrap');
+        const sliderConfig = getReasoningSliderConfig(reasoning.capability, reasoning.value);
+        const valueLabel = createMegaMenuElement('span', 'askpage-reasoning-value');
+        const slider = document.createElement('input');
+        slider.className = 'askpage-reasoning-slider askpage-mega-menu-slider';
+        slider.type = 'range';
+        slider.min = String(sliderConfig.min);
+        slider.max = String(sliderConfig.max);
+        slider.step = '1';
+        slider.value = String(sliderConfig.index);
+        slider.setAttribute('aria-label', getLocalizedText('reasoningEffort'));
+        slider.addEventListener('input', () => updateReasoningSliderPresentation(slider, valueLabel, reasoning.capability));
+        updateReasoningSliderPresentation(slider, valueLabel, reasoning.capability);
+        const doneButton = createMegaMenuElement('button', 'askpage-mega-menu-done', getLocalizedText('modelMegaMenuDone'));
+        doneButton.addEventListener('click', () => applyModelMegaMenuReasoning(
+            getReasoningValueFromSlider(reasoning.capability, Number(slider.value))
+        ));
+        wrapper.appendChild(valueLabel);
+        wrapper.appendChild(slider);
+        wrapper.appendChild(doneButton);
+        return wrapper;
+    }
+
+    function selectModelMegaMenuProvider(providerId) {
+        modelMegaMenuState.providerId = providerId;
+        renderModelMegaMenu();
+        modelMegaMenu.querySelector('.askpage-mega-menu-provider.selected')?.focus();
+    }
+
+    async function selectModelMegaMenuOption(option) {
+        const renderToken = ++modelMegaMenuRenderToken;
+        await setActiveProviderModel(option.providerId, option.model);
+        const activeConfig = await getActiveProviderConfig();
+        const reasoning = await loadModelMegaMenuReasoning(activeConfig);
+        if (renderToken !== modelMegaMenuRenderToken) {
+            return;
+        }
+
+        if (!reasoning) {
+            finishModelMegaMenu();
+            return;
+        }
+
+        Object.assign(modelMegaMenuState, {
+            activeProviderId: option.providerId,
+            activeModel: option.model,
+            reasoning
+        });
+        renderModelMegaMenu();
+        (modelMegaMenu.querySelector('.askpage-mega-menu-level.selected')
+            || modelMegaMenu.querySelector('.askpage-mega-menu-slider'))?.focus();
+    }
+
+    async function applyModelMegaMenuReasoning(value) {
+        await setActiveReasoningValue(modelMegaMenuState.reasoning.activeConfig, value);
+        finishModelMegaMenu();
+        updateProviderDisplay();
+    }
 
     const providerActions = document.createElement('div');
     providerActions.className = 'askpage-header-actions';
@@ -6568,17 +8279,10 @@ async function createDialog() {
         }
     }
 
-    const screenshotModeBtn = createModeToggleButton(modeToggleConfigs.screenshot);
     const htmlModeBtn = createModeToggleButton(modeToggleConfigs.html);
 
     async function updateModeToggleButtons() {
-        const [screenshotEnabled, agentModeEnabled] = await Promise.all([
-            getScreenshotEnabled(),
-            getAgentModeEnabled()
-        ]);
-
-        applyModeToggleButtonState(screenshotModeBtn, modeToggleConfigs.screenshot, screenshotEnabled);
-        applyModeToggleButtonState(htmlModeBtn, modeToggleConfigs.html, agentModeEnabled);
+        applyModeToggleButtonState(htmlModeBtn, modeToggleConfigs.html, await getAgentModeEnabled());
     }
 
     const optionsBtn = document.createElement('button');
@@ -6612,8 +8316,30 @@ async function createDialog() {
         }
     });
 
-    providerActions.appendChild(screenshotModeBtn);
+    const clearConversationBtn = document.createElement('button');
+    const clearConversationBtnIcon = document.createElement('span');
+    const clearConversationBtnText = document.createElement('span');
+    clearConversationBtn.type = 'button';
+    clearConversationBtn.id = 'askpage-clear-conversation-btn';
+    clearConversationBtn.className = 'askpage-toolbar-btn askpage-toolbar-btn-clear';
+    clearConversationBtn.style.cssText = modeToggleButtonBaseStyle;
+    clearConversationBtn.title = getLocalizedText('clearConversationTitle');
+    clearConversationBtn.setAttribute('aria-label', getLocalizedText('clearConversationTitle'));
+    clearConversationBtn.disabled = Boolean(activeAskTask) || conversationHistory.length === 0;
+    clearConversationBtnIcon.setAttribute('aria-hidden', 'true');
+    clearConversationBtnIcon.textContent = '🧹';
+    clearConversationBtnIcon.style.cssText = `
+        ${modeToggleIconBaseStyle}
+        font-size: 15px;
+        font-family: 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif;
+    `;
+    clearConversationBtnText.textContent = getLocalizedText('clearConversation');
+    clearConversationBtnText.style.cssText = modeToggleTextBaseStyle;
+    clearConversationBtn.appendChild(clearConversationBtnIcon);
+    clearConversationBtn.appendChild(clearConversationBtnText);
+
     providerActions.appendChild(htmlModeBtn);
+    providerActions.appendChild(clearConversationBtn);
     providerActions.appendChild(optionsBtn);
     providerDisplay.appendChild(providerBrandMark);
     providerDisplay.appendChild(providerDisplayName);
@@ -6621,6 +8347,7 @@ async function createDialog() {
     providerInfo.appendChild(providerDisplay);
     providerHeader.appendChild(providerInfo);
     providerHeader.appendChild(providerActions);
+    providerHeader.appendChild(modelMegaMenu);
 
     const inputArea = document.createElement('div');
     inputArea.id = 'gemini-qna-input-area';
@@ -6636,39 +8363,32 @@ async function createDialog() {
     snippetOverlay.id = 'gemini-qna-snippet-overlay';
     snippetOverlay.setAttribute('aria-hidden', 'true');
 
+    // 技能變數提示 overlay：在 / 選單按 Tab 補上「/技能名稱 」後，於游標後方以灰字顯示 [變數]。
+    // 只是視覺提示，永遠不寫進 input.value；overlay 疊在 textarea 上方，前段以透明文字對齊輸入內容。
+    const skillArgumentHintOverlay = document.createElement('div');
+    skillArgumentHintOverlay.id = 'gemini-qna-arg-hint';
+    skillArgumentHintOverlay.setAttribute('aria-hidden', 'true');
+    let skillArgumentHintState = null;
+
     const inputWrapper = document.createElement('div');
     inputWrapper.id = 'gemini-qna-input-wrapper';
     inputWrapper.appendChild(snippetOverlay);
     inputWrapper.appendChild(input);
+    inputWrapper.appendChild(skillArgumentHintOverlay);
 
     const inputStack = document.createElement('div');
     inputStack.id = 'gemini-qna-input-stack';
 
-    const inputImageStrip = document.createElement('div');
-    inputImageStrip.id = 'askpage-input-image-strip';
-    inputImageStrip.hidden = true;
+    // 輸入框整併成單一 composer：縮圖列（有圖才出現）→ textarea → 工具列（附加圖片、截圖、張數、送出）
+    const inputImageStripList = document.createElement('div');
+    inputImageStripList.className = 'askpage-input-image-strip-list';
+    inputImageStripList.hidden = true;
 
-    const inputImageStripHeader = document.createElement('div');
-    inputImageStripHeader.className = 'askpage-input-image-strip-header';
-
-    const inputImageStripIcon = document.createElement('div');
-    inputImageStripIcon.className = 'askpage-input-image-strip-icon';
-    inputImageStripIcon.setAttribute('aria-hidden', 'true');
-    inputImageStripIcon.textContent = '🖼️';
-
-    const inputImageStripCopy = document.createElement('div');
-    inputImageStripCopy.className = 'askpage-input-image-strip-copy';
-
-    const inputImageStripTitle = document.createElement('span');
-    inputImageStripTitle.className = 'askpage-input-image-strip-title';
-    inputImageStripTitle.textContent = getLocalizedText('imageContextTitle');
-
-    const inputImageStripMeta = document.createElement('span');
-    inputImageStripMeta.className = 'askpage-input-image-strip-meta';
-    inputImageStripMeta.textContent = getLocalizedText('imageContextMeta');
-
-    const inputImageStripActions = document.createElement('div');
-    inputImageStripActions.className = 'askpage-input-image-strip-actions';
+    const inputImageStripNotice = document.createElement('div');
+    inputImageStripNotice.className = 'askpage-input-image-strip-notice';
+    inputImageStripNotice.setAttribute('role', 'status');
+    inputImageStripNotice.setAttribute('aria-live', 'polite');
+    inputImageStripNotice.hidden = true;
 
     const uploadImageInput = document.createElement('input');
     uploadImageInput.type = 'file';
@@ -6678,37 +8398,60 @@ async function createDialog() {
 
     const uploadImageBtn = document.createElement('button');
     uploadImageBtn.type = 'button';
-    uploadImageBtn.className = 'askpage-upload-image-btn';
-    uploadImageBtn.textContent = getLocalizedText('uploadImage');
-    uploadImageBtn.title = getLocalizedText('uploadImageTitle');
-    uploadImageBtn.setAttribute('aria-label', getLocalizedText('uploadImageTitle'));
+    uploadImageBtn.className = 'askpage-composer-btn askpage-upload-image-btn';
+    uploadImageBtn.textContent = '📎';
 
-    const annotateScreenBtn = document.createElement('button');
-    annotateScreenBtn.type = 'button';
-    annotateScreenBtn.className = 'askpage-annotate-screen-btn';
-    annotateScreenBtn.textContent = getLocalizedText('annotateScreen');
-    annotateScreenBtn.title = getLocalizedText('annotateScreenTitle');
-    annotateScreenBtn.setAttribute('aria-label', getLocalizedText('annotateScreenTitle'));
-    annotateScreenBtn.hidden = true;
+    const screenshotBtn = document.createElement('button');
+    const screenshotBtnIcon = document.createElement('span');
+    const screenshotBtnText = document.createElement('span');
+    screenshotBtn.type = 'button';
+    screenshotBtn.className = 'askpage-composer-btn askpage-screenshot-btn';
+    screenshotBtn.setAttribute('aria-haspopup', 'menu');
+    screenshotBtn.setAttribute('aria-expanded', 'false');
+    screenshotBtnIcon.setAttribute('aria-hidden', 'true');
+    screenshotBtnIcon.textContent = '📷';
+    screenshotBtn.appendChild(screenshotBtnIcon);
+    screenshotBtn.appendChild(screenshotBtnText);
 
-    inputImageStripCopy.appendChild(inputImageStripTitle);
-    inputImageStripCopy.appendChild(inputImageStripMeta);
-    inputImageStripHeader.appendChild(inputImageStripIcon);
-    inputImageStripHeader.appendChild(inputImageStripCopy);
-    inputImageStripActions.appendChild(annotateScreenBtn);
-    inputImageStripActions.appendChild(uploadImageBtn);
-    inputImageStripHeader.appendChild(inputImageStripActions);
+    const screenshotMenu = document.createElement('div');
+    screenshotMenu.className = 'askpage-screenshot-menu';
+    screenshotMenu.setAttribute('role', 'menu');
+    screenshotMenu.hidden = true;
+    const screenshotMenuItems = [
+        { action: 'capture', icon: '📷', labelKey: 'captureScreenshot' },
+        { action: 'annotate', icon: '✏️', labelKey: 'annotateScreen' },
+        { action: 'cancel', icon: '', labelKey: 'cancel' }
+    ].map((item) => {
+        const menuItem = document.createElement('button');
+        menuItem.type = 'button';
+        menuItem.className = 'askpage-screenshot-menu-item';
+        menuItem.setAttribute('role', 'menuitem');
+        menuItem.dataset.action = item.action;
+        menuItem.dataset.labelKey = item.labelKey;
+        menuItem.dataset.icon = item.icon;
+        screenshotMenu.appendChild(menuItem);
+        return menuItem;
+    });
 
-    const inputImageStripList = document.createElement('div');
-    inputImageStripList.className = 'askpage-input-image-strip-list';
+    const inputImageCount = document.createElement('span');
+    inputImageCount.className = 'askpage-input-image-count';
+    inputImageCount.hidden = true;
 
-    const inputImageStripNotice = document.createElement('div');
-    inputImageStripNotice.className = 'askpage-input-image-strip-notice';
+    const composerToolbar = document.createElement('div');
+    composerToolbar.className = 'askpage-composer-toolbar';
 
-    inputImageStrip.appendChild(inputImageStripHeader);
-    inputImageStrip.appendChild(inputImageStripList);
-    inputImageStrip.appendChild(inputImageStripNotice);
-    inputImageStrip.appendChild(uploadImageInput);
+    function applyComposerLabels() {
+        inputStack.dataset.dropLabel = getLocalizedText('dropImageHint');
+        screenshotBtnText.textContent = getLocalizedText('screenshot');
+        screenshotBtn.title = getLocalizedText('screenshotButtonTitle');
+        screenshotBtn.setAttribute('aria-label', getLocalizedText('screenshotButtonTitle'));
+        screenshotMenu.setAttribute('aria-label', getLocalizedText('screenshotButtonTitle'));
+        screenshotMenuItems.forEach((menuItem) => {
+            const label = getLocalizedText(menuItem.dataset.labelKey);
+            menuItem.textContent = menuItem.dataset.icon ? `${menuItem.dataset.icon} ${label}` : label;
+        });
+    }
+    applyComposerLabels();
 
     const inputRow = document.createElement('div');
     inputRow.id = 'gemini-qna-input-row';
@@ -6724,6 +8467,24 @@ async function createDialog() {
         return getMissingBuiltinTemplateVariables(template, getTemplateBuiltinValues()).length > 0;
     }
 
+    // 停用的技能命中 /名稱 時只提示，不把字串當一般提示詞送出。
+    function rejectDisabledSkill(command) {
+        appendMessage('user', command);
+        appendMessage('assistant', getLocalizedText('skillDisabled', { skill: command }));
+        clearInputContextImages();
+        setInputValue('', { resetToSingleLine: true });
+        input.focus();
+    }
+
+    // 有 URL 前綴限定的技能在不相符的頁面執行時，比照停用技能只提示，不載入內容。
+    function rejectSkillUrlMismatch(command, urlPrefix) {
+        appendMessage('user', command);
+        appendMessage('assistant', getLocalizedText('skillUrlPrefixMismatch', { skill: command, prefix: urlPrefix }));
+        clearInputContextImages();
+        setInputValue('', { resetToSingleLine: true });
+        input.focus();
+    }
+
     // 沒有選取文字時的處理政策集中在此：目前是擋下並提示，不送出。
     function rejectForMissingSelectedText(command) {
         appendMessage('user', command);
@@ -6733,34 +8494,50 @@ async function createDialog() {
         input.focus();
     }
 
+    // / 自動完成、使用說明與 /名稱 執行共用：只看啟用中、允許使用者呼叫，且符合目前網址的技能。
+    function getUserInvocableSkills() {
+        const skillsLibrary = getSkillsLibrary();
+        if (!skillsLibrary) {
+            return [];
+        }
+        return skillsLibrary.filterSkillsByUrl(
+            skillsLibrary.getEnabledSkills(getRuntimeSkills()).filter((skill) => skill.userInvocable !== false),
+            getCurrentPageUrl()
+        );
+    }
+
     async function getIntelliCommands() {
         if (typeof AskPageI18n !== 'undefined') {
             await AskPageI18n.ready;
         }
-        const screenshotEnabled = await getScreenshotEnabled();
-        const agentModeEnabled = await getAgentModeEnabled();
-        const customCommands = await getValue(CUSTOM_COMMANDS_STORAGE, []);
+        await ensureSkillsRuntime();
         const builtInSummaryPrompt = await getValue(CUSTOM_SUMMARY_PROMPT_STORAGE, '');
         const summaryShowVariableLabels = await getValue(CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE, false);
+        const summaryAutoSubmit = await getValue(CUSTOM_SUMMARY_AUTO_SUBMIT_STORAGE, false);
         const summaryTemplate = builtInSummaryPrompt || getLocalizedText('summaryPrompt');
         const builtinValues = getTemplateBuiltinValues();
 
         const builtInCommands = [
-            { cmd: '/clear', desc: getLocalizedText('commandClearHistory') },
-            { cmd: '/summary', desc: getLocalizedText('commandSummaryPage'), template: summaryTemplate, hasVariables: extractTemplateVariables(summaryTemplate, builtinValues).length > 0, showVariableLabels: summaryShowVariableLabels === true },
-            { cmd: '/screenshot', desc: screenshotEnabled ? getLocalizedText('disableScreenshot') : getLocalizedText('enableScreenshot') },
-            { cmd: '/agent', desc: agentModeEnabled ? getLocalizedText('switchToInquiryMode') : getLocalizedText('switchToAgentMode') }
+            { cmd: '/clear', desc: getLocalizedText('commandClearHistory') }
         ];
+        if (isSummarySkillEnabled()) {
+            builtInCommands.push({ cmd: '/summary', desc: getLocalizedText('commandSummaryPage'), template: summaryTemplate, hasVariables: extractTemplateVariables(summaryTemplate, builtinValues).length > 0, showVariableLabels: summaryShowVariableLabels === true, autoSubmit: summaryAutoSubmit === true });
+        }
+        builtInCommands.push({ cmd: '/learn', desc: getLocalizedText('commandLearnSkills') });
 
-        const customCommandsForIntellisense = customCommands.map(cmd => ({
-            cmd: cmd.cmd,
-            desc: cmd.prompt ? cmd.prompt.substring(0, 50) + (cmd.prompt.length > 50 ? '...' : '') : getLocalizedText('customCommand'),
-            template: cmd.prompt || '',
-            hasVariables: extractTemplateVariables(cmd.prompt || '', builtinValues).length > 0,
-            mode: cmd.mode,
-            screenshotEnabled: cmd.screenshotEnabled === true,
-            showVariableLabels: cmd.showVariableLabels === true
-        }));
+        const customCommandsForIntellisense = getUserInvocableSkills().map((skill) => {
+            const description = getSkillsLibrary().getSkillDescription(skill);
+            return {
+                cmd: skill.command,
+                desc: description ? description.substring(0, 50) + (description.length > 50 ? '...' : '') : getLocalizedText('customCommand'),
+                template: skill.instructions,
+                hasVariables: extractTemplateVariables(skill.instructions, builtinValues).length > 0,
+                mode: skill.askpage.mode,
+                screenshotEnabled: skill.askpage.screenshotEnabled === true,
+                showVariableLabels: skill.askpage.showVariableLabels === true,
+                autoSubmit: skill.askpage.autoSubmit === true
+            };
+        });
 
         return [...builtInCommands, ...customCommandsForIntellisense];
     }
@@ -6771,7 +8548,7 @@ async function createDialog() {
         display: 'none', position: 'fixed', left: '0', top: '0', zIndex: '2147483648',
         border: '1px solid #ccc', borderRadius: '8px',
         boxShadow: '0 2px 8px rgba(0,0,0,0.15)', minWidth: '180px', fontSize: '14px',
-        maxHeight: '180px', overflowY: 'auto', overscrollBehavior: 'contain', padding: '4px 0',
+        maxHeight: `${INTELLI_BOX_MAX_HEIGHT}px`, boxSizing: 'border-box', overflowY: 'auto', overscrollBehavior: 'contain', padding: '4px 0',
         fontFamily: 'system-ui, -apple-system, Roboto, "Segoe UI", Helvetica, Arial, sans-serif, Apple Color Emoji, Segoe UI Emoji',
         cursor: 'pointer', userSelect: 'none',
         background: '#ffffff',
@@ -6781,15 +8558,26 @@ async function createDialog() {
     const btn = document.createElement('button');
     btn.id = 'gemini-qna-btn';
     btn.type = 'button';
-    btn.textContent = getLocalizedText('ask');
+    btn.innerHTML = SUBMIT_QUESTION_ICON_SVG;
     setAskTaskButtonState(btn, Boolean(activeAskTask));
 
+    const composerSpacer = document.createElement('span');
+    composerSpacer.className = 'askpage-composer-spacer';
+    composerToolbar.appendChild(uploadImageBtn);
+    composerToolbar.appendChild(screenshotBtn);
+    composerToolbar.appendChild(composerSpacer);
+    composerToolbar.appendChild(inputImageCount);
+    composerToolbar.appendChild(btn);
     inputRow.appendChild(inputWrapper);
-    inputRow.appendChild(btn);
-    inputStack.appendChild(inputImageStrip);
+    inputStack.appendChild(inputImageStripList);
     inputStack.appendChild(inputRow);
+    inputStack.appendChild(composerToolbar);
+    inputStack.appendChild(screenshotMenu);
     inputArea.appendChild(inputStack);
+    inputArea.appendChild(inputImageStripNotice);
+    inputArea.appendChild(uploadImageInput);
     dialog.appendChild(providerHeader);
+    dialog.appendChild(todoPanel);
     dialog.appendChild(messagesEl);
     dialog.appendChild(inputArea);
     overlay.appendChild(dialog);
@@ -6808,6 +8596,12 @@ async function createDialog() {
     }
     let dialogLocaleReady = false;
     let removeDialogLocaleListener = () => {};
+    // 技能或 /summary 開關變更時，重繪已顯示的使用說明（/ 自動完成每次輸入都會重新讀取）。
+    const removeDialogSkillsListener = onSkillsChanged(() => {
+        refreshUsagePromptMessage().catch((error) => {
+            console.warn('[AskPage] Failed to refresh usage prompt after skills change:', error);
+        });
+    });
     function refreshLocalizedDialogControls() {
         shadowRoot.querySelectorAll('.askpage-code-block-language').forEach((element) => {
             element.textContent = formatCodeLanguageLabel(
@@ -6891,14 +8685,12 @@ async function createDialog() {
         shadowRoot.querySelectorAll('[data-askpage-i18n-title="viewOriginalSize"]').forEach((image) => {
             image.title = getLocalizedText('viewOriginalSize');
         });
+        shadowRoot.querySelectorAll('.askpage-steer-badge').forEach((badge) => {
+            badge.textContent = getLocalizedText('steerBadgeLabel');
+        });
     }
     if (typeof AskPageI18n !== 'undefined' && typeof AskPageI18n.onLocaleChanged === 'function') {
         removeDialogLocaleListener = AskPageI18n.onLocaleChanged(() => {
-            modeToggleConfigs.screenshot.label = getLocalizedText('screenshotMode');
-            modeToggleConfigs.screenshot.activeText = getLocalizedText('screenshot');
-            modeToggleConfigs.screenshot.inactiveText = getLocalizedText('screenshot');
-            modeToggleConfigs.screenshot.activeStateLabel = getLocalizedText('screenshotEnabledState');
-            modeToggleConfigs.screenshot.inactiveStateLabel = getLocalizedText('screenshotDisabledState');
             modeToggleConfigs.html.label = getLocalizedText('modeSwitch');
             modeToggleConfigs.html.activeText = getLocalizedText('modeAgent');
             modeToggleConfigs.html.inactiveText = getLocalizedText('modeInquiry');
@@ -6909,17 +8701,12 @@ async function createDialog() {
             reasoningLabel.textContent = getLocalizedText('reasoningEffort');
             optionsBtn.title = getLocalizedText('openPreferences');
             optionsBtn.setAttribute('aria-label', getLocalizedText('openPreferences'));
+            clearConversationBtn.title = getLocalizedText('clearConversationTitle');
+            clearConversationBtn.setAttribute('aria-label', getLocalizedText('clearConversationTitle'));
+            clearConversationBtnText.textContent = getLocalizedText('clearConversation');
             input.placeholder = getLocalizedText('inputPlaceholder');
-            inputImageStripTitle.textContent = getLocalizedText('imageContextTitle');
-            inputImageStripMeta.textContent = getLocalizedText('imageContextMeta');
-            uploadImageBtn.textContent = getLocalizedText('uploadImage');
-            uploadImageBtn.title = getLocalizedText('uploadImageTitle');
-            uploadImageBtn.setAttribute('aria-label', getLocalizedText('uploadImageTitle'));
-            annotateScreenBtn.textContent = getLocalizedText('annotateScreen');
-            annotateScreenBtn.title = getLocalizedText('annotateScreenTitle');
-            annotateScreenBtn.setAttribute('aria-label', getLocalizedText('annotateScreenTitle'));
-            btn.textContent = getLocalizedText('ask');
-            setAskTaskButtonState(btn, Boolean(activeAskTask));
+            applyComposerLabels();
+            refreshActiveAskTaskButton();
             updateModeToggleButtons();
             updateProviderDisplay();
             if (dialogLocaleReady) {
@@ -6930,6 +8717,7 @@ async function createDialog() {
                     );
                 }
                 renderInputContextImages();
+                renderActiveTodoPanel();
                 refreshUsagePromptMessage();
                 if (input.value.startsWith('/')) {
                     refreshIntelliSuggestionsForValue(input.value);
@@ -6953,6 +8741,7 @@ async function createDialog() {
         autoScrollAnimationFrame: 0,
         elements: {
             [DIALOG_OVERLAY_ID]: overlay,
+            [TODO_PANEL_ID]: todoPanel,
             [DIALOG_MESSAGES_ID]: messagesEl,
             'gemini-qna-input': input,
             'gemini-qna-btn': btn,
@@ -6960,6 +8749,7 @@ async function createDialog() {
             'provider-display-model': providerDisplayModel
         }
     };
+    renderActiveTodoPanel();
 
     let dragState = null;
     let didDragDialog = false;
@@ -6974,8 +8764,8 @@ async function createDialog() {
     let inputContextImageNotice = '';
     let inputContextImageNoticeSource = null;
     let inputContextImageNoticeLevel = 'info';
-    let pendingAnnotatedScreenshotDataUrl = '';
-    let isScreenshotAnnotationAvailable = false;
+    // 截圖（直接或標注）是一次性附件：記錄哪些縮圖是截圖，詢問模式下只保留這些，送出後一併清掉
+    const screenshotImageKinds = new Map();
     let dragEnterDepth = 0;
     let intelliActive = false;
     let intelliIndex = 0;
@@ -7250,34 +9040,26 @@ async function createDialog() {
         return `<li class="askpage-usage-command-item"><span class="askpage-usage-command">${commandHtml}</span><span class="askpage-usage-command-desc" title="${escapedDescription}">${escapedDescription}</span></li>`;
     }
 
-    function buildPromptCommandListCopyText() {
-        return getLocalizedText('builtInCommandCopyText');
+    function buildPromptCommandListCopyText(options = {}) {
+        const lines = [`- /clear - ${getLocalizedText('clearHistoryShortcut')}`];
+        if (options.summaryEnabled !== false) {
+            lines.push(`- /summary - ${getLocalizedText('commandSummaryPage')}`);
+        }
+        lines.push(`- /learn - ${getLocalizedText('commandLearnSkills')}`);
+        return `**${getLocalizedText('builtInSkillsCopyHeading')}**\n${lines.join('\n')}`;
     }
 
     function buildUsageModeNotice(options = {}) {
-        const screenshotEnabled = options.screenshotEnabled === true;
         const agentModeEnabled = options.agentModeEnabled === true;
-        const notices = [
-            screenshotEnabled
-                ? getLocalizedText('screenshotModeNoticeEnabled')
-                : getLocalizedText('screenshotModeNoticeDisabled'),
-            agentModeEnabled
-                ? getLocalizedText('agentModeNoticeEnabled')
-                : getLocalizedText('inquiryModeNoticeEnabled')
-        ];
+        const notice = agentModeEnabled
+            ? getLocalizedText('agentModeNoticeEnabled')
+            : getLocalizedText('inquiryModeNoticeEnabled');
 
-        return `\n\n${notices.join('\n\n')}`;
+        return `\n\n${notice}`;
     }
 
     function buildUsageModeSectionsHtml(options = {}) {
-        const screenshotEnabled = options.screenshotEnabled === true;
         const agentModeEnabled = options.agentModeEnabled === true;
-        const screenshotTitle = screenshotEnabled
-            ? getLocalizedText('screenshotEnabledTitle')
-            : getLocalizedText('screenshotDisabledTitle');
-        const screenshotText = screenshotEnabled
-            ? getLocalizedText('screenshotEnabledDescription')
-            : getLocalizedText('screenshotDisabledDescription');
         const agentTitle = agentModeEnabled
             ? getLocalizedText('agentEnabledTitle')
             : getLocalizedText('inquiryEnabledTitle');
@@ -7288,8 +9070,8 @@ async function createDialog() {
         return `
             <div class="askpage-usage-mode-grid">
             <section class="askpage-usage-section askpage-usage-mode">
-                <div class="askpage-usage-section-title"><span aria-hidden="true">📝</span><strong>${escapeHtml(screenshotTitle)}</strong></div>
-                <p>${escapeHtml(screenshotText)}</p>
+                <div class="askpage-usage-section-title"><span aria-hidden="true">📷</span><strong>${escapeHtml(getLocalizedText('screenshotTipTitle'))}</strong></div>
+                <p>${escapeHtml(getLocalizedText('screenshotTipDescription'))}</p>
             </section>
             <section class="askpage-usage-section askpage-usage-mode">
                 <div class="askpage-usage-section-title"><span aria-hidden="true">🤖</span><strong>${escapeHtml(agentTitle)}</strong></div>
@@ -7305,7 +9087,7 @@ async function createDialog() {
         const hiddenCustomCommandCount = Math.max(0, customCommands.length - visibleCustomCommands.length);
         const customCommandListHtml = visibleCustomCommands
             .map((cmd) => {
-                const description = `${cmd.prompt.substring(0, 30)}${cmd.prompt.length > 30 ? '...' : ''}`;
+                const description = `${cmd.desc.substring(0, 30)}${cmd.desc.length > 30 ? '...' : ''}`;
                 return createUsageCommandHtml(cmd.cmd, description);
             })
             .join('');
@@ -7329,7 +9111,8 @@ async function createDialog() {
                     <div class="askpage-usage-subtitle">${escapeHtml(getLocalizedText('builtin'))}</div>
                     <ul class="askpage-usage-command-list">
                         ${createUsageCommandHtml('/clear', getLocalizedText('clearHistoryShortcut'))}
-                        ${createUsageCommandHtml('/summary', getLocalizedText('commandSummaryPage'))}
+                        ${options.summaryEnabled !== false ? createUsageCommandHtml('/summary', getLocalizedText('commandSummaryPage')) : ''}
+                        ${createUsageCommandHtml('/learn', getLocalizedText('commandLearnSkills'))}
                     </ul>
                 </div>
                 ${customCommandItems}
@@ -7352,7 +9135,8 @@ async function createDialog() {
             ? `<pre class="askpage-selected-text-preview">${escapeHtml(selectedTextPreview)}</pre>`
             : '';
         const usageCommandsHtml = buildUsageCommandsHtml(options.customCommands || [], {
-            customCommandUsageMap: options.customCommandUsageMap || {}
+            customCommandUsageMap: options.customCommandUsageMap || {},
+            summaryEnabled: options.summaryEnabled
         });
         const html = `
             <div class="askpage-usage-card">
@@ -7380,7 +9164,7 @@ async function createDialog() {
         }
 
         return `\n\n**${getLocalizedText('customCommandsCopyHeading')}**\n` + commands
-            .map((cmd) => `- ${cmd.cmd} - ${cmd.prompt.substring(0, 30)}${cmd.prompt.length > 30 ? '...' : ''}`)
+            .map((cmd) => `- ${cmd.cmd} - ${cmd.desc.substring(0, 30)}${cmd.desc.length > 30 ? '...' : ''}`)
             .join('\n');
     }
 
@@ -7425,21 +9209,32 @@ async function createDialog() {
                 }
             });
         });
+        container.querySelectorAll('[data-askpage-learn-action]').forEach((element) => {
+            element.addEventListener('click', async (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                await handleLearnCardAction(element.getAttribute('data-askpage-learn-action'), element);
+            });
+        });
     }
 
     async function buildUsagePromptMessage(options = {}) {
         const showUsageTipOnly = options.showUsageTipOnly || false;
-        const screenshotEnabled = await getScreenshotEnabled();
         const agentModeEnabled = await getAgentModeEnabled();
-        const customCommands = await getValue(CUSTOM_COMMANDS_STORAGE, []);
+        await ensureSkillsRuntime();
+        const summaryEnabled = isSummarySkillEnabled();
+        const customCommands = getUserInvocableSkills().map((skill) => ({
+            cmd: skill.command,
+            desc: getSkillsLibrary().getSkillDescription(skill)
+        }));
         const customCommandUsageMap = await getCustomCommandUsageMap();
         const customCommandsCopyText = buildCustomCommandListCopyText(customCommands);
         const activeSelectedText = showUsageTipOnly ? '' : getActiveSelectedText(capturedSelectedText);
-        const modeNotice = buildUsageModeNotice({ screenshotEnabled, agentModeEnabled });
-        const builtInCommandsCopyText = buildPromptCommandListCopyText();
+        const modeNotice = buildUsageModeNotice({ agentModeEnabled });
+        const builtInCommandsCopyText = buildPromptCommandListCopyText({ summaryEnabled });
         const renderedHtml = buildUsagePromptHtml({
-            screenshotEnabled,
             agentModeEnabled,
+            summaryEnabled,
             customCommands,
             customCommandUsageMap,
             selectedText: activeSelectedText,
@@ -7473,25 +9268,35 @@ async function createDialog() {
 
     async function appendUsagePromptMessage(options = {}) {
         const usageMessage = await buildUsagePromptMessage(options);
+        if (conversationHistory.length > 0) {
+            return;
+        }
         appendMessage('assistant', usageMessage.text, {
             renderedHtml: usageMessage.renderedHtml,
             copyText: usageMessage.copyText,
-            extraClassName: 'askpage-usage-prompt'
+            extraClassName: 'askpage-usage-prompt',
+            autoScrollMode: 'none'
         });
     }
 
     if (conversationHistory.length > 0) {
         messagesEl.innerHTML = '';
         conversationHistory.forEach((turn) => {
+            if (turn.hiddenFromUi) {
+                return;
+            }
             appendMessage(turn.role, turn.displayContent || turn.content, {
                 renderedHtml: turn.renderedHtml || '',
                 suppressCopyButton: turn.suppressCopyButton,
                 extraClassName: turn.extraClassName,
                 screenshotDataUrl: turn.screenshotDataUrl || '',
                 inputImageDataUrls: turn.inputImageDataUrls || [],
+                isSteer: turn.isSteer === true,
+                autoScrollMode: 'none',
                 turn
             });
         });
+        resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
     } else {
         await appendUsagePromptMessage();
     }
@@ -7526,23 +9331,27 @@ async function createDialog() {
     dialogInputEventTypes.forEach((eventType) => {
         overlay.addEventListener(eventType, stopDialogInputEventPropagation);
     });
-    // 頁面在 window capture 階段註冊的快捷鍵比上面的 overlay 攔截更早執行，
+    // 頁面在 window capture 階段註冊的快捷鍵與全域貼上處理器比上面的 overlay 攔截更早執行，
     // 交由 document_start 注入的 dialog-key-isolation.js 先攔下，再轉送給對話框內的焦點元素。
+    // 只選取回覆文字、沒有焦點元素時按 Cmd+C，複製事件改送到 overlay。
     const dialogKeyIsolation = globalThis.AskPageDialogKeyIsolation;
     const resolveDialogKeyTarget = (event) => {
         if (!host.isConnected || event.target !== host) {
             return null;
         }
-        return shadowRoot.activeElement || null;
+        return shadowRoot.activeElement || overlay;
     };
     dialogKeyIsolation?.setTargetResolver(resolveDialogKeyTarget);
 
     function closeDialog() {
         stopDialogDrag();
         hideIntelliBox();
+        closeModelMegaMenu();
         clearDialogDimTimer();
         window.removeEventListener('keydown', escapeKeyListener, true);
         window.removeEventListener('keydown', clearShortcutListener, true);
+        window.removeEventListener('focus', syncProviderOnFocus);
+        document.removeEventListener('visibilitychange', syncProviderOnFocus);
         shadowRoot.removeEventListener('keydown', escapeKeyListener, true);
         shadowRoot.removeEventListener('keydown', clearShortcutListener, true);
         dialogKeyIsolation?.clearTargetResolver(resolveDialogKeyTarget);
@@ -7556,6 +9365,7 @@ async function createDialog() {
             activeDialogState = null;
         }
         removeDialogLocaleListener();
+        removeDialogSkillsListener();
         isDialogVisible = false;
     }
     if (activeDialogState && activeDialogState.host === host) {
@@ -7571,12 +9381,47 @@ async function createDialog() {
             return;
         }
 
+        // 用 composedPath 判斷，因為面板內容在點擊後可能已重繪，e.target 不一定還在面板裡。
+        const clickPath = e.composedPath();
+        if (isModelMegaMenuOpen() && !clickPath.includes(modelMegaMenu) && !clickPath.includes(providerModelControl)) {
+            closeModelMegaMenu();
+        }
+
+        if (isScreenshotMenuOpen() && !clickPath.includes(screenshotMenu) && !clickPath.includes(screenshotBtn)) {
+            closeScreenshotMenu({ restoreFocus: false });
+        }
+
         if (!intelliBox.contains(e.target) && !input.contains(e.target)) {
             hideIntelliBox();
         }
     });
     const escapeKeyListener = (e) => {
         if (e.key !== 'Escape') {
+            return;
+        }
+
+        // 截圖選單開著時，Esc 只關閉選單並把焦點還給截圖按鈕。
+        if (isScreenshotMenuOpen()) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeScreenshotMenu();
+            return;
+        }
+
+        // 模型 mega-menu 開著時，Esc 只關閉選單，理由同下方的技能提示框。
+        if (isModelMegaMenuOpen()) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            finishModelMegaMenu();
+            return;
+        }
+
+        // 技能提示框開著時，Esc 只關閉提示框。此 listener 掛在 capture 階段，會比輸入框的 keydown 先執行，
+        // 所以要在這裡先處理並攔下，否則會直接關掉整個對話框。
+        if (intelliActive) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            hideIntelliBox();
             return;
         }
 
@@ -7627,6 +9472,26 @@ async function createDialog() {
     window.addEventListener('keydown', clearShortcutListener, true);
     shadowRoot.addEventListener('keydown', clearShortcutListener, true);
 
+    // 使用者可能切到設定頁改提供者模型再切回本頁；回到焦點時比對設定，有變更就同步標題列與推理強度。
+    let providerSyncInFlight = false;
+    const syncProviderOnFocus = async () => {
+        if (providerSyncInFlight || document.visibilityState === 'hidden') {
+            return;
+        }
+        providerSyncInFlight = true;
+        try {
+            if (await syncProviderDisplayWithStoredSettings()) {
+                closeModelMegaMenu();
+            }
+        } catch (error) {
+            console.warn('[AskPage] Failed to sync provider settings on focus:', error);
+        } finally {
+            providerSyncInFlight = false;
+        }
+    };
+    window.addEventListener('focus', syncProviderOnFocus);
+    document.addEventListener('visibilitychange', syncProviderOnFocus);
+
     promptHistory = JSON.parse(await getValue(PROMPT_HISTORY_STORAGE, '[]'));
     historyIndex = promptHistory.length;
 
@@ -7676,6 +9541,8 @@ async function createDialog() {
             const caretPosition = input.value.length;
             input.setSelectionRange(caretPosition, caretPosition);
         }
+        updateSkillArgumentHint();
+        refreshActiveAskTaskButton();
     }
 
     function setInputImageNotice(message = '', level = 'info', source = null) {
@@ -7694,10 +9561,9 @@ async function createDialog() {
     }
 
     function clearInputContextImages(options = {}) {
-        inputContextImageDataUrls = [];
-        if (options.preserveAnnotated !== true) {
-            pendingAnnotatedScreenshotDataUrl = '';
-        }
+        inputContextImageDataUrls = options.preserveScreenshots === true
+            ? inputContextImageDataUrls.filter((imageDataUrl) => screenshotImageKinds.has(imageDataUrl))
+            : [];
         if (options.preserveNotice !== true) {
             inputContextImageNotice = '';
             inputContextImageNoticeSource = null;
@@ -7706,28 +9572,13 @@ async function createDialog() {
         renderInputContextImages();
     }
 
-    function hasPendingAnnotatedScreenshotContext(imageDataUrls = inputContextImageDataUrls) {
-        return Boolean(pendingAnnotatedScreenshotDataUrl && imageDataUrls.includes(pendingAnnotatedScreenshotDataUrl));
-    }
-
     async function refreshInputImageContextAvailability(options = {}) {
-        const [agentModeEnabled, screenshotEnabled] = await Promise.all([
-            getAgentModeEnabled(),
-            getScreenshotEnabled()
-        ]);
-        isScreenshotAnnotationAvailable = screenshotEnabled;
+        const agentModeEnabled = await getAgentModeEnabled();
         inputStack.dataset.askpageImageContextEnabled = agentModeEnabled ? 'true' : 'false';
-        inputStack.dataset.askpageScreenshotEnabled = screenshotEnabled ? 'true' : 'false';
-        annotateScreenBtn.hidden = !screenshotEnabled;
-        annotateScreenBtn.disabled = !screenshotEnabled;
 
-        if (!agentModeEnabled && !screenshotEnabled) {
-            clearInputContextImages();
-        } else if (!agentModeEnabled && !hasPendingAnnotatedScreenshotContext()) {
-            clearInputContextImages({ preserveAnnotated: true });
-        } else if (!agentModeEnabled) {
-            inputContextImageDataUrls = [pendingAnnotatedScreenshotDataUrl];
-            renderInputContextImages();
+        if (!agentModeEnabled) {
+            // 詢問模式不接受上傳、貼上、拖曳的圖片，但截圖附件照樣保留
+            clearInputContextImages({ preserveScreenshots: true, preserveNotice: options.clearNotice === false });
         } else if (!inputContextImageDataUrls.length && options.clearNotice !== false) {
             inputContextImageNotice = '';
             inputContextImageNoticeSource = null;
@@ -7814,25 +9665,23 @@ async function createDialog() {
     function renderInputContextImages() {
         const normalizedImages = normalizeInputImageDataUrls(inputContextImageDataUrls);
         inputContextImageDataUrls = normalizedImages;
-        if (pendingAnnotatedScreenshotDataUrl && !normalizedImages.includes(pendingAnnotatedScreenshotDataUrl)) {
-            pendingAnnotatedScreenshotDataUrl = '';
-        }
+        Array.from(screenshotImageKinds.keys()).forEach((imageDataUrl) => {
+            if (!normalizedImages.includes(imageDataUrl)) {
+                screenshotImageKinds.delete(imageDataUrl);
+            }
+        });
         inputImageStripList.innerHTML = '';
-        inputImageStripTitle.textContent = isScreenshotAnnotationAvailable
-            ? getLocalizedText('imageContextTitleWithAnnotation')
-            : getLocalizedText('imageContextTitle');
-        inputImageStripMeta.textContent = normalizedImages.length
-            ? getLocalizedText('imageContextMetaWithCount', {
-                count: normalizedImages.length,
-                max: MAX_INPUT_CONTEXT_IMAGES
-            })
-            : getLocalizedText('imageContextMeta');
+        inputImageStripList.hidden = !normalizedImages.length;
+        inputImageCount.hidden = !normalizedImages.length;
+        inputImageCount.textContent = `${normalizedImages.length} / ${MAX_INPUT_CONTEXT_IMAGES}`;
         inputImageStripNotice.textContent = inputContextImageNotice;
         inputImageStripNotice.dataset.level = inputContextImageNoticeLevel;
-        uploadImageBtn.hidden = inputStack.dataset.askpageImageContextEnabled !== 'true';
-        uploadImageBtn.disabled = inputStack.dataset.askpageImageContextEnabled !== 'true';
-        annotateScreenBtn.hidden = !isScreenshotAnnotationAvailable;
-        annotateScreenBtn.disabled = !isScreenshotAnnotationAvailable;
+        inputImageStripNotice.hidden = !inputContextImageNotice;
+        const imageContextEnabled = inputStack.dataset.askpageImageContextEnabled === 'true';
+        // 詢問模式下不隱藏 📎，點下去會說明要先切到代理模式
+        uploadImageBtn.setAttribute('aria-disabled', imageContextEnabled ? 'false' : 'true');
+        uploadImageBtn.title = getLocalizedText(imageContextEnabled ? 'uploadImageTitle' : 'agentModeRequiredForImages');
+        uploadImageBtn.setAttribute('aria-label', uploadImageBtn.title);
 
         normalizedImages.forEach((imageDataUrl, index) => {
             const item = document.createElement('div');
@@ -7885,10 +9734,16 @@ async function createDialog() {
 
             item.appendChild(link);
             item.appendChild(removeBtn);
+            const screenshotKind = screenshotImageKinds.get(imageDataUrl);
+            if (screenshotKind) {
+                const badge = document.createElement('span');
+                badge.className = 'askpage-input-image-badge';
+                badge.setAttribute('aria-hidden', 'true');
+                badge.textContent = screenshotKind === 'annotated' ? '✏️' : '📷';
+                item.appendChild(badge);
+            }
             inputImageStripList.appendChild(item);
         });
-
-        inputImageStrip.hidden = !normalizedImages.length && !inputContextImageNotice && !isScreenshotAnnotationAvailable;
     }
 
     function setInputDropActive(active) {
@@ -8044,14 +9899,34 @@ async function createDialog() {
         setLocalizedInputImageNotice('imagesAdded', { count: inputContextImageDataUrls.length }, 'info');
     }
 
-    async function handleAnnotateScreenClick() {
-        const screenshotEnabled = await getScreenshotEnabled();
-        if (!screenshotEnabled) {
-            setLocalizedInputImageNotice('screenshotRequiredForAnnotation', undefined, 'warning');
-            await refreshInputImageContextAvailability({ clearNotice: false });
+    // 截圖不受代理模式限制；加入後與其他圖片一起顯示，送出後清掉（一次性）
+    async function addScreenshotToInputContext(screenshotDataUrl, kind) {
+        await appendInputContextImages([screenshotDataUrl], {
+            emptyMessageSource: { key: kind === 'annotated' ? 'annotationEmpty' : 'screenshotCaptureFailed' }
+        });
+        if (!inputContextImageDataUrls.includes(screenshotDataUrl)) {
             return;
         }
+        screenshotImageKinds.set(screenshotDataUrl, kind);
+        setLocalizedInputImageNotice(kind === 'annotated' ? 'annotationAdded' : 'screenshotAdded', undefined, 'info');
+    }
 
+    async function handleCaptureScreenshotClick() {
+        let screenshotDataUrl = null;
+        try {
+            screenshotDataUrl = await captureViewportScreenshot();
+        } catch (error) {
+            console.error('[AskPage] Failed to capture screenshot:', error);
+        }
+        input.focus();
+        if (!screenshotDataUrl) {
+            setLocalizedInputImageNotice('screenshotCaptureFailed', undefined, 'error');
+            return;
+        }
+        await addScreenshotToInputContext(screenshotDataUrl, 'viewport');
+    }
+
+    async function handleAnnotateScreenClick() {
         setLocalizedInputImageNotice('annotationStarted', undefined, 'info');
         const annotatedScreenshotDataUrl = await captureAnnotatedViewportScreenshot();
         input.focus();
@@ -8059,13 +9934,36 @@ async function createDialog() {
             setLocalizedInputImageNotice('annotationCancelled', undefined, 'info');
             return;
         }
+        await addScreenshotToInputContext(annotatedScreenshotDataUrl, 'annotated');
+    }
 
-        await appendInputContextImages([annotatedScreenshotDataUrl], {
-            emptyMessageSource: { key: 'annotationEmpty' }
-        });
-        if (inputContextImageDataUrls.includes(annotatedScreenshotDataUrl)) {
-            pendingAnnotatedScreenshotDataUrl = annotatedScreenshotDataUrl;
-            setLocalizedInputImageNotice('annotationAdded', undefined, 'info');
+    function isScreenshotMenuOpen() {
+        return !screenshotMenu.hidden;
+    }
+
+    function openScreenshotMenu() {
+        screenshotMenu.hidden = false;
+        screenshotBtn.setAttribute('aria-expanded', 'true');
+        screenshotMenuItems[0].focus();
+    }
+
+    function closeScreenshotMenu(options = {}) {
+        if (!isScreenshotMenuOpen()) {
+            return;
+        }
+        screenshotMenu.hidden = true;
+        screenshotBtn.setAttribute('aria-expanded', 'false');
+        if (options.restoreFocus !== false) {
+            screenshotBtn.focus();
+        }
+    }
+
+    async function handleScreenshotMenuAction(action) {
+        closeScreenshotMenu({ restoreFocus: action === 'cancel' });
+        if (action === 'capture') {
+            await handleCaptureScreenshotClick();
+        } else if (action === 'annotate') {
+            await handleAnnotateScreenClick();
         }
     }
 
@@ -8107,6 +10005,7 @@ async function createDialog() {
         event.stopPropagation();
 
         if (inputStack.dataset.askpageImageContextEnabled !== 'true') {
+            setLocalizedInputImageNotice('agentModeRequiredForImages', undefined, 'warning');
             return;
         }
 
@@ -8128,6 +10027,7 @@ async function createDialog() {
         setInputDropActive(false);
 
         if (inputStack.dataset.askpageImageContextEnabled !== 'true') {
+            setLocalizedInputImageNotice('agentModeRequiredForImages', undefined, 'warning');
             return;
         }
 
@@ -8227,20 +10127,13 @@ async function createDialog() {
 
     async function applyCustomCommandExecutionMode(customCommand) {
         const targetMode = normalizeCustomCommandMode(customCommand.mode);
-        const targetScreenshotEnabled = customCommand.screenshotEnabled === true;
 
-        const [currentAgentMode, currentScreenshotEnabled] = await Promise.all([
-            getAgentModeEnabled(),
-            getScreenshotEnabled()
-        ]);
+        const currentAgentMode = await getAgentModeEnabled();
 
         const updates = [];
         if (targetMode !== CUSTOM_COMMAND_MODE_UNSPECIFIED && currentAgentMode !== (targetMode === CUSTOM_COMMAND_MODE_AGENT)) {
             const targetAgentMode = targetMode === CUSTOM_COMMAND_MODE_AGENT;
             updates.push(setHtmlModeEnabled(targetAgentMode));
-        }
-        if (currentScreenshotEnabled !== targetScreenshotEnabled) {
-            updates.push(setScreenshotEnabled(targetScreenshotEnabled));
         }
 
         if (!updates.length) {
@@ -8254,45 +10147,6 @@ async function createDialog() {
             refreshInputImageContextAvailability(),
             refreshUsagePromptMessage()
         ]);
-    }
-
-    async function handleScreenshotModeToggle(options = {}) {
-        const feedbackMode = options.feedback || 'none';
-
-        return await toggleModeWithUi(toggleScreenshotEnabled, async (newState) => {
-            if (feedbackMode === 'brief') {
-                appendMessage('assistant', newState
-                    ? getLocalizedText('screenshotModeBriefEnabled')
-                    : getLocalizedText('screenshotModeBriefDisabled'));
-                return;
-            }
-
-            if (feedbackMode !== 'detailed') {
-                return;
-            }
-
-            if (newState) {
-                appendMessage('assistant', getLocalizedText('screenshotTestStarting'));
-                const screenshotDataUrl = await captureViewportScreenshot();
-
-                if (screenshotDataUrl) {
-                    const imageSize = Math.round(screenshotDataUrl.length / 1024);
-                    const debugMessage = getLocalizedText('screenshotTestSucceeded', {
-                        imageSize,
-                        dataLength: screenshotDataUrl.length,
-                        base64Length: screenshotDataUrl.split(',')[1]?.length || 0
-                    });
-
-                    appendMessage('assistant', debugMessage);
-                    appendScreenshotMessage(screenshotDataUrl);
-                    appendMessage('assistant', getLocalizedText('screenshotEnabledDetailed'));
-                } else {
-                    appendMessage('assistant', getLocalizedText('screenshotTestFailed'));
-                }
-            } else {
-                appendMessage('assistant', getLocalizedText('screenshotDisabledDetailed'));
-            }
-        });
     }
 
     async function handleAgentModeToggle(options = {}) {
@@ -8318,52 +10172,235 @@ async function createDialog() {
         });
     }
 
-    screenshotModeBtn.addEventListener('click', async () => {
-        await handleScreenshotModeToggle();
-    });
-
     htmlModeBtn.addEventListener('click', async () => {
         await handleAgentModeToggle();
     });
 
-    async function handleAsk() {
-        if (activeAskTask) {
+    clearConversationBtn.addEventListener('click', async () => {
+        if (activeAskTask || !conversationHistory.length) {
             return;
         }
+        await resetConversation();
+    });
 
-        hideIntelliBox();
-        const executeSnippetCommand = getSnippetExecution(snippetState);
-        finalizeSnippetInput();
-        let question = input.value.trim();
-        let displayedQuestion = question;
-        const inputImageDataUrls = normalizeInputImageDataUrls(inputContextImageDataUrls);
-        if (!question) { return; }
-        const task = beginAskTask();
-        if (!task) {
+    // /clear 與 Ctrl+L 連提問紀錄一起清；清除按鈕只清對話，保留 ↑ 鍵回溯，也不動輸入框裡的草稿。
+    async function resetConversation(options = {}) {
+        if (options.clearPromptHistory === true) {
+            promptHistory.length = 0;
+            historyIndex = 0;
+            await setValue(PROMPT_HISTORY_STORAGE, '[]');
+        }
+        clearConversationHistory();
+        capturedSelectedText = '';
+        messagesEl.innerHTML = '';
+        await appendUsagePromptMessage({ showUsageTipOnly: true });
+        clearInputContextImages();
+        input.focus();
+    }
+
+    // ---------- /learn 的技能草稿卡 ----------
+
+    function getLearnDraftModeText(mode) {
+        if (mode === 'agent') {
+            return getLocalizedText('modeAgent');
+        }
+        if (mode === 'inquiry') {
+            return getLocalizedText('modeInquiry');
+        }
+        return getLocalizedText('modeUnspecified');
+    }
+
+    // 卡片上的每一個字都來自模型輸出，一律先 escapeHtml。
+    function buildLearnDraftCardHtml(draft) {
+        const fields = [
+            [getLocalizedText('learnDraftCommandLabel'), `<code>${escapeHtml(draft.command)}</code>`],
+            [getLocalizedText('learnDraftNameLabel'), escapeHtml(draft.name)],
+            [getLocalizedText('learnDraftModeLabel'), escapeHtml(getLearnDraftModeText(draft.mode))],
+            [getLocalizedText('learnDraftScopeLabel'), escapeHtml(draft.urlPrefix || getLocalizedText('learnDraftScopeAll'))]
+        ];
+        const fieldHtml = fields
+            .map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${value}</dd>`)
+            .join('');
+        const evidenceHtml = (Array.isArray(draft.evidence) ? draft.evidence : [])
+            .slice(0, 6)
+            .map((item) => {
+                const round = item.round ? ` · R${escapeHtml(String(item.round))}` : '';
+                const reason = item.reason ? ` — ${escapeHtml(item.reason)}` : '';
+                return `<li>#${escapeHtml(String(item.taskId))}${round}${reason}</li>`;
+            })
+            .join('');
+        const evidenceSection = evidenceHtml
+            ? `<div class="askpage-learn-card-evidence"><span class="askpage-learn-card-evidence-title">${escapeHtml(getLocalizedText('learnDraftEvidenceLabel'))}</span><ul>${evidenceHtml}</ul></div>`
+            : '';
+
+        return `
+            <div class="askpage-learn-card" data-askpage-learn-card="true" data-askpage-learn-draft-id="${escapeHtml(draft.draftId)}">
+                <div class="askpage-learn-card-heading">${escapeHtml(getLocalizedText('learnDraftCardTitle'))}</div>
+                <div class="askpage-learn-card-subtitle">${escapeHtml(getLocalizedText('learnDraftCardSubtitle'))}</div>
+                <dl class="askpage-learn-card-fields">${fieldHtml}</dl>
+                <p class="askpage-learn-card-description">${escapeHtml(draft.description)}</p>
+                <details class="askpage-learn-card-body">
+                    <summary>${escapeHtml(getLocalizedText('learnDraftCardBodyLabel'))}</summary>
+                    <pre>${escapeHtml(draft.instructions)}</pre>
+                </details>
+                ${evidenceSection}
+                <div class="askpage-learn-card-actions">
+                    <button type="button" class="askpage-learn-card-button askpage-learn-card-primary" data-askpage-learn-action="create">${escapeHtml(getLocalizedText('learnDraftCreateButton'))}</button>
+                    <button type="button" class="askpage-learn-card-button" data-askpage-learn-action="edit">${escapeHtml(getLocalizedText('learnDraftEditButton'))}</button>
+                    <button type="button" class="askpage-learn-card-button" data-askpage-learn-action="discard">${escapeHtml(getLocalizedText('learnDraftDiscardButton'))}</button>
+                </div>
+                <div class="askpage-learn-card-status" hidden></div>
+            </div>
+        `;
+    }
+
+    // 任務結束後才貼卡片：串流途中貼會打斷版面，而且草稿可能還在更新。
+    function postLearnDraftCard(task) {
+        const session = task && task.learnSession;
+        const draft = session && session.draft;
+        if (!draft || session.draftPosted) {
             return;
         }
+        session.draftPosted = true;
+        if (!canUpdateAskTaskUi(task)) {
+            return;
+        }
+        const renderedHtml = buildLearnDraftCardHtml(draft);
+        appendPersistentMessage('assistant', `${getLocalizedText('learnDraftCardTitle')} ${draft.command}`, {
+            renderedHtml,
+            suppressCopyButton: true,
+            extraClassName: 'askpage-msg-learn-draft',
+            autoScrollMode: 'bottom'
+        }, {
+            renderedHtml,
+            includeInModelContext: false
+        });
+    }
 
-        try {
-            if (executeSnippetCommand) {
-                await executeSnippetCommand();
-            }
-            resumeActiveMessagesAutoScroll(messagesEl);
-
-            if (question === '/clear') {
-                promptHistory.length = 0;
-                historyIndex = 0;
-                await setValue(PROMPT_HISTORY_STORAGE, '[]');
-                clearConversationHistory();
-                capturedSelectedText = '';
-                messagesEl.innerHTML = '';
-                await appendUsagePromptMessage({ showUsageTipOnly: true });
-                clearInputContextImages();
-                setInputValue('', { resetToSingleLine: true });
-                input.focus();
+    async function handleLearnCardAction(action, element) {
+        const card = element.closest('[data-askpage-learn-card]');
+        if (!card) {
+            return;
+        }
+        const draftId = card.getAttribute('data-askpage-learn-draft-id') || '';
+        const draft = learnDrafts.get(draftId);
+        const statusElement = card.querySelector('.askpage-learn-card-status');
+        const showStatus = (text, state) => {
+            if (!statusElement) {
                 return;
             }
+            statusElement.hidden = false;
+            statusElement.textContent = text;
+            statusElement.dataset.state = state || 'info';
+        };
+        const disableAllButEdit = () => {
+            card.querySelectorAll('[data-askpage-learn-action]').forEach((button) => {
+                if (button.getAttribute('data-askpage-learn-action') !== 'edit') {
+                    button.disabled = true;
+                }
+            });
+        };
 
-            if (question === '/summary') {
+        if (action === 'edit') {
+            try {
+                await requestOpenOptionsPage('commands');
+            } catch (error) {
+                console.error('[AskPage] Failed to open options page:', error);
+                showStatus(getLocalizedText('openOptionsFailedMessage'), 'error');
+            }
+            return;
+        }
+
+        if (action === 'discard') {
+            learnDrafts.delete(draftId);
+            card.classList.add('askpage-learn-card--discarded');
+            disableAllButEdit();
+            showStatus(getLocalizedText('learnDraftDiscardMessage'), 'info');
+            return;
+        }
+
+        if (action !== 'create' || !draft) {
+            return;
+        }
+        if (card.dataset.askpageLearnBusy === 'true') {
+            return;
+        }
+        card.dataset.askpageLearnBusy = 'true';
+
+        const result = await createSkillFromLearnDraft(draft);
+        if (result.ok) {
+            learnDrafts.delete(draftId);
+            card.classList.add('askpage-learn-card--created');
+            disableAllButEdit();
+            card.querySelectorAll('[data-askpage-learn-action="edit"]').forEach((button) => {
+                button.disabled = true;
+            });
+            showStatus(getLocalizedText('learnDraftCreatedMessage', { command: result.skill.command }), 'success');
+        } else if (result.reason === 'conflict') {
+            // 衝突時保留「在設定頁調整」，讓使用者自己決定怎麼處理既有技能。
+            disableAllButEdit();
+            showStatus(getLocalizedText('learnDraftConflictMessage', { command: draft.command }), 'error');
+        } else {
+            showStatus(getLocalizedText('learnDraftSaveFailedMessage', {
+                error: result.error || result.reason || 'unknown'
+            }), 'error');
+        }
+        delete card.dataset.askpageLearnBusy;
+    }
+
+    async function handleAsk() {
+        let skillScreenshotRequested = snippetState?.screenshotEnabled === true;
+        async function resolveSubmissionPayload(rawQuestion, rawImages = [], { allowModeSwitch = true, signal = null } = {}) {
+            let question = rawQuestion;
+            let displayedQuestion = rawQuestion;
+            const inputImageDataUrls = normalizeInputImageDataUrls(rawImages);
+
+            if (question.startsWith('/')) {
+                await ensureSkillsRuntime();
+            }
+
+            // 「/技能名稱 補充文字」：以第一個空白前的名稱比對技能，補充文字依序填入變數或接在提示詞最後面
+            const { command: invokedCommand, args: skillArgs } = splitSkillInvocation(question);
+
+            // /learn：讀取本次頁面工作階段的工具軌跡，讓模型整理成技能草稿。
+            // 沒有軌跡就直接回覆，不消耗模型額度；有軌跡時把內部提示詞當 question，
+            // 使用者原文留給畫面與 ↑ 歷史使用，任務結束後再把該回合還原成原文。
+            if (invokedCommand === '/learn') {
+                if (typeof AskPageI18n !== 'undefined') {
+                    await AskPageI18n.ready;
+                }
+                const learnLibrary = globalThis.AskPageLearnContext;
+                const learnStore = getLearnTraceStore();
+                const learnSummary = learnLibrary
+                    ? learnLibrary.summarizeStore(learnStore)
+                    : { taskCount: 0, eventCount: 0 };
+                if (!learnLibrary || !learnSummary.taskCount || !learnSummary.eventCount) {
+                    appendMessage('user', rawQuestion);
+                    appendMessage('assistant', getLocalizedText('learnNoTraceMessage'));
+                    clearInputContextImages();
+                    setInputValue('', { resetToSingleLine: true });
+                    input.focus();
+                    return null;
+                }
+                return {
+                    question: learnLibrary.buildLearnPrompt(learnStore, {
+                        focus: skillArgs || '',
+                        existingSkills: getAutoSkillsForCurrentUrl(),
+                        pageUrl: getCurrentPageUrl()
+                    }),
+                    displayedQuestion: rawQuestion,
+                    screenshotDataUrl: null,
+                    inputImageDataUrls: [],
+                    learnRequested: true
+                };
+            }
+
+            if (invokedCommand === '/summary' && !isSummarySkillEnabled()) {
+                rejectDisabledSkill(invokedCommand);
+                return null;
+            }
+
+            if (invokedCommand === '/summary') {
                 if (typeof AskPageI18n !== 'undefined') {
                     await AskPageI18n.ready;
                 }
@@ -8371,100 +10408,253 @@ async function createDialog() {
                 const summaryPromptTemplate = customPrompt || getLocalizedText('summaryPrompt');
                 if (templateRequiresMissingSelectedText(summaryPromptTemplate)) {
                     rejectForMissingSelectedText(question);
-                    return;
+                    return null;
                 }
                 const summaryBuiltinValues = getTemplateBuiltinValues();
-                if (extractTemplateVariables(summaryPromptTemplate, summaryBuiltinValues).length > 0) {
-                // 有變數的範本應由 snippet 流程展開，不應直接以 /summary 送出
+                const summaryResolution = resolveSkillPromptWithArguments('/summary', summaryPromptTemplate, skillArgs, summaryBuiltinValues);
+                if (summaryResolution.missing.length) {
+                    // 有必填變數卻沒有給值：提示用法，不送出
                     appendMessage('user', question);
-                    appendMessage('assistant', getLocalizedText('summaryTemplateVariablesError'));
+                    appendMessage('assistant', getLocalizedText('summaryTemplateVariablesError', { usage: summaryResolution.usage }));
                     clearInputContextImages();
                     setInputValue('', { resetToSingleLine: true });
                     input.focus();
-                    return;
+                    return null;
                 }
-                question = resolveBuiltinTemplate(summaryPromptTemplate, summaryBuiltinValues);
+                question = summaryResolution.prompt;
                 displayedQuestion = question;
             }
 
-            if (question === '/screenshot') {
-                appendMessage('user', question);
-                clearInputContextImages();
-                setInputValue('', { resetToSingleLine: true });
-                input.focus();
-
-                await handleScreenshotModeToggle({ feedback: 'detailed' });
-                return;
-            }
-
-            if (question === '/agent') {
-                appendMessage('user', question);
-                clearInputContextImages();
-                setInputValue('', { resetToSingleLine: true });
-                input.focus();
-
-                await handleAgentModeToggle({ feedback: 'detailed' });
-                return;
-            }
-
-            // Handle custom commands
-            if (question.startsWith('/')) {
-                const customCommands = await getValue(CUSTOM_COMMANDS_STORAGE, []);
-                const customCommand = customCommands.find(cmd => cmd.cmd === question);
+            // Handle user skills
+            if (invokedCommand.startsWith('/') && invokedCommand !== '/summary') {
+                const skillsLibrary = getSkillsLibrary();
+                const matchedSkill = skillsLibrary
+                    ? skillsLibrary.findSkillByCommand(getRuntimeSkills(), invokedCommand, { includeDisabled: true })
+                    : null;
+                if (matchedSkill && !skillsLibrary.matchesSkillUrlPrefix(matchedSkill, getCurrentPageUrl())) {
+                    rejectSkillUrlMismatch(invokedCommand, skillsLibrary.getSkillUrlPrefix(matchedSkill));
+                    return null;
+                }
+                if (matchedSkill && (!matchedSkill.enabled || matchedSkill.userInvocable === false)) {
+                    rejectDisabledSkill(invokedCommand);
+                    return null;
+                }
+                const customCommand = matchedSkill
+                    ? {
+                        cmd: matchedSkill.command,
+                        prompt: matchedSkill.instructions,
+                        mode: matchedSkill.askpage.mode,
+                        screenshotEnabled: matchedSkill.askpage.screenshotEnabled
+                    }
+                    : null;
 
                 if (customCommand) {
                     const customPromptTemplate = customCommand.prompt || '';
                     if (templateRequiresMissingSelectedText(customPromptTemplate)) {
                         rejectForMissingSelectedText(question);
-                        return;
+                        return null;
                     }
                     const customBuiltinValues = getTemplateBuiltinValues();
-                    if (extractTemplateVariables(customPromptTemplate, customBuiltinValues).length > 0) {
+                    const customResolution = resolveSkillPromptWithArguments(customCommand.cmd, customPromptTemplate, skillArgs, customBuiltinValues);
+                    if (customResolution.missing.length) {
+                        // 有必填變數卻沒有給值：提示用法，不送出
                         appendMessage('user', question);
-                        appendMessage('assistant', getLocalizedText('customCommandTemplateVariablesError', { command: question }));
+                        appendMessage('assistant', getLocalizedText('customCommandTemplateVariablesError', { command: customCommand.cmd, usage: customResolution.usage }));
                         clearInputContextImages();
                         setInputValue('', { resetToSingleLine: true });
                         input.focus();
-                        return;
+                        return null;
                     }
-                    await applyCustomCommandExecutionMode(customCommand);
+                    if (allowModeSwitch) {
+                        await applyCustomCommandExecutionMode(customCommand);
+                    }
+                    skillScreenshotRequested ||= customCommand.screenshotEnabled === true;
                     await incrementCustomCommandUsage(customCommand.cmd);
-                    // Replace the command with its prompt, resolving built-in variables such as ${SELECTED_TEXT}
-                    question = resolveBuiltinTemplate(customPromptTemplate, customBuiltinValues);
+                    // 以技能提示詞取代輸入，展開 ${SELECTED_TEXT} 等保留變數，並套用使用者補充的文字
+                    question = customResolution.prompt;
                     displayedQuestion = question;
                 // Continue with AI processing using the custom prompt
                 }
             // 找不到對應技能時不視為錯誤，直接把原始輸入當成一般提示詞送出，交由模型自行判斷語意
             }
 
-            promptHistory.push(question);
+            // 第一張直接截圖以「目前可視範圍截圖」送出，其餘（含標注圖）當成附加圖片；
+            // 技能要求截圖且使用者沒有自己附截圖時，才在送出當下自動截一張。
+            const attachedViewportScreenshot = inputImageDataUrls.find((imageDataUrl) => screenshotImageKinds.get(imageDataUrl) === 'viewport') || null;
+            const hasAttachedScreenshot = inputImageDataUrls.some((imageDataUrl) => screenshotImageKinds.has(imageDataUrl));
+            if (attachedViewportScreenshot) {
+                inputImageDataUrls.splice(inputImageDataUrls.indexOf(attachedViewportScreenshot), 1);
+            }
+            const screenshotDataUrl = attachedViewportScreenshot
+                || (skillScreenshotRequested && !hasAttachedScreenshot ? await captureViewportScreenshot(signal) : null);
+
+            return {
+                question,
+                displayedQuestion,
+                screenshotDataUrl,
+                inputImageDataUrls
+            };
+        }
+
+        hideIntelliBox();
+        const executeSnippetCommand = getSnippetExecution(snippetState);
+        finalizeSnippetInput();
+        const rawQuestion = input.value.trim();
+        const rawInputImages = normalizeInputImageDataUrls(inputContextImageDataUrls);
+        if (!rawQuestion) { return; }
+
+        let preresolvedPayload = null;
+
+        // /learn 的 question 是整份內部提示詞；↑ 歷史要留使用者原文。
+        function getPromptHistoryEntry(payload) {
+            return payload && payload.learnRequested ? payload.displayedQuestion : payload?.question;
+        }
+
+        if (activeAskTask) {
+            const runningTask = activeAskTask;
+            if (splitSkillInvocation(rawQuestion).command === '/learn') {
+                setLocalizedInputImageNotice('learnWaitForTask');
+                return;
+            }
+            if (rawQuestion === '/clear') {
+                runningTask.suppressCancelledNotice = true;
+                cancelActiveAskTask();
+                activeAskTask = null;
+                refreshActiveAskTaskButton();
+                await resetConversation({ clearPromptHistory: true });
+                setInputValue('', { resetToSingleLine: true });
+                input.focus();
+                return;
+            }
+
+            if (executeSnippetCommand) {
+                await executeSnippetCommand();
+            }
+
+            preresolvedPayload = await resolveSubmissionPayload(rawQuestion, rawInputImages, {
+                allowModeSwitch: false,
+                signal: runningTask.signal
+            });
+            if (!preresolvedPayload) {
+                return;
+            }
+
+            promptHistory.push(getPromptHistoryEntry(preresolvedPayload));
             if (promptHistory.length > 100) { promptHistory.shift(); }
             historyIndex = promptHistory.length;
             await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
 
+            // 若在展開技能／截圖期間原任務還在執行，立即寫入 Steer 緩衝區；
+            // 若原任務剛好已結束，改走下方一般新任務流程，確保使用者指示不遺失。
+            if (activeAskTask === runningTask && !isAskTaskCancelled(runningTask)) {
+                const steerTurn = addConversationTurn('user', preresolvedPayload.question, preresolvedPayload.displayedQuestion, {
+                    screenshotDataUrl: preresolvedPayload.screenshotDataUrl,
+                    inputImageDataUrls: preresolvedPayload.inputImageDataUrls,
+                    extraClassName: 'askpage-msg-steer',
+                    isSteer: true
+                });
+                appendMessage('user', preresolvedPayload.displayedQuestion, {
+                    screenshotDataUrl: preresolvedPayload.screenshotDataUrl,
+                    inputImageDataUrls: preresolvedPayload.inputImageDataUrls,
+                    extraClassName: 'askpage-msg-steer',
+                    isSteer: true,
+                    autoScrollMode: 'bottom',
+                    autoScrollForce: true,
+                    autoScrollDuration: 0,
+                    turn: steerTurn
+                });
+                clearInputContextImages();
+                setInputValue('', { resetToSingleLine: true });
+                input.focus({ preventScroll: true });
+                runningTask.steerBuffer.enqueue({
+                    question: preresolvedPayload.question,
+                    displayedQuestion: preresolvedPayload.displayedQuestion,
+                    screenshotDataUrl: preresolvedPayload.screenshotDataUrl,
+                    inputImageDataUrls: preresolvedPayload.inputImageDataUrls,
+                    turn: steerTurn
+                });
+                if (runningTask.agentModeEnabled) {
+                    markTodoPanelAdjustingForSteer(runningTask);
+                }
+                resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
+                return;
+            }
+
+            if (activeAskTask && activeAskTask !== runningTask) {
+                return;
+            }
+        }
+
+        const task = beginAskTask();
+        if (!task) {
+            return;
+        }
+        let learnUserTurn = null;
+
+        try {
+            if (!preresolvedPayload) {
+                if (executeSnippetCommand) {
+                    await executeSnippetCommand();
+                }
+
+                if (rawQuestion === '/clear') {
+                    await resetConversation({ clearPromptHistory: true });
+                    setInputValue('', { resetToSingleLine: true });
+                    return;
+                }
+
+                preresolvedPayload = await resolveSubmissionPayload(rawQuestion, rawInputImages, {
+                    allowModeSwitch: true,
+                    signal: task.signal
+                });
+                if (!preresolvedPayload) {
+                    return;
+                }
+
+                promptHistory.push(getPromptHistoryEntry(preresolvedPayload));
+                if (promptHistory.length > 100) { promptHistory.shift(); }
+                historyIndex = promptHistory.length;
+                await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
+            }
+
+            const { question, displayedQuestion, screenshotDataUrl, inputImageDataUrls } = preresolvedPayload;
             throwIfAskTaskCancelled(task);
+            if (preresolvedPayload.learnRequested) {
+                task.learnMode = true;
+                task.displayedQuestion = displayedQuestion;
+                task.learnSession = { draft: null };
+            }
             const activeSelectedText = getActiveSelectedText(capturedSelectedText);
-            const screenshotEnabled = await getScreenshotEnabled();
-            const hasAnnotatedScreenshotContext = hasPendingAnnotatedScreenshotContext(inputImageDataUrls);
-            throwIfAskTaskCancelled(task);
-            const screenshotDataUrl = screenshotEnabled && !hasAnnotatedScreenshotContext
-                ? await captureViewportScreenshot(task.signal)
-                : null;
-            throwIfAskTaskCancelled(task);
             const userTurn = addConversationTurn('user', question, displayedQuestion, { screenshotDataUrl, inputImageDataUrls });
-            appendMessage('user', displayedQuestion, { screenshotDataUrl, inputImageDataUrls, turn: userTurn });
+            learnUserTurn = userTurn;
+            appendMessage('user', displayedQuestion, {
+                screenshotDataUrl,
+                inputImageDataUrls,
+                autoScrollMode: 'bottom',
+                autoScrollForce: true,
+                autoScrollDuration: 0,
+                turn: userTurn
+            });
             clearInputContextImages();
             setInputValue('', { resetToSingleLine: true });
-            input.focus();
+            input.focus({ preventScroll: true });
+            resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
             await askAI(question, activeSelectedText, screenshotDataUrl, inputImageDataUrls, task);
         } catch (error) {
             if (!isAskTaskCancellationError(error) && canUpdateAskTaskUi(task)) {
                 console.error('[AskPage] Failed to handle question:', error);
+                task.outcome = 'error';
                 appendErrorMessageAndStore(getLocalizedText('errorPrefix', {
                     error: error.userMessage || error.message
                 }));
             }
         } finally {
+            // /learn 的回合內容是內部提示詞，任務結束後換回使用者原文，
+            // 避免下一輪把整份提示詞（含軌跡摘要）當成對話內容重送。
+            if (learnUserTurn && preresolvedPayload?.learnRequested) {
+                learnUserTurn.content = preresolvedPayload.displayedQuestion;
+            }
+            postLearnDraftCard(task);
             finishAskTask(task);
         }
     }
@@ -8483,18 +10673,43 @@ async function createDialog() {
             Object.assign(el.style, {
                 padding: '6px 16px'
             });
+            // 滑鼠點選與按 Tab 相同：預設只補上「/技能名稱 」；若開啟直接送出且無使用中變數，則直接執行
             el.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                completeIntelliCommand(item);
+                selectIntelliCommandOnTabOrClick(item);
             });
             intelliBox.appendChild(el);
         });
-        const rect = input.getBoundingClientRect();
-        intelliBox.style.left = rect.left + 'px';
-        intelliBox.style.top = rect.bottom + 2 + 'px';
-        intelliBox.style.display = 'block';
+        positionIntelliBox();
         intelliActive = true;
+    }
+    function positionIntelliBox() {
+        const rect = input.getBoundingClientRect();
+        // 先以預設最大高度顯示，量出內容實際需要的高度，再決定放在輸入框上方或下方
+        intelliBox.style.maxHeight = `${INTELLI_BOX_MAX_HEIGHT}px`;
+        intelliBox.style.display = 'block';
+        const placement = computeIntelliBoxPlacement({
+            anchorTop: rect.top,
+            anchorBottom: rect.bottom,
+            viewportHeight: window.innerHeight,
+            contentHeight: intelliBox.offsetHeight
+        });
+        intelliBox.style.left = rect.left + 'px';
+        intelliBox.style.top = placement.top + 'px';
+        intelliBox.style.maxHeight = placement.maxHeight + 'px';
+        intelliBox.dataset.placement = placement.placement;
+        // 方向鍵選到可視範圍外的項目時，只捲動提示框本身（不用 scrollIntoView，以免連帶捲動網頁）
+        const activeItem = intelliBox.children[intelliIndex];
+        if (activeItem) {
+            const itemTop = activeItem.offsetTop;
+            const itemBottom = itemTop + activeItem.offsetHeight;
+            if (itemTop < intelliBox.scrollTop) {
+                intelliBox.scrollTop = itemTop;
+            } else if (itemBottom > intelliBox.scrollTop + intelliBox.clientHeight) {
+                intelliBox.scrollTop = itemBottom - intelliBox.clientHeight;
+            }
+        }
     }
     function completeIntelliCommand(item) {
         hideIntelliBox();
@@ -8513,6 +10728,63 @@ async function createDialog() {
         }
         setInputValue(item.cmd);
         handleAsk();
+    }
+
+    function selectIntelliCommandOnTabOrClick(item) {
+        if (item && item.autoSubmit && !item.hasVariables) {
+            completeIntelliCommand(item);
+            return;
+        }
+        completeIntelliCommandName(item);
+    }
+
+    // 在 / 選單按 Tab：只補上「/技能名稱 」，不展開提示詞也不送出，使用者可以接著輸入補充文字。
+    // 技能有變數時，在游標後方顯示 [變數] 提示（與 Claude Code 的 argument-hint 相同）。
+    function completeIntelliCommandName(item) {
+        hideIntelliBox();
+        const builtinValues = getTemplateBuiltinValues();
+        const variables = item.hasVariables && item.template
+            ? extractTemplateVariables(item.template, builtinValues)
+            : [];
+        skillArgumentHintState = variables.length ? { command: item.cmd, variables } : null;
+        setInputValue(`${item.cmd} `);
+        input.focus();
+    }
+
+    // 提示只在「Tab 補全後、輸入框仍以 /技能名稱 加空白開頭」時顯示；其餘情況一律清除。
+    function updateSkillArgumentHint() {
+        const state = skillArgumentHintState;
+        const prefix = state ? `${state.command} ` : '';
+        if (!state || snippetState || !input.value.startsWith(prefix) || input.value.includes('\n')) {
+            skillArgumentHintState = null;
+            inputWrapper.classList.remove('askpage-arg-hint-active');
+            skillArgumentHintOverlay.textContent = '';
+            return;
+        }
+        const hint = buildSkillArgumentHint(state.variables, input.value.slice(prefix.length));
+        if (!hint) {
+            inputWrapper.classList.remove('askpage-arg-hint-active');
+            skillArgumentHintOverlay.textContent = '';
+            return;
+        }
+        const computedStyle = window.getComputedStyle(input);
+        skillArgumentHintOverlay.style.font = computedStyle.font;
+        skillArgumentHintOverlay.style.lineHeight = computedStyle.lineHeight;
+        skillArgumentHintOverlay.style.letterSpacing = computedStyle.letterSpacing;
+        skillArgumentHintOverlay.style.padding = computedStyle.padding;
+        skillArgumentHintOverlay.style.borderStyle = computedStyle.borderStyle;
+        skillArgumentHintOverlay.style.borderWidth = computedStyle.borderWidth;
+        skillArgumentHintOverlay.style.boxSizing = computedStyle.boxSizing;
+        const mirror = document.createElement('span');
+        mirror.className = 'askpage-arg-hint-mirror';
+        mirror.textContent = input.value;
+        const hintText = document.createElement('span');
+        hintText.className = 'askpage-arg-hint-text';
+        hintText.textContent = hint;
+        skillArgumentHintOverlay.replaceChildren(mirror, hintText);
+        skillArgumentHintOverlay.scrollTop = input.scrollTop;
+        skillArgumentHintOverlay.scrollLeft = input.scrollLeft;
+        inputWrapper.classList.add('askpage-arg-hint-active');
     }
 
     function startSnippetMode(item, origin) {
@@ -8544,6 +10816,7 @@ async function createDialog() {
             showVariableLabels: item.showVariableLabels === true,
             builtinValues,
             origin: origin ?? null,
+            screenshotEnabled: item.screenshotEnabled === true,
             executeCustomCommand
         };
         inputWrapper.classList.add('askpage-snippet-active');
@@ -8933,6 +11206,8 @@ async function createDialog() {
     });
     input.addEventListener('input', async () => {
         resizeQuestionInput();
+        updateSkillArgumentHint();
+        refreshActiveAskTaskButton();
         if (snippetState) {
             syncSnippetFromInput();
             return;
@@ -8940,6 +11215,8 @@ async function createDialog() {
         await refreshIntelliSuggestionsForValue(input.value);
     });
     input.addEventListener('scroll', () => {
+        skillArgumentHintOverlay.scrollTop = input.scrollTop;
+        skillArgumentHintOverlay.scrollLeft = input.scrollLeft;
         if (!snippetState) {
             return;
         }
@@ -8956,8 +11233,31 @@ async function createDialog() {
         isInputComposing = false;
         armCompositionEndGuard();
     });
-    annotateScreenBtn.addEventListener('click', async () => {
-        await handleAnnotateScreenClick();
+    screenshotBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (isScreenshotMenuOpen()) {
+            closeScreenshotMenu();
+        } else {
+            openScreenshotMenu();
+        }
+    });
+    screenshotMenuItems.forEach((menuItem) => {
+        menuItem.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            await handleScreenshotMenuAction(menuItem.dataset.action);
+        });
+    });
+    screenshotMenu.addEventListener('keydown', (event) => {
+        const currentIndex = screenshotMenuItems.indexOf(shadowRoot.activeElement);
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            event.stopPropagation();
+            const offset = event.key === 'ArrowDown' ? 1 : -1;
+            const nextIndex = (currentIndex + offset + screenshotMenuItems.length) % screenshotMenuItems.length;
+            screenshotMenuItems[nextIndex].focus();
+        } else if (event.key === 'Tab') {
+            closeScreenshotMenu({ restoreFocus: false });
+        }
     });
     uploadImageBtn.addEventListener('click', () => {
         if (inputStack.dataset.askpageImageContextEnabled !== 'true') {
@@ -8973,7 +11273,7 @@ async function createDialog() {
         input.focus();
     });
     input.addEventListener('paste', handleInputImagePaste, true);
-    input.addEventListener('dragenter', (event) => {
+    inputStack.addEventListener('dragenter', (event) => {
         if (!doesDataTransferContainImage(event.dataTransfer)) {
             return;
         }
@@ -8982,6 +11282,10 @@ async function createDialog() {
             event.preventDefault();
             event.stopPropagation();
             setInputDropActive(false);
+            // dragover 設成 dropEffect = 'none' 後不會觸發 drop，所以在拖進來時就先提示
+            if (inputContextImageNoticeSource?.key !== 'agentModeRequiredForImages') {
+                setLocalizedInputImageNotice('agentModeRequiredForImages', undefined, 'warning');
+            }
             return;
         }
 
@@ -8990,7 +11294,7 @@ async function createDialog() {
         event.preventDefault();
         event.stopPropagation();
     }, true);
-    input.addEventListener('dragover', (event) => {
+    inputStack.addEventListener('dragover', (event) => {
         if (!doesDataTransferContainImage(event.dataTransfer)) {
             return;
         }
@@ -9012,7 +11316,7 @@ async function createDialog() {
         }
         setInputDropActive(true);
     }, true);
-    input.addEventListener('dragleave', (event) => {
+    inputStack.addEventListener('dragleave', (event) => {
         if (!doesDataTransferContainImage(event.dataTransfer)) {
             return;
         }
@@ -9031,7 +11335,7 @@ async function createDialog() {
         event.preventDefault();
         event.stopPropagation();
     }, true);
-    input.addEventListener('drop', handleInputImageDrop, true);
+    inputStack.addEventListener('drop', handleInputImageDrop, true);
     await refreshInputImageContextAvailability();
     dialogLocaleReady = true;
 
@@ -9049,18 +11353,25 @@ async function createDialog() {
         clearCompositionEndGuard();
 
         if (intelliActive) {
+            const isMenuKey = e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey);
+            if (isMenuKey) {
+                e.preventDefault();
+            }
             const filtered = await filterIntelli(input.value);
             if (e.key === 'ArrowDown') {
-                e.preventDefault();
                 intelliIndex = (intelliIndex + 1) % filtered.length;
                 showIntelliBox(filtered);
             } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
                 intelliIndex = (intelliIndex - 1 + filtered.length) % filtered.length;
                 showIntelliBox(filtered);
-            } else if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+            } else if (e.key === 'Tab') {
                 if (filtered.length) {
-                    e.preventDefault();
+                    selectIntelliCommandOnTabOrClick(filtered[intelliIndex]);
+                } else {
+                    input.focus();
+                }
+            } else if (e.key === 'Enter' && !e.shiftKey) {
+                if (filtered.length) {
                     completeIntelliCommand(filtered[intelliIndex]);
                 }
             } else if (e.key === 'Enter' && e.shiftKey) {
@@ -9101,7 +11412,7 @@ async function createDialog() {
         }
     }, true);
     btn.addEventListener('click', () => {
-        if (activeAskTask) {
+        if (activeAskTask && !input.value.trim()) {
             cancelActiveAskTask();
             return;
         }
@@ -9122,7 +11433,8 @@ async function createDialog() {
             delete element.dataset.askpageRawHtmlResponse;
         }
 
-        if (options.suppressCopyButton && options.renderedHtml && updateReasoningTraceInPlace(element, options.renderedHtml)) {
+        if (options.suppressCopyButton && options.renderedHtml
+            && (updateTraceGroupInPlace(element, options.renderedHtml) || updateReasoningTraceInPlace(element, options.renderedHtml))) {
             return;
         }
 
@@ -9230,6 +11542,87 @@ async function createDialog() {
         return true;
     }
 
+    function updateTraceGroupInPlace(element, renderedHtml) {
+        if (!renderedHtml || !renderedHtml.includes('askpage-trace-group')) {
+            return false;
+        }
+
+        const existingGroup = element.querySelector?.('.askpage-trace-group');
+        const groupId = existingGroup?.getAttribute?.('data-askpage-trace-group-id');
+        const existingBody = existingGroup?.querySelector?.('.askpage-trace-group-body');
+        if (!existingGroup || !groupId || !existingBody) {
+            return false;
+        }
+        if (!renderedHtml.includes(`data-askpage-trace-group-id="${escapeHtml(groupId)}"`)) {
+            return false;
+        }
+
+        const tempContainer = document.createElement('div');
+        tempContainer.innerHTML = renderedHtml;
+        const nextGroup = tempContainer.querySelector?.('.askpage-trace-group');
+        const nextBody = nextGroup?.querySelector?.('.askpage-trace-group-body');
+        if (!nextGroup || !nextBody) {
+            return false;
+        }
+
+        const nextState = nextGroup.getAttribute?.('data-state');
+        if (nextState && existingGroup.getAttribute?.('data-state') !== nextState) {
+            existingGroup.setAttribute('data-state', nextState);
+        }
+
+        const existingIcon = existingGroup.querySelector?.('.askpage-trace-group-icon');
+        const nextIcon = nextGroup.querySelector?.('.askpage-trace-group-icon');
+        if (existingIcon && nextIcon && existingIcon.innerHTML !== nextIcon.innerHTML) {
+            existingIcon.innerHTML = nextIcon.innerHTML;
+        }
+
+        const existingMeta = existingGroup.querySelector?.('.askpage-trace-group-meta');
+        const nextMeta = nextGroup.querySelector?.('.askpage-trace-group-meta');
+        if (existingMeta && nextMeta) {
+            if (existingMeta.textContent !== nextMeta.textContent) {
+                existingMeta.textContent = nextMeta.textContent;
+            }
+            const nextTitle = nextMeta.getAttribute?.('title') || '';
+            if (existingMeta.getAttribute?.('title') !== nextTitle) {
+                existingMeta.setAttribute('title', nextTitle);
+            }
+        }
+
+        const existingEntriesById = new Map();
+        Array.from(existingBody.children || []).forEach((child) => {
+            const entryId = child?.getAttribute?.('data-askpage-trace-entry-id');
+            if (entryId) {
+                existingEntriesById.set(entryId, child);
+            }
+        });
+
+        Array.from(nextBody.children || []).forEach((nextEntry) => {
+            const entryId = nextEntry?.getAttribute?.('data-askpage-trace-entry-id');
+            if (!entryId) {
+                return;
+            }
+            const existingEntry = existingEntriesById.get(entryId);
+            if (!existingEntry) {
+                existingBody.appendChild(nextEntry);
+                enhanceCodeBlocks(nextEntry);
+                bindInteractiveCommandElements(nextEntry);
+                return;
+            }
+            if (existingEntry.querySelector?.('.askpage-tool-trace')) {
+                updateReasoningTraceInPlace(existingEntry, nextEntry.innerHTML);
+                return;
+            }
+            const existingParagraph = existingEntry.querySelector?.('p');
+            const nextParagraph = nextEntry.querySelector?.('p');
+            if (existingParagraph && nextParagraph && existingParagraph.textContent !== nextParagraph.textContent) {
+                existingParagraph.textContent = nextParagraph.textContent;
+            }
+        });
+
+        element._askpageLastRenderedHtml = renderedHtml;
+        return true;
+    }
+
     function createStreamingAssistantMessageRenderer() {
         let messageElement = null;
         let streamedTurn = null;
@@ -9251,16 +11644,29 @@ async function createDialog() {
             }
 
             if (finalized) {
-                const existingIndex = conversationHistory.indexOf(streamedTurn);
-                if (existingIndex !== -1 && existingIndex !== conversationHistory.length - 1) {
-                    conversationHistory.splice(existingIndex, 1);
-                    conversationHistory.push(streamedTurn);
-                } else if (existingIndex === -1) {
-                    conversationHistory.push(streamedTurn);
+                if (historyOptions.keepPosition !== true) {
+                    const existingIndex = conversationHistory.indexOf(streamedTurn);
+                    if (existingIndex !== -1) {
+                        conversationHistory.splice(existingIndex, 1);
+                    }
+                    const insertBeforeIndex = historyOptions.insertBeforeTurn
+                        ? conversationHistory.indexOf(historyOptions.insertBeforeTurn)
+                        : -1;
+                    if (insertBeforeIndex !== -1) {
+                        conversationHistory.splice(insertBeforeIndex, 0, streamedTurn);
+                    } else {
+                        conversationHistory.push(streamedTurn);
+                    }
                 }
                 // 串流期間建立的回合要在結束時補上後設資料，否則下一輪對話會遺失 thinking block。
                 if (historyOptions.anthropicBlocks) {
                     streamedTurn.anthropicBlocks = historyOptions.anthropicBlocks;
+                }
+                if (historyOptions.geminiSteps) {
+                    streamedTurn.geminiSteps = historyOptions.geminiSteps;
+                }
+                if (historyOptions.toolSummary) {
+                    streamedTurn.toolSummary = historyOptions.toolSummary;
                 }
             }
 
@@ -9420,10 +11826,23 @@ async function createDialog() {
                 if (!activeElement) {
                     return null;
                 }
+                const targetMessagesEl = getActiveMessagesElement(messagesEl);
+                if (historyOptions.insertBeforeTurn) {
+                    const anchorEl = targetMessagesEl?.children
+                        ? Array.from(targetMessagesEl.children).find((child) => child && child._askpageTurn === historyOptions.insertBeforeTurn)
+                        : null;
+                    if (anchorEl && typeof targetMessagesEl.insertBefore === 'function') {
+                        targetMessagesEl.insertBefore(activeElement, anchorEl);
+                    }
+                } else if (historyOptions.keepPosition !== true && targetMessagesEl && typeof targetMessagesEl.appendChild === 'function') {
+                    const lastChild = targetMessagesEl.children?.[targetMessagesEl.children.length - 1];
+                    if (lastChild !== activeElement) {
+                        targetMessagesEl.appendChild(activeElement);
+                    }
+                }
                 activeElement.classList.remove('askpage-streaming-answer');
                 render({ suppressCopyButton: false });
-                const targetMessagesEl = getActiveMessagesElement(messagesEl);
-                if (targetMessagesEl) {
+                if (targetMessagesEl && historyOptions.keepPosition !== true) {
                     scrollMessagesToMessageTop(targetMessagesEl, activeElement, {
                         scrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
                         force: false,
@@ -9434,7 +11853,42 @@ async function createDialog() {
                 activeElement._askpageTurn = turn;
                 return activeElement;
             },
+            reset() {
+                if (renderFrame) {
+                    cancelAnimationFrame(renderFrame);
+                    renderFrame = 0;
+                }
+                messageElement = null;
+                streamedTurn = null;
+                text = '';
+                isMessageTopPinned = false;
+            },
             discard
+        };
+    }
+
+    function createToolRoundAnswerHandler(streamedAnswer, traceReporter) {
+        return (roundAnswer) => {
+            const text = String(roundAnswer?.answer ?? roundAnswer?.text ?? '').trim();
+            if (!text) {
+                streamedAnswer?.discard?.();
+                return;
+            }
+            traceReporter?.sealActiveGroup?.();
+            if (streamedAnswer) {
+                streamedAnswer.finalize(text, {
+                    includeInModelContext: false,
+                    keepPosition: true
+                });
+                streamedAnswer.reset();
+            } else {
+                appendPersistentMessage('assistant', text, {
+                    autoScrollMode: 'bottom',
+                    autoScrollDuration: 0
+                }, {
+                    includeInModelContext: false
+                });
+            }
         };
     }
 
@@ -9450,6 +11904,9 @@ async function createDialog() {
         }
 
         const usageMessage = await buildUsagePromptMessage(options);
+        if (!usagePromptEl.isConnected || conversationHistory.length > 0) {
+            return;
+        }
         renderAssistantMessageElement(usagePromptEl, usageMessage.text, {
             renderedHtml: usageMessage.renderedHtml,
             copyText: usageMessage.copyText
@@ -9628,7 +12085,7 @@ async function createDialog() {
             await setValue(PROMPT_HISTORY_STORAGE, JSON.stringify(promptHistory));
 
             throwIfAskTaskCancelled(task);
-            resumeActiveMessagesAutoScroll(messagesEl);
+            resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
             const activeSelectedText = getActiveSelectedText(capturedSelectedText);
             await askAI(
                 editedQuestion,
@@ -9809,18 +12266,98 @@ async function createDialog() {
         }
         element.classList.remove(
             'is-editing',
+            'askpage-msg-steer',
             'askpage-user-collapsible',
             'askpage-user-with-screenshot',
             'askpage-user-with-context-images'
         );
         element.innerHTML = '';
+        if (options.isSteer === true) {
+            element.classList.add('askpage-msg-steer');
+            const steerBadge = document.createElement('span');
+            steerBadge.className = 'askpage-steer-badge';
+            steerBadge.textContent = getLocalizedText('steerBadgeLabel');
+            element.appendChild(steerBadge);
+        }
         appendCollapsibleTextPreview(element, normalizedText);
         appendUserScreenshotThumbnail(element, options.screenshotDataUrl);
         appendUserInputImageGallery(element, options.inputImageDataUrls);
         appendUserMessageActions(element, normalizedText);
     }
 
+    function insertConversationTurnBefore(role, content, displayContent = content, options = {}, beforeTurn = null) {
+        const turn = addConversationTurn(role, content, displayContent, options);
+        if (beforeTurn && turn !== beforeTurn) {
+            const addedIndex = conversationHistory.indexOf(turn);
+            const beforeIndex = conversationHistory.indexOf(beforeTurn);
+            if (addedIndex !== -1 && beforeIndex !== -1 && addedIndex > beforeIndex) {
+                conversationHistory.splice(addedIndex, 1);
+                conversationHistory.splice(beforeIndex, 0, turn);
+            }
+        }
+        return turn;
+    }
+
+    function insertMessageBeforeTurn(role, text, options = {}, historyOptions = {}, beforeTurn = null) {
+        if (!beforeTurn) {
+            return appendPersistentMessage(role, text, options, historyOptions);
+        }
+
+        const messageText = role === 'assistant' && !options.renderedHtml
+            ? getAssistantStoredText(text)
+            : text;
+        const turn = insertConversationTurnBefore(
+            role,
+            historyOptions.content ?? messageText,
+            historyOptions.displayContent ?? messageText,
+            {
+                renderedHtml: historyOptions.renderedHtml ?? options.renderedHtml,
+                includeInModelContext: historyOptions.includeInModelContext,
+                suppressCopyButton: options.suppressCopyButton,
+                extraClassName: options.extraClassName,
+                screenshotDataUrl: historyOptions.screenshotDataUrl ?? options.screenshotDataUrl,
+                geminiSteps: historyOptions.geminiSteps,
+                anthropicBlocks: historyOptions.anthropicBlocks,
+                toolSummary: historyOptions.toolSummary,
+                inputImageDataUrls: historyOptions.inputImageDataUrls ?? options.inputImageDataUrls
+            },
+            beforeTurn
+        );
+
+        const targetMessagesEl = getActiveMessagesElement(messagesEl);
+        if (!targetMessagesEl) {
+            return null;
+        }
+        const div = document.createElement('div');
+        div.className = role === 'user' ? 'gemini-msg-user' : 'gemini-msg-assistant';
+        div._askpageTurn = turn;
+        if (options.extraClassName) {
+            options.extraClassName
+                .split(/\s+/)
+                .filter(Boolean)
+                .forEach((className) => div.classList.add(className));
+        }
+        if (role === 'assistant') {
+            renderAssistantMessageElement(div, messageText, options);
+        } else {
+            renderUserMessageElement(div, messageText, options);
+        }
+
+        const anchorElement = targetMessagesEl.children
+            ? Array.from(targetMessagesEl.children).find((child) => child && child._askpageTurn === beforeTurn)
+            : null;
+        if (anchorElement && typeof targetMessagesEl.insertBefore === 'function') {
+            targetMessagesEl.insertBefore(div, anchorElement);
+        } else {
+            targetMessagesEl.appendChild(div);
+        }
+        return div;
+    }
+
     function appendMessage(role, text, options = {}) {
+        if (role === 'user' && typeof removeActiveUsagePromptMessages === 'function') {
+            removeActiveUsagePromptMessages(messagesEl);
+        }
         const div = document.createElement('div');
         div.className = role === 'user' ? 'gemini-msg-user' : 'gemini-msg-assistant';
         if (options.turn) {
@@ -9857,6 +12394,7 @@ async function createDialog() {
                 screenshotDataUrl: historyOptions.screenshotDataUrl ?? options.screenshotDataUrl,
                 geminiSteps: historyOptions.geminiSteps,
                 anthropicBlocks: historyOptions.anthropicBlocks,
+                toolSummary: historyOptions.toolSummary,
                 inputImageDataUrls: historyOptions.inputImageDataUrls ?? options.inputImageDataUrls
             }
         );
@@ -10023,13 +12561,181 @@ async function createDialog() {
     }
 
     function updateToolTraceMessage(entry, toolResult, state) {
-        const toolTrace = buildToolTraceMessage(entry.traceId, entry.toolCall, toolResult, state);
-        Object.assign(entry.turn, {
-            content: toolTrace.text,
-            displayContent: toolTrace.text,
-            renderedHtml: toolTrace.renderedHtml
-        });
+        if (!entry || entry.silent) {
+            return null;
+        }
+        const effectiveResult = toolResult?.skippedBySteer
+            ? {
+                ...toolResult,
+                result: {
+                    ...(toolResult.result || {}),
+                    message: getLocalizedText('toolTraceSkippedBySteer')
+                }
+            }
+            : toolResult;
+        const effectiveState = toolResult?.skippedBySteer ? 'stopped' : state;
+        const toolTrace = buildToolTraceMessage(entry.traceId, entry.toolCall, effectiveResult, effectiveState);
+        const resolvedState = toolTrace.renderedHtml.match(/data-state="([^"]+)"/)?.[1] || effectiveState || 'pending';
+        if (entry.groupEntry) {
+            entry.groupEntry.state = resolvedState;
+            entry.groupEntry.text = toolTrace.text;
+            entry.groupEntry.renderedHtml = toolTrace.renderedHtml;
+            return { toolTrace, resolvedState };
+        }
+        if (entry.turn) {
+            Object.assign(entry.turn, {
+                content: toolTrace.text,
+                displayContent: toolTrace.text,
+                renderedHtml: toolTrace.renderedHtml
+            });
+        }
         renderTraceMessage(entry.traceId, toolTrace.text, toolTrace.renderedHtml);
+        return { toolTrace, resolvedState };
+    }
+
+    function formatTraceGroupSummaryMeta(entries = [], { isRunning = false, streamingReasoningId = '' } = {}) {
+        const list = Array.isArray(entries) ? entries : [];
+        let toolCount = 0;
+        let reasoningCount = 0;
+        let statusCount = 0;
+        let pendingToolEntry = null;
+        let streamingReasoningEntry = null;
+        let latestStatusEntry = null;
+
+        list.forEach((entry) => {
+            if (!entry) {
+                return;
+            }
+            if (entry.kind === 'tool') {
+                toolCount++;
+                if (entry.state === 'pending') {
+                    pendingToolEntry = entry;
+                }
+            } else if (entry.kind === 'reasoning') {
+                reasoningCount++;
+                if (streamingReasoningId && entry.id === streamingReasoningId) {
+                    streamingReasoningEntry = entry;
+                }
+            } else if (entry.kind === 'status') {
+                statusCount++;
+                latestStatusEntry = entry;
+            }
+        });
+
+        const countParts = [];
+        if (toolCount > 0) {
+            countParts.push(getLocalizedText('traceGroupToolCount', { count: toolCount }));
+        }
+        if (reasoningCount > 0) {
+            countParts.push(getLocalizedText('traceGroupReasoningCount', { count: reasoningCount }));
+        }
+        if (!countParts.length && statusCount > 0) {
+            countParts.push(getLocalizedText('traceGroupStepCount', { count: statusCount }));
+        }
+        const countsText = countParts.join(getLocalizedText('usageListSeparator'));
+        if (!isRunning) {
+            return countsText;
+        }
+
+        let liveHint = '';
+        if (pendingToolEntry?.toolName) {
+            liveHint = `${pendingToolEntry.toolName}…`;
+        } else if (streamingReasoningEntry) {
+            liveHint = getLocalizedText('traceGroupThinking');
+        } else if (latestStatusEntry?.text) {
+            liveHint = truncateToolText(latestStatusEntry.text, 80);
+        } else {
+            liveHint = getLocalizedText('traceGroupRunning');
+        }
+
+        return (toolCount > 0 || reasoningCount > 0) && countsText
+            ? `${liveHint} · ${countsText}`
+            : liveHint;
+    }
+
+    function buildTraceGroupHtml(groupId, entries = [], { isRunning = false, streamingReasoningId = '' } = {}) {
+        const label = getLocalizedText('traceGroupTitle');
+        const metaText = formatTraceGroupSummaryMeta(entries, { isRunning, streamingReasoningId });
+        const state = isRunning ? 'running' : 'done';
+        const iconHtml = isRunning
+            ? ''
+            : '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8.4l2.3 2.3 4.7-5"/></svg>';
+        const bodyHtml = (Array.isArray(entries) ? entries : []).map((entry) => {
+            if (!entry) {
+                return '';
+            }
+            if (entry.kind === 'status') {
+                return `
+                    <div class="askpage-trace-group-entry askpage-trace-group-entry-status" data-askpage-trace-entry-id="${escapeHtml(entry.id)}">
+                        <p>${escapeHtml(entry.text || '')}</p>
+                    </div>`.trim();
+            }
+            if (entry.kind === 'reasoning') {
+                return `
+                    <div class="askpage-trace-group-entry askpage-trace-group-entry-reasoning" data-askpage-trace-entry-id="${escapeHtml(entry.id)}">
+                        ${entry.renderedHtml || ''}
+                    </div>`.trim();
+            }
+            return `
+                <div class="askpage-trace-group-entry askpage-trace-group-entry-tool" data-askpage-trace-entry-id="${escapeHtml(entry.id)}">
+                    ${entry.renderedHtml || ''}
+                </div>`.trim();
+        }).filter(Boolean).join('');
+
+        return {
+            text: metaText ? `${label} · ${metaText}` : label,
+            renderedHtml: `
+            <details class="askpage-trace-group" data-state="${state}" data-askpage-trace-group-id="${escapeHtml(groupId)}">
+                <summary class="askpage-trace-group-summary">
+                    <span class="askpage-trace-group-chevron" aria-hidden="true"></span>
+                    <span class="askpage-trace-group-icon" aria-hidden="true">${iconHtml}</span>
+                    <span class="askpage-trace-group-label">${escapeHtml(label)}</span>
+                    <span class="askpage-trace-group-meta" title="${escapeHtml(metaText)}">${escapeHtml(metaText)}</span>
+                </summary>
+                <div class="askpage-trace-group-body">${bodyHtml}</div>
+            </details>
+        `.trim()
+        };
+    }
+
+    function renderTraceGroupMessage(groupId, text, renderedHtml) {
+        const messageElement = getActiveMessagesElement(messagesEl)
+            ?.querySelector(`[data-askpage-trace-group-id="${groupId}"]`)
+            ?.closest('.gemini-msg-assistant');
+        if (!messageElement) {
+            return false;
+        }
+
+        const existingGroup = messageElement.querySelector?.('.askpage-trace-group');
+        const wasGroupOpen = existingGroup?.open === true;
+        const openInnerIds = new Set();
+        if (typeof existingGroup?.querySelectorAll === 'function') {
+            existingGroup.querySelectorAll('.askpage-tool-trace[data-askpage-trace-id]').forEach((detailsEl) => {
+                const traceId = detailsEl?.getAttribute?.('data-askpage-trace-id');
+                if (traceId && detailsEl.open === true) {
+                    openInnerIds.add(traceId);
+                }
+            });
+        }
+
+        renderAssistantMessageElement(messageElement, text, {
+            renderedHtml,
+            suppressCopyButton: true
+        });
+
+        const nextGroup = messageElement.querySelector?.('.askpage-trace-group');
+        if (nextGroup && nextGroup.open !== wasGroupOpen) {
+            nextGroup.open = wasGroupOpen;
+        }
+        if (openInnerIds.size && typeof nextGroup?.querySelectorAll === 'function') {
+            nextGroup.querySelectorAll('.askpage-tool-trace[data-askpage-trace-id]').forEach((detailsEl) => {
+                const traceId = detailsEl?.getAttribute?.('data-askpage-trace-id');
+                if (traceId && openInnerIds.has(traceId)) {
+                    detailsEl.open = true;
+                }
+            });
+        }
+        return true;
     }
 
     function createExecutionTraceReporter() {
@@ -10037,32 +12743,101 @@ async function createDialog() {
         let lastReasoningText = '';
         let streamedReasoningText = '';
         let streamedReasoningTraceId = '';
-        let streamedReasoningTurn = null;
+        let streamedReasoningEntry = null;
+        let streamedReasoningGroup = null;
         let streamedReasoningRenderFrame = 0;
         let stepCount = 0;
         let traceCount = 0;
+        let groupCount = 0;
+        let activeGroup = null;
+        const allGroups = [];
         // 工具結果依呼叫順序逐一回報，因此以佇列對應回尚未完成的工具列。
         const pendingToolTraces = [];
         const traceIdPrefix = `trace-${Date.now().toString(36)}`;
         const createTraceId = () => `${traceIdPrefix}-${++traceCount}`;
+        const createGroupId = () => `${traceIdPrefix}-group-${++groupCount}`;
         const tokenUsage = createApiTokenUsageAccumulator();
         const startedAt = performance.now();
+
+        const isGroupStillAttachable = (group, { allowBeforeStreamingAnswer = false } = {}) => {
+            if (!group || !group.isRunning || !group.turn) {
+                return false;
+            }
+            const lastTurn = conversationHistory[conversationHistory.length - 1];
+            if (lastTurn === group.turn) {
+                return true;
+            }
+            if (allowBeforeStreamingAnswer && conversationHistory.length >= 2) {
+                const secondLastTurn = conversationHistory[conversationHistory.length - 2];
+                return secondLastTurn === group.turn
+                    && String(lastTurn?.extraClassName || '').includes('askpage-streaming-answer');
+            }
+            return false;
+        };
+
+        const syncGroup = (group, { scrollToBottom = false } = {}) => {
+            if (!group || !group.turn) {
+                return;
+            }
+            const groupPayload = buildTraceGroupHtml(group.id, group.entries, {
+                isRunning: group.isRunning,
+                streamingReasoningId: streamedReasoningEntry && streamedReasoningGroup === group
+                    ? streamedReasoningEntry.id
+                    : ''
+            });
+            Object.assign(group.turn, {
+                content: groupPayload.text,
+                displayContent: groupPayload.text,
+                renderedHtml: groupPayload.renderedHtml
+            });
+            if (renderTraceGroupMessage(group.id, groupPayload.text, groupPayload.renderedHtml) && scrollToBottom) {
+                scrollActiveMessagesToBottom(messagesEl, { duration: 0 });
+            }
+        };
+
+        const sealGroup = (group) => {
+            if (!group || !group.isRunning) {
+                return;
+            }
+            group.isRunning = false;
+            if (activeGroup === group) {
+                activeGroup = null;
+            }
+            syncGroup(group);
+        };
+
+        const ensureActiveGroup = (options = {}) => {
+            if (isGroupStillAttachable(activeGroup, options)) {
+                return activeGroup;
+            }
+            if (activeGroup) {
+                sealGroup(activeGroup);
+            }
+            const groupId = createGroupId();
+            const group = {
+                id: groupId,
+                turn: null,
+                entries: [],
+                isRunning: true
+            };
+            const initialPayload = buildTraceGroupHtml(groupId, [], { isRunning: true });
+            const turn = appendAgentTraceMessage(initialPayload.text, 'group', {
+                renderedHtml: initialPayload.renderedHtml
+            });
+            group.turn = turn;
+            activeGroup = group;
+            allGroups.push(group);
+            return group;
+        };
+
         const renderStreamedReasoning = () => {
-            if (!streamedReasoningTurn) {
+            if (!streamedReasoningEntry || !streamedReasoningGroup) {
                 return;
             }
 
-            const reasoningTraceText = `🧠 ${streamedReasoningText}`;
-            const renderedHtml = buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText);
-            // 對話紀錄隨時保持最新內容，串流途中重新開啟對話框時才能渲染出目前的思考。
-            Object.assign(streamedReasoningTurn, {
-                content: reasoningTraceText,
-                displayContent: reasoningTraceText,
-                renderedHtml
-            });
-            if (renderTraceMessage(streamedReasoningTraceId, reasoningTraceText, renderedHtml)) {
-                scrollActiveMessagesToBottom(messagesEl, { duration: 0 });
-            }
+            streamedReasoningEntry.text = `🧠 ${streamedReasoningText}`;
+            streamedReasoningEntry.renderedHtml = buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText);
+            syncGroup(streamedReasoningGroup, { scrollToBottom: true });
         };
         const scheduleStreamedReasoningRender = () => {
             if (streamedReasoningRenderFrame) {
@@ -10075,31 +12850,26 @@ async function createDialog() {
             });
         };
         const ensureStreamedReasoningElement = () => {
-            if (streamedReasoningTurn) {
+            if (streamedReasoningEntry) {
                 return;
             }
 
+            const group = ensureActiveGroup({ allowBeforeStreamingAnswer: true });
             streamedReasoningTraceId = createTraceId();
-            const reasoningTraceText = `🧠 ${streamedReasoningText}`;
-            const reasoningTraceOptions = {
-                renderedHtml: buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText),
-                suppressCopyButton: true,
-                extraClassName: 'askpage-agent-trace askpage-agent-trace-reasoning',
-                autoScrollDuration: 0
+            streamedReasoningEntry = {
+                id: streamedReasoningTraceId,
+                kind: 'reasoning',
+                text: `🧠 ${streamedReasoningText}`,
+                renderedHtml: buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText)
             };
-            appendMessage('assistant', reasoningTraceText, reasoningTraceOptions);
-            // 建立元素時就推入對話紀錄、結束時再改寫內容；最後一輪的回答會先存入紀錄，
-            // 若等到完成才推入，重新開啟對話框時思考列會跑到回答下方。
-            addConversationTurn('assistant', reasoningTraceText, reasoningTraceText, {
-                ...reasoningTraceOptions,
-                includeInModelContext: false
-            });
-            streamedReasoningTurn = conversationHistory[conversationHistory.length - 1];
+            group.entries.push(streamedReasoningEntry);
+            streamedReasoningGroup = group;
             stepCount++;
+            syncGroup(group, { scrollToBottom: true });
         };
         const storeStreamedReasoning = () => {
             const reasoningText = streamedReasoningText.trim();
-            if (!reasoningText || !streamedReasoningTurn) {
+            if (!reasoningText || !streamedReasoningEntry || !streamedReasoningGroup) {
                 return;
             }
 
@@ -10109,18 +12879,17 @@ async function createDialog() {
                 renderStreamedReasoning();
             }
 
-            Object.assign(streamedReasoningTurn, {
-                content: `🧠 ${reasoningText}`,
-                displayContent: `🧠 ${reasoningText}`,
-                renderedHtml: buildReasoningTraceHtml(streamedReasoningTraceId, reasoningText)
-            });
+            streamedReasoningEntry.text = `🧠 ${reasoningText}`;
+            streamedReasoningEntry.renderedHtml = buildReasoningTraceHtml(streamedReasoningTraceId, reasoningText);
+            syncGroup(streamedReasoningGroup);
         };
         // 每一輪的思考各自成為時間軸上的一列，下一輪的串流內容才不會接回工具列上方的舊列。
         const finishStreamedReasoning = () => {
             storeStreamedReasoning();
             streamedReasoningText = '';
             streamedReasoningTraceId = '';
-            streamedReasoningTurn = null;
+            streamedReasoningEntry = null;
+            streamedReasoningGroup = null;
             // 去重只用於同一輪的串流內容與最終摘要；下一輪即使思考內容相同，也要成為新的一列。
             lastReasoningText = '';
         };
@@ -10132,7 +12901,13 @@ async function createDialog() {
                 }
                 lastStatus = conversationalStatus;
                 stepCount++;
-                appendAgentTraceMessage(conversationalStatus, 'status');
+                const group = ensureActiveGroup();
+                group.entries.push({
+                    id: createTraceId(),
+                    kind: 'status',
+                    text: conversationalStatus
+                });
+                syncGroup(group, { scrollToBottom: true });
             },
             reportReasoning(summaries) {
                 const reasoningText = summaries
@@ -10144,16 +12919,22 @@ async function createDialog() {
                 }
                 lastReasoningText = reasoningText;
                 stepCount++;
-                if (streamedReasoningTurn) {
+                if (streamedReasoningEntry) {
                     streamedReasoningText = reasoningText;
                     renderStreamedReasoning();
                     storeStreamedReasoning();
                     return;
                 }
 
-                appendAgentTraceMessage(`🧠 ${reasoningText}`, 'reasoning', {
-                    renderedHtml: buildReasoningTraceHtml(createTraceId(), reasoningText)
+                const group = ensureActiveGroup({ allowBeforeStreamingAnswer: true });
+                const traceId = createTraceId();
+                group.entries.push({
+                    id: traceId,
+                    kind: 'reasoning',
+                    text: `🧠 ${reasoningText}`,
+                    renderedHtml: buildReasoningTraceHtml(traceId, reasoningText)
                 });
+                syncGroup(group, { scrollToBottom: true });
             },
             reportReasoningDelta(delta) {
                 if (!delta) {
@@ -10169,30 +12950,70 @@ async function createDialog() {
                 // 工具列把每一輪隔開，下一輪出現相同的狀態（例如重試）也要能再次顯示。
                 lastStatus = '';
                 finishStreamedReasoning();
+                let updatedGroup = null;
                 toolCalls.forEach((toolCall) => {
+                    if (toolCall?.name === 'update_todo') {
+                        pendingToolTraces.push({ silent: true, toolCall });
+                        return;
+                    }
+                    const group = ensureActiveGroup();
                     const traceId = createTraceId();
                     const toolTrace = buildToolTraceMessage(traceId, toolCall);
+                    const groupEntry = {
+                        id: traceId,
+                        kind: 'tool',
+                        state: 'pending',
+                        toolName: formatToolDisplayName(toolCall.name),
+                        text: toolTrace.text,
+                        renderedHtml: toolTrace.renderedHtml
+                    };
                     stepCount++;
-                    const turn = appendAgentTraceMessage(toolTrace.text, 'tool', { renderedHtml: toolTrace.renderedHtml });
-                    pendingToolTraces.push({ traceId, toolCall, turn });
+                    group.entries.push(groupEntry);
+                    pendingToolTraces.push({ traceId, toolCall, group, groupEntry });
+                    updatedGroup = group;
                 });
+                if (updatedGroup) {
+                    syncGroup(updatedGroup, { scrollToBottom: true });
+                }
             },
             reportToolResults(toolResults) {
+                const touchedGroups = new Set();
                 toolResults.forEach((toolResult) => {
                     const entry = pendingToolTraces.shift();
+                    if (entry?.silent) {
+                        return;
+                    }
                     stepCount++;
                     if (entry) {
                         updateToolTraceMessage(entry, toolResult);
+                        if (entry.group) {
+                            touchedGroups.add(entry.group);
+                        }
                     }
                 });
+                touchedGroups.forEach((group) => syncGroup(group));
             },
             reportUsage(providerLabel, usageData, options = {}) {
                 mergeApiTokenUsageSummary(tokenUsage, createApiTokenUsageSummary(providerLabel, usageData, options));
             },
+            sealActiveGroup() {
+                finishStreamedReasoning();
+                if (activeGroup) {
+                    sealGroup(activeGroup);
+                }
+            },
             reportCompletion(message) {
                 finishStreamedReasoning();
+                const touchedGroups = new Set();
                 // 任務被中止時，尚未收到結果的工具列不能一直停在執行中。
-                pendingToolTraces.splice(0).forEach((entry) => updateToolTraceMessage(entry, null, 'stopped'));
+                pendingToolTraces.splice(0).forEach((entry) => {
+                    updateToolTraceMessage(entry, null, 'stopped');
+                    if (entry?.group) {
+                        touchedGroups.add(entry.group);
+                    }
+                });
+                touchedGroups.forEach((group) => syncGroup(group));
+                allGroups.forEach((group) => sealGroup(group));
                 appendAgentTraceMessage(`✅ ${message}`, 'completion');
             },
             getStats() {
@@ -10246,6 +13067,8 @@ async function createDialog() {
         }
 
         globalThis.AskPageDebug?.recordTrace(providerLabel, traceEvent);
+        // /learn 的軌跡收集：與除錯紀錄分開，不受除錯開關影響，也不送給頁面。
+        collectLearnTrace(traceEvent);
 
         if (traceEvent.type === 'status') {
             traceReporter.reportStatus(traceEvent.text);
@@ -10284,102 +13107,27 @@ async function createDialog() {
 
     function appendErrorMessageAndStore(errorMessage) {
         globalThis.AskPageDebug?.record('task-error', { message: errorMessage });
-        appendPersistentMessage('assistant', errorMessage);
+        // 錯誤原文只給使用者看。若這一輪有未回答的問題，模型只看到中性的失敗標記，
+        // 才知道上一輪沒有答案，又不會把錯誤訊息當成自己的回覆。
+        const hasPendingUserTurn = conversationHistory[conversationHistory.length - 1]?.role === 'user';
+        appendPersistentMessage('assistant', errorMessage, {}, hasPendingUserTurn
+            ? { content: getLocalizedText('turnFailedNotice') }
+            : { includeInModelContext: false });
     }
 
-    function appendScreenshotMessage(screenshotDataUrl) {
-        const div = document.createElement('div');
-        div.className = 'gemini-msg-assistant';
-
-        // 建立截圖容器
-        const screenshotContainer = document.createElement('div');
-        screenshotContainer.style.cssText = `
-            margin: 10px 0;
-            padding: 10px;
-            border: 2px dashed #ccc;
-            border-radius: 8px;
-            background: #f9f9f9;
-            text-align: center;
-        `;
-
-        // 建立截圖圖片元素
-        const img = document.createElement('img');
-        img.style.cssText = `
-            max-width: 100%;
-            max-height: 300px;
-            border: 1px solid #ddd;
-            border-radius: 4px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
-            cursor: pointer;
-        `;
-        img.dataset.askpageI18nTitle = 'viewOriginalSize';
-        img.title = getLocalizedText('viewOriginalSize');
-
-        // 點擊圖片時在新視窗中開啟
-        const openPreview = () => openScreenshotPreviewWindow(screenshotDataUrl);
-        img.addEventListener('click', openPreview);
-
-        screenshotContainer.appendChild(img);
-
-        // 添加截圖資訊
-        const info = document.createElement('div');
-        info.style.cssText = `
-            margin-top: 8px;
-            font-size: 12px;
-            color: #666;
-        `;
-        info.textContent = getLocalizedText('screenshotInfo', {
-            width: img.naturalWidth || getLocalizedText('loading'),
-            height: img.naturalHeight || getLocalizedText('loading'),
-            size: Math.round(screenshotDataUrl.length / 1024)
+    // 使用者終止回合後，問題會留在對話紀錄但沒有答案；補一則不顯示的助理回合，
+    // 下一輪才知道這一輪是被中止，而不是模型沒有回應。
+    function appendCancelledTurnNotice() {
+        const lastTurn = conversationHistory[conversationHistory.length - 1];
+        if (!lastTurn || lastTurn.role !== 'user') {
+            return null;
+        }
+        const notice = getLocalizedText('turnCancelledNotice');
+        return addConversationTurn('assistant', notice, notice, {
+            includeInModelContext: true,
+            suppressCopyButton: true,
+            hiddenFromUi: true
         });
-
-        // 當圖片載入完成時更新尺寸資訊
-        const updateScreenshotInfo = (width, height) => {
-            info.textContent = getLocalizedText('screenshotInfo', {
-                width,
-                height,
-                size: Math.round(screenshotDataUrl.length / 1024)
-            });
-        };
-        img.onload = () => updateScreenshotInfo(img.naturalWidth, img.naturalHeight);
-        setImageDataUrlSource(img, screenshotDataUrl, {
-            maxEdge: 1280,
-            onCanvas: (canvas, { width, height }) => {
-                canvas.addEventListener('click', openPreview);
-                updateScreenshotInfo(width, height);
-            }
-        });
-
-        screenshotContainer.appendChild(info);
-        div.appendChild(screenshotContainer);
-
-        // 添加複製按鈕
-        const copyBtn = document.createElement('button');
-        copyBtn.className = 'copy-btn';
-        copyBtn.dataset.askpageI18nTitle = 'copyScreenshotBase64';
-        copyBtn.innerHTML = '📋';
-        copyBtn.title = getLocalizedText('copyScreenshotBase64');
-        copyBtn.setAttribute('aria-label', getLocalizedText('copyScreenshotBase64'));
-        copyBtn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            try {
-                await navigator.clipboard.writeText(screenshotDataUrl);
-                copyBtn.innerHTML = '✅';
-                setTimeout(() => {
-                    copyBtn.innerHTML = '📋';
-                }, 1000);
-            } catch (err) {
-                console.error('複製失敗:', err);
-                copyBtn.innerHTML = '❌';
-                setTimeout(() => {
-                    copyBtn.innerHTML = '📋';
-                }, 1000);
-            }
-        });
-        div.appendChild(copyBtn);
-
-        appendNodeToActiveMessages(div, messagesEl);
     }
 
     function sleep(ms, signal = null) {
@@ -10545,6 +13293,22 @@ async function createDialog() {
         console[level](`[AskPage] ${message}${detailText}`);
     }
 
+    // 壓縮對使用者是黑箱：只看到百分比，無法判斷這次是否真的用了 LLM 摘要、
+    // 摘要是否被截斷。把關鍵數據留在診斷記錄裡，方便回報問題時對照。
+    function logCompactionDiagnostic(format, compacted = {}, { isOverflowRecovery = false, overflowAttempt = 1 } = {}) {
+        logDiagnostic('info', 'Context compaction applied.', {
+            format,
+            beforeTokens: Number(compacted.beforeTokens) || 0,
+            afterTokens: Number(compacted.afterTokens) || 0,
+            usedLlmSummary: compacted.usedLlmSummary === true,
+            summaryCondensed: compacted.summaryCondensed === true,
+            compactableItemCount: Number(compacted.compactableItemCount) || 0,
+            summaryChars: String(compacted.summaryText || '').length,
+            isOverflowRecovery,
+            overflowAttempt
+        });
+    }
+
     function shouldSuppressStreamingRetryDiagnostic(providerLabel, analysis, error, url = '') {
         return (String(url).includes('generativelanguage.googleapis.com')
             || String(providerLabel || '').startsWith(getProviderTypeLabel('gemini')))
@@ -10569,15 +13333,18 @@ async function createDialog() {
             })
             : '';
         const errorContent = `${error?.message || ''}\n${apiMessage}\n${error?.body || ''}`.toLowerCase();
-        const isContextWindowExceeded = [
-            'context_length_exceeded',
-            'maximum context length',
-            'context window',
-            'prompt is too long',
-            'too many tokens',
-            'input token count exceeds',
-            'exceeds the model\'s maximum context'
-        ].some((keyword) => errorContent.includes(keyword));
+        const isContextWindowExceeded = typeof AskPageContextCompaction !== 'undefined'
+            && typeof AskPageContextCompaction.isContextWindowExceededError === 'function'
+            ? AskPageContextCompaction.isContextWindowExceededError(error)
+            : [
+                'context_length_exceeded',
+                'maximum context length',
+                'context window',
+                'prompt is too long',
+                'too many tokens',
+                'input token count exceeds',
+                'exceeds the model\'s maximum context'
+            ].some((keyword) => errorContent.includes(keyword));
 
         if (error?.name === 'AbortError') {
             return {
@@ -12027,7 +14794,10 @@ async function createDialog() {
                     },
                     required: ['code']
                 }
-            }
+            },
+            ...(globalThis.AskPageAgentProgress?.buildUpdateTodoToolDefinition
+                ? [globalThis.AskPageAgentProgress.buildUpdateTodoToolDefinition()]
+                : [])
         ];
     }
 
@@ -12728,6 +15498,78 @@ async function createDialog() {
     }
 
     // 既有工具實作。治理層包在 executeToolCall 外層，這裡不自行判斷風險。
+    // ---------- /learn 的兩個工具 ----------
+
+    // 頁面預算：getModelToolResultText 會把工具結果再 JSON.stringify 一次，回傳字串中的
+    // 每個 " 都會變成 \"。以 1.4 倍膨脹係數加固定欄位開銷回推安全頁面大小。
+    function getLearnPageBudgetChars() {
+        const maxToolChars = Math.max(
+            MIN_TOOL_RESULT_MAX_CHARS,
+            Math.min(toolResultMaxChars, TOOL_RESULT_PREVIEW_MAX_CHARS)
+        );
+        return Math.max(400, Math.floor((maxToolChars - 1024) / 1.4));
+    }
+
+    function getLearnRuntimeSkills() {
+        return Array.isArray(skillsRuntime?.skills) ? skillsRuntime.skills : [];
+    }
+
+    function buildInspectLearningContextResult(toolArgs = {}) {
+        const library = globalThis.AskPageLearnContext;
+        if (!library) {
+            return createToolResult(false, '學習軌跡模組未載入，無法讀取工具軌跡。');
+        }
+        const store = getLearnTraceStore();
+        const summary = library.summarizeStore(store);
+        if (!summary.taskCount) {
+            return createToolResult(false, '目前頁面工作階段還沒有任何工具呼叫紀錄。');
+        }
+        const scope = toolArgs.scope === 'task' ? 'task' : 'overview';
+        const options = {
+            cursor: typeof toolArgs.cursor === 'string' ? toolArgs.cursor : '',
+            limit: toolArgs.limit,
+            maxChars: getLearnPageBudgetChars()
+        };
+        const page = scope === 'task'
+            ? library.renderTaskDetail(store, toolArgs.task_id, options)
+            : library.renderOverview(store, options);
+        return createToolResult(
+            true,
+            page.truncated ? '已回傳部分軌跡，請用 nextCursor 續讀。' : '已回傳軌跡。',
+            // data.payload 是緊湊 JSON 字串：不縮排、不含換行，把二次序列化的膨脹壓到最小。
+            { payload: page.text, truncated: page.truncated === true, nextCursor: page.nextCursor || '' }
+        );
+    }
+
+    function buildProposeSkillResult(toolArgs = {}, toolContext = {}) {
+        const library = globalThis.AskPageLearnContext;
+        if (!library) {
+            return createToolResult(false, '學習模組未載入，無法建立技能草稿。');
+        }
+        const validation = library.validateSkillProposal(toolArgs, {
+            existingSkills: getLearnRuntimeSkills(),
+            store: getLearnTraceStore()
+        });
+        if (!validation.ok) {
+            return createToolResult(false, `技能草稿未通過驗證：${validation.errors.join('; ')}`, {
+                errors: validation.errors
+            });
+        }
+        const draft = validation.draft;
+        draft.draftId = `learn-${++learnDraftSequence}`;
+        learnDrafts.set(draft.draftId, draft);
+        const task = toolContext.task;
+        if (task) {
+            task.learnSession = task.learnSession || { draft: null };
+            task.learnSession.draft = draft;
+        }
+        return createToolResult(
+            true,
+            `已建立技能草稿 ${draft.command}；要等使用者按下「建立技能」才會寫入技能管理。`,
+            { draftId: draft.draftId, name: draft.name, command: draft.command }
+        );
+    }
+
     async function executeToolCallUngoverned({ id = '', name = '', args = {} }, toolContext = {}) {
         const cancellationContext = toolContext.task || toolContext.signal;
         throwIfAskTaskCancelled(cancellationContext);
@@ -12745,11 +15587,66 @@ async function createDialog() {
         }
 
         try {
+            if (name === 'inspect_learning_context') {
+                return {
+                    id,
+                    name,
+                    result: buildInspectLearningContextResult(toolArgs)
+                };
+            }
+
+            if (name === 'propose_skill') {
+                return {
+                    id,
+                    name,
+                    result: buildProposeSkillResult(toolArgs, toolContext)
+                };
+            }
+
             if (name === 'web_search') {
                 return {
                     id,
                     name,
                     result: await executeOllamaCloudWebSearch(toolArgs, toolContext.webSearch)
+                };
+            }
+
+            if (name === 'load_skill') {
+                return {
+                    id,
+                    name,
+                    result: buildLoadSkillResult(toolArgs, getRuntimeSkillsForCurrentUrl(), {
+                        selectedText: toolContext.selectedText || '',
+                        agentModeEnabled: toolContext.agentModeEnabled === true
+                    })
+                };
+            }
+
+            if (name === 'update_todo') {
+                const progressLib = globalThis.AskPageAgentProgress;
+                const normalizedItems = progressLib && typeof progressLib.normalizeTodoItems === 'function'
+                    ? progressLib.normalizeTodoItems(toolArgs.items)
+                    : (Array.isArray(toolArgs.items) ? toolArgs.items : []);
+                if (!normalizedItems.length) {
+                    return {
+                        id,
+                        name,
+                        result: createToolResult(false, 'items 參數至少需要一個非空白步驟。')
+                    };
+                }
+                if (typeof applyAgentTodoUpdate === 'function') {
+                    applyAgentTodoUpdate(normalizedItems, toolContext.task || null);
+                }
+                const summary = progressLib && typeof progressLib.computeTodoSummary === 'function'
+                    ? progressLib.computeTodoSummary(normalizedItems, 'running')
+                    : { completed: 0, total: normalizedItems.length };
+                return {
+                    id,
+                    name,
+                    result: createToolResult(true, `已更新進度清單（${summary.completed}/${summary.total} 完成）。`, {
+                        total: summary.total,
+                        completed: summary.completed
+                    })
                 };
             }
 
@@ -13076,6 +15973,20 @@ async function createDialog() {
         const { id = '', name = '', args = {} } = toolCall || {};
         const governance = globalThis.AskPageToolGovernance;
 
+        // 詢問模式只提供技能、網路搜尋與 /learn 的軌跡工具；模型若仍呼叫頁面工具
+        // （例如被頁面內容誘導），直接拒絕不執行。
+        const isLearnTool = globalThis.AskPageLearnContext?.LEARN_TOOL_NAMES?.includes?.(name) === true;
+        if (isLearnTool !== isLearnModeEnabled(toolContext.task)) {
+            return { id, name, result: createToolResult(false, `目前任務不提供工具 ${name}。`) };
+        }
+        if (toolContext.agentModeEnabled === false && name !== 'load_skill' && name !== 'web_search' && !isLearnTool) {
+            return {
+                id,
+                name,
+                result: createToolResult(false, `詢問模式不提供工具 ${name}；只有代理模式可以讀取或操作頁面。`)
+            };
+        }
+
         // 治理模組不可用時，enforce 模式必須擋下，不可放行。
         if (typeof governance?.executeGovernedToolCall !== 'function') {
             if (toolContext.governanceMode === 'enforce') {
@@ -13175,7 +16086,12 @@ async function createDialog() {
         });
     }
 
-    function getToolDefinitionsForRequest({ includePageTools = true, includeWebSearch = false } = {}) {
+    function getToolDefinitionsForRequest({
+        includePageTools = true,
+        includeWebSearch = false,
+        includeSkillTools = false,
+        includeLearnTools = false
+    } = {}) {
         // 所有 provider 共用同一份風險標註，確保模型看到一致的工具描述。
         const annotateRisk = (tool) => {
             const policy = globalThis.AskPageToolPolicy?.buildToolPolicy?.(tool.name);
@@ -13192,7 +16108,30 @@ async function createDialog() {
         if (includeWebSearch) {
             tools.push(annotateRisk(getWebSearchToolDefinition()));
         }
+        // 沒有自動技能時不送 load_skill，避免無意義的工具呼叫成本。
+        if (includeSkillTools && hasAutoSkills()) {
+            tools.push(annotateRisk(getSkillsLibrary().buildLoadSkillToolDefinition()));
+        }
+        // /learn 專用工具：只讀軌跡與產生記憶體草稿，不會寫入技能管理。
+        if (includeLearnTools) {
+            const learnLibrary = globalThis.AskPageLearnContext;
+            if (learnLibrary) {
+                tools.push(...learnLibrary.buildLearnToolDefinitions().map(annotateRisk));
+            }
+        }
         return tools;
+    }
+
+    // learn 模式完全覆寫一般工具組合：不讀頁面、不改頁面、不做網站搜尋，
+    // 只留下兩個 learn 工具，讓 /learn 不可能在分析過程中產生副作用。
+    function buildTaskToolOptions(taskContext, base = {}) {
+        const learnMode = isLearnModeEnabled(taskContext);
+        return {
+            includePageTools: learnMode ? false : base.includePageTools !== false,
+            includeWebSearch: learnMode ? false : base.includeWebSearch === true,
+            includeSkillTools: learnMode ? false : base.includeSkillTools === true,
+            includeLearnTools: learnMode
+        };
     }
 
     // Anthropic 的工具 schema 用 input_schema 取代 JSON Schema 的 parameters，
@@ -13223,11 +16162,13 @@ async function createDialog() {
         }));
     }
 
-    function getGeminiToolDefinitions(model = '', includePageTools = false, googleSearchEnabled = false) {
-        const pageTools = includePageTools
+    function getGeminiToolDefinitions(model = '', includePageTools = false, googleSearchEnabled = false, includeSkillTools = false, includeLearnTools = false) {
+        const functionTools = includePageTools || includeSkillTools || includeLearnTools
             ? getToolDefinitionsForRequest({
-                includePageTools: true,
-                includeWebSearch: false
+                includePageTools,
+                includeWebSearch: false,
+                includeSkillTools,
+                includeLearnTools
             }).map((tool) => ({
                 type: 'function',
                 name: tool.name,
@@ -13235,8 +16176,9 @@ async function createDialog() {
                 parameters: tool.parameters
             }))
             : [];
-        const includeGoogleSearch = googleSearchEnabled && (!includePageTools || doesGeminiModelSupportCombinedTools(model));
-        return buildGeminiRequestTools(pageTools, includeGoogleSearch);
+        // 不支援合併工具的模型沿用既有慣例：function tools 優先，省略 google_search。
+        const includeGoogleSearch = !includeLearnTools && googleSearchEnabled && (!functionTools.length || doesGeminiModelSupportCombinedTools(model));
+        return buildGeminiRequestTools(functionTools, includeGoogleSearch);
     }
 
     function parseToolArguments(rawArguments) {
@@ -13259,11 +16201,26 @@ async function createDialog() {
     }
 
     // 每個工具完成就透過 onToolResult 回報，中途取消時已完成的工具才不會被當成未執行。
+    // 若使用者中途送出 Steer 引導，已開始的單一工具照常完成，尚未開始的同批次工具直接跳過。
     async function executeToolCalls(toolCalls, onToolStatus = () => {}, toolContext = {}, onToolResult = () => {}) {
         const results = [];
         const cancellationContext = toolContext.task || toolContext.signal;
         for (const [index, toolCall] of toolCalls.entries()) {
             throwIfAskTaskCancelled(cancellationContext);
+            if (toolContext.task?.steerBuffer?.hasPending()) {
+                const skippedToolResult = globalThis.AskPageAgentProgress?.buildSkippedBySteerToolResult
+                    ? globalThis.AskPageAgentProgress.buildSkippedBySteerToolResult(toolCall)
+                    : {
+                        id: toolCall?.id || '',
+                        name: toolCall?.name || '',
+                        durationMs: 0,
+                        skippedBySteer: true,
+                        result: createToolResult(false, 'Skipped because the user sent a new steering instruction.', { skippedBySteer: true })
+                    };
+                results.push(skippedToolResult);
+                onToolResult(skippedToolResult);
+                continue;
+            }
             onToolStatus({
                 name: toolCall.name,
                 index: index + 1,
@@ -13572,6 +16529,18 @@ async function createDialog() {
         }
 
         return !['content_filter'].includes(finishReason);
+    }
+
+    // 空回覆的重試策略：輸出上限情境只有在上限真的能放大時才重試，
+    // 否則同一個請求會以相同上限再失敗一次，只是多花一次額度。
+    function planOpenAIStyleEmptyResponseRetry(finishReason, currentMaxOutputTokens, raisedMaxOutputTokens) {
+        if (finishReason === 'length') {
+            return raisedMaxOutputTokens > currentMaxOutputTokens
+                ? 'retry-with-larger-limit'
+                : 'fail-output-limit';
+        }
+
+        return 'retry-empty';
     }
 
     function buildOpenAIStyleEmptyResponseMessage(providerLabel, responseData) {
@@ -14253,6 +17222,55 @@ async function createDialog() {
         return message;
     }
 
+    function drainSteerPayloadForTask(task, { agentModeEnabled = false, hasTodoList = false } = {}) {
+        if (!task?.steerBuffer?.hasPending()) {
+            return null;
+        }
+        const entries = task.steerBuffer.drain();
+        if (!entries.length) {
+            return null;
+        }
+        const progressLib = globalThis.AskPageAgentProgress;
+        const payloads = entries.map((entry) => progressLib?.buildSteerPromptPayload
+            ? progressLib.buildSteerPromptPayload(entry, { agentModeEnabled, hasTodoList })
+            : { ...entry, text: `[User steering update — follow this new instruction immediately]\n${entry.question}` });
+        return { entries, payloads };
+    }
+
+    function buildGeminiUserInputStepFromSteer(payload) {
+        const content = [{ type: 'text', text: payload.text }];
+        normalizeInputImageDataUrls(payload.inputImageDataUrls).forEach((imageDataUrl) => {
+            content.push({
+                type: 'image',
+                mime_type: getImageMimeTypeFromDataUrl(imageDataUrl),
+                data: imageDataUrl.split(',')[1]
+            });
+        });
+        if (payload.screenshotDataUrl) {
+            content.push({
+                type: 'image',
+                mime_type: getImageMimeTypeFromDataUrl(payload.screenshotDataUrl),
+                data: payload.screenshotDataUrl.split(',')[1]
+            });
+        }
+        return {
+            type: 'user_input',
+            content
+        };
+    }
+
+    function buildAnthropicSteerContentBlocks(payload) {
+        const rawContent = buildTextProviderUserContent(
+            payload.text,
+            payload.screenshotDataUrl,
+            payload.inputImageDataUrls
+        );
+        if (typeof rawContent === 'string') {
+            return [{ type: 'text', text: rawContent }];
+        }
+        return formatMessagesForAnthropic([{ role: 'user', content: rawContent }])[0].content;
+    }
+
     async function runOpenAIStyleToolLoop({
         providerLabel,
         initialMessages,
@@ -14267,19 +17285,104 @@ async function createDialog() {
         onTrace = () => {},
         onAnswerDelta = () => {},
         onReasoningDelta = () => {},
+        onIntermediateAnswer = null,
+        onToolRoundAnswer = null,
+        onDiscardStreamedAnswer = null,
         initialMaxOutputTokens = DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS,
-        retryMaxOutputTokens = DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS
+        retryMaxOutputTokens = DEFAULT_OPENAI_STYLE_MAX_OUTPUT_TOKENS,
+        compaction = null
     }) {
         const messages = initialMessages.map((message) => ({ ...message }));
         let useTools = initialUseTools;
         let fallbackUsed = false;
         let maxOutputTokens = initialMaxOutputTokens;
         let emptyResponseRetryCount = 0;
+        const executedToolResults = [];
+        const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+        const compactionSettings = compactor?.normalizeAutoCompactionSettings
+            ? compactor.normalizeAutoCompactionSettings({
+                enabled: compaction?.enabled,
+                thresholdPercent: compaction?.thresholdPercent,
+                maxTriggerTokens: compaction?.maxTriggerTokens
+            })
+            : {
+                enabled: compaction?.enabled !== false,
+                thresholdPercent: 80,
+                maxTriggerTokens: null
+            };
+        let effectiveContextWindow = Number(compaction?.contextWindow || 0);
+        let itemHistoryEndCounts = Array.isArray(compaction?.initialItemHistoryEndCounts)
+            ? [...compaction.initialItemHistoryEndCounts]
+            : [];
+        let lastReportedInputTokens = 0;
+        let estimatedTokensAtLastReport = 0;
+        let totalCompactions = 0;
+        let overflowRetryCount = 0;
         const cancellationContext = task || signal;
         const reportStatus = (status) => {
             throwIfAskTaskCancelled(cancellationContext);
             onStatusUpdate(status);
             onTrace({ type: 'status', text: status });
+        };
+
+        const runContextCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1, targetContextWindow = 0 } = {}) => {
+            const prefixItem = messages[0]?.role === 'system' ? messages[0] : null;
+            const nonPrefixItems = prefixItem ? messages.slice(1) : messages.slice();
+            while (itemHistoryEndCounts.length < nonPrefixItems.length) {
+                itemHistoryEndCounts.push(null);
+            }
+            const compactionWindow = (!isOverflowRecovery && targetContextWindow > 0)
+                ? Math.min(effectiveContextWindow, targetContextWindow)
+                : effectiveContextWindow;
+
+            const compacted = await compactor.compactWorkingContext({
+                format: 'openai',
+                items: nonPrefixItems,
+                prefixItem,
+                effectiveContextWindow: compactionWindow,
+                actualContextWindow: effectiveContextWindow,
+                maxOutputTokens,
+                useTools,
+                isOverflowRecovery,
+                overflowAttempt,
+                throwIfCancelled: () => throwIfAskTaskCancelled(cancellationContext),
+                requestSummary: async ({ systemPrompt: summarySystemPrompt, userPrompt: summaryUserPrompt, maxOutputTokens: summaryMaxTokens }) => {
+                    const summaryMessages = [
+                        { role: 'system', content: summarySystemPrompt },
+                        { role: 'user', content: summaryUserPrompt }
+                    ];
+                    const summaryResponse = await sendRequestWithPromptCacheKeyFallback(
+                        sendRequest,
+                        buildRequestBody(summaryMessages, false, summaryMaxTokens),
+                        () => {},
+                        { signal }
+                    );
+                    const summaryChoice = getOpenAIPrimaryChoice(summaryResponse);
+                    return getAssistantMessageText(summaryChoice?.message, summaryChoice) || '';
+                }
+            });
+
+            messages.splice(0, messages.length, ...compacted.items);
+            maxOutputTokens = compacted.maxOutputTokens;
+            lastReportedInputTokens = 0;
+            estimatedTokensAtLastReport = 0;
+            totalCompactions++;
+            logCompactionDiagnostic('openai', compacted, { isOverflowRecovery, overflowAttempt });
+
+            const historyAdvance = compactor.advanceHistoryEndCounts(
+                itemHistoryEndCounts,
+                compacted.compactableItemCount,
+                compacted.newSummaryPrefixCount
+            );
+            itemHistoryEndCounts = historyAdvance.nextEndCounts;
+            if (historyAdvance.compactedTurnCount > 0 && compacted.summaryText) {
+                compaction?.onCompactedHistory?.(compacted.summaryText, historyAdvance.compactedTurnCount);
+            }
+
+            reportStatus(formatRoundStatus(round, getLocalizedText('statusContextCompacted', {
+                before: compacted.beforeTokens.toLocaleString('en-US'),
+                after: compacted.afterTokens.toLocaleString('en-US')
+            })));
         };
 
         const maxToolCallRounds = await getToolCallMaxRounds();
@@ -14295,11 +17398,51 @@ async function createDialog() {
                         : getLocalizedText('statusAnsweringWithProvider', { provider: providerLabel })
                 ));
             }
+
+            const canCompact = Boolean(compactor && compaction && compactionSettings.enabled && effectiveContextWindow > 0);
+            let currentEstimatedTokens = 0;
+            if (canCompact) {
+                currentEstimatedTokens = compactor.estimatePayloadTokens({
+                    format: 'openai',
+                    messages,
+                    useTools
+                });
+                const effectiveTokens = lastReportedInputTokens > 0
+                    ? Math.max(currentEstimatedTokens, lastReportedInputTokens + Math.max(0, currentEstimatedTokens - estimatedTokensAtLastReport))
+                    : currentEstimatedTokens;
+                const compactionBudget = compactor.computeAutoCompactionBudget({
+                    effectiveContextWindow,
+                    thresholdPercent: compactionSettings.thresholdPercent,
+                    maxTriggerTokens: compactionSettings.maxTriggerTokens
+                });
+                if (effectiveTokens >= compactionBudget.thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && messages.length > 2) {
+                    const compactingStatus = compactionBudget.cappedByMaxTrigger
+                        ? getLocalizedText('statusContextCompactingAtCap', { limit: compactionBudget.thresholdTokens.toLocaleString('en-US') })
+                        : getLocalizedText('statusContextCompacting', {
+                            percent: Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100))
+                        });
+                    reportStatus(formatRoundStatus(round, compactingStatus));
+                    await runContextCompaction(round, {
+                        isOverflowRecovery: false,
+                        targetContextWindow: compactionBudget.compactionWindow
+                    });
+                    currentEstimatedTokens = compactor.estimatePayloadTokens({
+                        format: 'openai',
+                        messages,
+                        useTools
+                    });
+                }
+            }
+
+            const requestMaxOutputTokens = canCompact
+                ? compactor.computeSafeMaxOutputTokens(maxOutputTokens, effectiveContextWindow, currentEstimatedTokens, overflowRetryCount > 0)
+                : maxOutputTokens;
+
             let responseData;
             try {
                 responseData = await sendRequestWithPromptCacheKeyFallback(
                     sendRequest,
-                    buildRequestBody(messages, useTools, maxOutputTokens),
+                    buildRequestBody(messages, useTools, requestMaxOutputTokens),
                     (retryInfo) => reportStatus(formatRoundStatus(
                         round,
                         getLocalizedText('statusRetrying', {
@@ -14318,14 +17461,45 @@ async function createDialog() {
                 );
                 throwIfAskTaskCancelled(cancellationContext);
             } catch (error) {
+                if (canCompact && compactor.isContextWindowExceededError(error)
+                    && overflowRetryCount < compactor.MAX_OVERFLOW_RECOVERY_ATTEMPTS_PER_ROUND
+                    && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK) {
+                    overflowRetryCount++;
+                    compaction.onResetStreamedAnswer?.();
+                    const learnedLimit = compactor.parseContextWindowLimitFromError(error, currentEstimatedTokens);
+                    if (learnedLimit) {
+                        effectiveContextWindow = Math.min(effectiveContextWindow || Infinity, learnedLimit);
+                        await compaction.onContextWindowLearned?.(effectiveContextWindow);
+                    } else {
+                        const baseline = Math.min(
+                            effectiveContextWindow || currentEstimatedTokens || compactor.DEFAULT_FALLBACK_CONTEXT_WINDOW,
+                            currentEstimatedTokens || effectiveContextWindow || compactor.DEFAULT_FALLBACK_CONTEXT_WINDOW
+                        );
+                        effectiveContextWindow = Math.max(compactor.MIN_EFFECTIVE_CONTEXT_WINDOW, Math.floor(baseline * 0.68));
+                    }
+                    reportStatus(formatRoundStatus(round, getLocalizedText('statusContextOverflowCompacting')));
+                    await runContextCompaction(round, { isOverflowRecovery: true, overflowAttempt: overflowRetryCount });
+                    round--;
+                    continue;
+                }
                 if (useTools && allowToolFallback && isLikelyToolUnsupportedError(error)) {
                     console.warn(`[AskPage] ${providerLabel} does not appear to support tool calling, falling back to plain chat.`, error);
+                    onDiscardStreamedAnswer?.();
                     useTools = false;
                     fallbackUsed = true;
                     reportStatus(formatRoundStatus(round, getLocalizedText('statusToolCallingFallbackDetailed', { provider: providerLabel })));
                     continue;
                 }
                 throw error;
+            }
+
+            overflowRetryCount = 0;
+            if (canCompact) {
+                const reportedInput = compactor.extractReportedInputTokens(compaction.providerType, responseData?.usage);
+                if (reportedInput !== null && reportedInput > 0) {
+                    lastReportedInputTokens = reportedInput;
+                    estimatedTokensAtLastReport = currentEstimatedTokens;
+                }
             }
 
             onTrace({ type: 'usage', round, usage: responseData?.usage || null });
@@ -14342,19 +17516,38 @@ async function createDialog() {
             }
 
             if (!toolCalls.length && !answerText) {
+                const finishReason = getOpenAIFinishReason(responseChoice);
                 logDiagnostic('warn', `${providerLabel} returned an empty non-text response.`, {
                     id: responseData?.id || null,
                     model: responseData?.model || null,
-                    finishReason: getOpenAIFinishReason(responseChoice) || null,
+                    finishReason: finishReason || null,
                     refusal: getOpenAIRefusalText(assistantMessage) || null,
                     usage: responseData?.usage || null
                 });
 
-                if (emptyResponseRetryCount < OPENAI_STYLE_EMPTY_RESPONSE_RETRY_LIMIT && isOpenAIStyleRetriableEmptyResponse(responseData)) {
+                // 重試前先算實際會送出的上限；被視窗比例夾住而無法放大時就不重試。
+                const raisedMaxOutputTokens = Math.max(maxOutputTokens, retryMaxOutputTokens);
+                const raisedRequestMaxOutputTokens = canCompact
+                    ? compactor.computeSafeMaxOutputTokens(
+                        raisedMaxOutputTokens,
+                        effectiveContextWindow,
+                        currentEstimatedTokens,
+                        overflowRetryCount > 0
+                    )
+                    : raisedMaxOutputTokens;
+                const retryPlan = planOpenAIStyleEmptyResponseRetry(
+                    finishReason,
+                    requestMaxOutputTokens,
+                    raisedRequestMaxOutputTokens
+                );
+                if (retryPlan !== 'fail-output-limit'
+                    && emptyResponseRetryCount < OPENAI_STYLE_EMPTY_RESPONSE_RETRY_LIMIT
+                    && isOpenAIStyleRetriableEmptyResponse(responseData)) {
                     emptyResponseRetryCount++;
-                    maxOutputTokens = Math.max(maxOutputTokens, retryMaxOutputTokens);
+                    maxOutputTokens = raisedMaxOutputTokens;
+                    onDiscardStreamedAnswer?.();
                     reportStatus(
-                        getOpenAIFinishReason(responseChoice) === 'length'
+                        retryPlan === 'retry-with-larger-limit'
                             ? getLocalizedText('statusEmptyResponseOutputLimitRetry', { provider: providerLabel })
                             : getLocalizedText('statusEmptyResponseRetryDetailed', { provider: providerLabel })
                     );
@@ -14365,11 +17558,43 @@ async function createDialog() {
             }
 
             if (!toolCalls.length) {
+                if (task?.steerBuffer?.hasPending()) {
+                    const drainedSteer = drainSteerPayloadForTask(task, {
+                        agentModeEnabled: toolContext?.agentModeEnabled === true,
+                        hasTodoList: Boolean(agentTodoState?.items?.length)
+                    });
+                    if (drainedSteer) {
+                        const intermediateToolSummary = buildToolExecutionSummary(executedToolResults);
+                        await onIntermediateAnswer?.({
+                            answer: answerText,
+                            fallbackUsed,
+                            toolSummary: intermediateToolSummary,
+                            beforeTurn: drainedSteer.entries[0]?.turn || null
+                        });
+                        messages.push({
+                            role: 'assistant',
+                            content: answerText
+                        });
+                        messages.push(...drainedSteer.payloads.map((payload) => ({
+                            role: 'user',
+                            content: buildTextProviderUserContent(payload.text, payload.screenshotDataUrl, payload.inputImageDataUrls)
+                        })));
+                        executedToolResults.length = 0;
+                        continue;
+                    }
+                }
                 console.debug(`[AskPage] ${providerLabel} 已取得最終回覆，正在整理答案...`);
                 return {
                     answer: answerText,
-                    fallbackUsed
+                    fallbackUsed,
+                    toolSummary: buildToolExecutionSummary(executedToolResults)
                 };
+            }
+
+            if (answerText) {
+                await onToolRoundAnswer?.({ answer: answerText });
+            } else {
+                onDiscardStreamedAnswer?.();
             }
 
             messages.push({
@@ -14419,6 +17644,20 @@ async function createDialog() {
                     content: getModelToolResultText(toolResult.result)
                 });
             });
+            executedToolResults.push(...toolResults);
+
+            if (task?.steerBuffer?.hasPending()) {
+                const drainedSteer = drainSteerPayloadForTask(task, {
+                    agentModeEnabled: toolContext?.agentModeEnabled === true,
+                    hasTodoList: Boolean(agentTodoState?.items?.length)
+                });
+                if (drainedSteer) {
+                    messages.push(...drainedSteer.payloads.map((payload) => ({
+                        role: 'user',
+                        content: buildTextProviderUserContent(payload.text, payload.screenshotDataUrl, payload.inputImageDataUrls)
+                    })));
+                }
+            }
         }
 
         throw new Error(getLocalizedText('toolCallLimitExceeded'));
@@ -14432,13 +17671,23 @@ async function createDialog() {
         screenshotDataUrl = null,
         inputImageDataUrls = [],
         enableTools = true,
+        // 工具迴圈可能只為了技能而開啟；頁面上下文與頁面工具仍以代理模式為準。
+        agentModeEnabled = enableTools,
+        includeSkillTools = false,
+        includeLearnTools = false,
         googleSearchEnabled = false,
         streamingEnabled = false,
         onStatusUpdate = () => {},
         onTrace = () => {},
         onAnswerDelta = () => {},
         onReasoningDelta = () => {},
+        onIntermediateAnswer = null,
+        onToolRoundAnswer = null,
+        onDiscardStreamedAnswer = null,
+        onPreSteerGeminiSteps = null,
         providerLabel = 'Gemini',
+        providerId = '',
+        onResetStreamedAnswer = null,
         signal = null,
         task = null,
         toolContext = {}
@@ -14447,13 +17696,13 @@ async function createDialog() {
         const pageConversationContext = await getPageConversationContext(capturedSelectedText, {
             includeScreenshot: !!screenshotDataUrl,
             inputImageDataUrls: normalizedInputImages
-        }, enableTools);
+        }, agentModeEnabled);
         const cancellationContext = task || signal;
         throwIfAskTaskCancelled(cancellationContext);
         console.log('[AskPage] Gemini context mode:', pageConversationContext.contextMode);
         const providerFetch = createGeminiServiceWorkerFetch(apiKey);
         console.log('[AskPage] Conversation history messages:', conversationHistory.length);
-        const maxOutputTokens = getGeminiMaxOutputTokens(selectedModel);
+        let maxOutputTokens = getGeminiMaxOutputTokens(selectedModel);
         let emptyResponseRetryCount = 0;
         const reportStatus = (status) => {
             throwIfAskTaskCancelled(cancellationContext);
@@ -14468,6 +17717,126 @@ async function createDialog() {
         }, ...buildGeminiConversationSteps()];
         const generatedSteps = [];
 
+        const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+        const compactionSettings = typeof loadAutoCompactionSettings === 'function'
+            ? await loadAutoCompactionSettings()
+            : (compactor?.normalizeAutoCompactionSettings
+                ? compactor.normalizeAutoCompactionSettings()
+                : { enabled: true, thresholdPercent: 80, maxTriggerTokens: null });
+        const resolvedWindowInfo = (compactor && typeof resolveActiveModelContextWindow === 'function')
+            ? await resolveActiveModelContextWindow('gemini', selectedModel, providerId)
+            : null;
+        let effectiveContextWindow = resolvedWindowInfo?.contextWindow || 0;
+        let workingSystemPrompt = pageConversationContext.systemPrompt;
+        const initialHistoryPayload = typeof buildHistoryPayloadWithEndCounts === 'function'
+            ? buildHistoryPayloadWithEndCounts('gemini')
+            : null;
+        let itemHistoryEndCounts = Array.isArray(initialHistoryPayload?.endCounts)
+            ? [...initialHistoryPayload.endCounts]
+            : [];
+        let lastReportedInputTokens = 0;
+        let estimatedTokensAtLastReport = 0;
+        let totalCompactions = 0;
+        let overflowRetryCount = 0;
+
+        const buildGeminiHttpError = (response, errorBody) => {
+            const retryAfterMs = getRetryAfterMilliseconds(response);
+            if (response.status === 401) {
+                return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('invalidProviderApiKey', { provider: providerLabel }), { retryAfterMs });
+            }
+            if (response.status === 403) {
+                return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('providerRequestForbidden', { provider: providerLabel }), { retryAfterMs });
+            }
+            if (response.status === 404) {
+                return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('providerModelNotFound', { provider: providerLabel }), { retryAfterMs });
+            }
+            if (response.status === 429) {
+                return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('providerRateLimited', { provider: providerLabel }), { retryAfterMs });
+            }
+            if (response.status >= 500) {
+                return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('providerUnavailable', { provider: providerLabel }), { retryAfterMs });
+            }
+            return createHttpError(response.status, response.statusText, errorBody, undefined, { retryAfterMs });
+        };
+
+        const runGeminiCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1, targetContextWindow = 0 } = {}) => {
+            const prefixItem = input[0] || null;
+            const nonPrefixItems = prefixItem ? input.slice(1) : input.slice();
+            while (itemHistoryEndCounts.length < nonPrefixItems.length) {
+                itemHistoryEndCounts.push(null);
+            }
+            const compactionWindow = (!isOverflowRecovery && targetContextWindow > 0)
+                ? Math.min(effectiveContextWindow, targetContextWindow)
+                : effectiveContextWindow;
+
+            const compacted = await compactor.compactWorkingContext({
+                format: 'gemini',
+                items: nonPrefixItems,
+                prefixItem,
+                systemPrompt: workingSystemPrompt,
+                effectiveContextWindow: compactionWindow,
+                actualContextWindow: effectiveContextWindow,
+                maxOutputTokens,
+                useTools: enableTools,
+                isOverflowRecovery,
+                overflowAttempt,
+                throwIfCancelled: () => throwIfAskTaskCancelled(cancellationContext),
+                requestSummary: async ({ systemPrompt: summarySystemPrompt, userPrompt: summaryUserPrompt, maxOutputTokens: summaryMaxTokens }) => {
+                    const summaryBody = {
+                        model: selectedModel,
+                        store: false,
+                        input: [{ type: 'user_input', content: [{ type: 'text', text: summaryUserPrompt }] }],
+                        system_instruction: summarySystemPrompt,
+                        generation_config: {
+                            max_output_tokens: summaryMaxTokens
+                        }
+                    };
+                    const summaryResponse = await fetchJsonWithRetry({
+                        providerLabel,
+                        url: GEMINI_INTERACTIONS_URL,
+                        fetchImpl: providerFetch,
+                        options: {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'x-goog-api-key': apiKey,
+                                'Api-Revision': GEMINI_API_REVISION
+                            },
+                            body: JSON.stringify(summaryBody)
+                        },
+                        buildHttpError: buildGeminiHttpError,
+                        onRetry: () => {},
+                        signal
+                    });
+                    return getGeminiInteractionText(summaryResponse) || '';
+                }
+            });
+
+            input.splice(0, input.length, ...compacted.items);
+            workingSystemPrompt = compacted.systemPrompt;
+            maxOutputTokens = compacted.maxOutputTokens;
+            generatedSteps.length = 0;
+            lastReportedInputTokens = 0;
+            estimatedTokensAtLastReport = 0;
+            totalCompactions++;
+            logCompactionDiagnostic('gemini', compacted, { isOverflowRecovery, overflowAttempt });
+
+            const historyAdvance = compactor.advanceHistoryEndCounts(
+                itemHistoryEndCounts,
+                compacted.compactableItemCount,
+                compacted.newSummaryPrefixCount
+            );
+            itemHistoryEndCounts = historyAdvance.nextEndCounts;
+            if (historyAdvance.compactedTurnCount > 0 && compacted.summaryText && typeof applyConversationCompactionState === 'function') {
+                applyConversationCompactionState(compacted.summaryText, historyAdvance.compactedTurnCount);
+            }
+
+            reportStatus(formatRoundStatus(round, getLocalizedText('statusContextCompacted', {
+                before: compacted.beforeTokens.toLocaleString('en-US'),
+                after: compacted.afterTokens.toLocaleString('en-US')
+            })));
+        };
+
         const maxToolCallRounds = await getToolCallMaxRounds();
         await loadAgentToolOutputLimits();
         for (let round = 0; round < maxToolCallRounds; round++) {
@@ -14481,41 +17850,71 @@ async function createDialog() {
                         : getLocalizedText('statusAnsweringWithProvider', { provider: providerLabel })
                 ));
             }
+
+            const canCompact = Boolean(compactor && compactionSettings.enabled && effectiveContextWindow > 0);
+            let currentEstimatedTokens = 0;
+            if (canCompact) {
+                currentEstimatedTokens = compactor.estimatePayloadTokens({
+                    format: 'gemini',
+                    systemPrompt: workingSystemPrompt,
+                    messages: input,
+                    useTools: enableTools
+                });
+                const effectiveTokens = lastReportedInputTokens > 0
+                    ? Math.max(currentEstimatedTokens, lastReportedInputTokens + Math.max(0, currentEstimatedTokens - estimatedTokensAtLastReport))
+                    : currentEstimatedTokens;
+                const compactionBudget = compactor.computeAutoCompactionBudget({
+                    effectiveContextWindow,
+                    thresholdPercent: compactionSettings.thresholdPercent,
+                    maxTriggerTokens: compactionSettings.maxTriggerTokens
+                });
+                if (effectiveTokens >= compactionBudget.thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && input.length > 2) {
+                    const compactingStatus = compactionBudget.cappedByMaxTrigger
+                        ? getLocalizedText('statusContextCompactingAtCap', { limit: compactionBudget.thresholdTokens.toLocaleString('en-US') })
+                        : getLocalizedText('statusContextCompacting', {
+                            percent: Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100))
+                        });
+                    reportStatus(formatRoundStatus(round, compactingStatus));
+                    await runGeminiCompaction(round, {
+                        isOverflowRecovery: false,
+                        targetContextWindow: compactionBudget.compactionWindow
+                    });
+                    currentEstimatedTokens = compactor.estimatePayloadTokens({
+                        format: 'gemini',
+                        systemPrompt: workingSystemPrompt,
+                        messages: input,
+                        useTools: enableTools
+                    });
+                }
+            }
+
+            const requestMaxOutputTokens = canCompact
+                ? compactor.computeSafeMaxOutputTokens(maxOutputTokens, effectiveContextWindow, currentEstimatedTokens, overflowRetryCount > 0)
+                : maxOutputTokens;
+
             const requestBody = {
                 model: selectedModel,
                 store: false,
                 input,
-                system_instruction: pageConversationContext.systemPrompt,
+                system_instruction: workingSystemPrompt,
                 generation_config: {
-                    max_output_tokens: maxOutputTokens,
+                    max_output_tokens: requestMaxOutputTokens,
                     ...buildGeminiThinkingConfig(selectedModel, reasoningValue, true)
                 }
             };
-            const tools = getGeminiToolDefinitions(selectedModel, enableTools, googleSearchEnabled);
+            // learn 模式只留兩個軌跡工具：頁面工具歸零，技能工具也一併關掉。
+            const tools = getGeminiToolDefinitions(
+                selectedModel,
+                includeLearnTools ? false : agentModeEnabled,
+                googleSearchEnabled,
+                includeLearnTools ? false : includeSkillTools,
+                includeLearnTools
+            );
             const hasGoogleSearchTool = tools.some((tool) => tool?.type === 'google_search');
             if (tools.length) {
                 requestBody.tools = tools;
             }
 
-            const buildGeminiHttpError = (response, errorBody) => {
-                const retryAfterMs = getRetryAfterMilliseconds(response);
-                if (response.status === 401) {
-                    return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('invalidProviderApiKey', { provider: providerLabel }), { retryAfterMs });
-                }
-                if (response.status === 403) {
-                    return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('providerRequestForbidden', { provider: providerLabel }), { retryAfterMs });
-                }
-                if (response.status === 404) {
-                    return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('providerModelNotFound', { provider: providerLabel }), { retryAfterMs });
-                }
-                if (response.status === 429) {
-                    return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('providerRateLimited', { provider: providerLabel }), { retryAfterMs });
-                }
-                if (response.status >= 500) {
-                    return createHttpError(response.status, response.statusText, errorBody, getLocalizedText('providerUnavailable', { provider: providerLabel }), { retryAfterMs });
-                }
-                return createHttpError(response.status, response.statusText, errorBody, undefined, { retryAfterMs });
-            };
             const handleRetry = (retryInfo) => reportStatus(formatRoundStatus(
                 round,
                 getLocalizedText('statusRetrying', {
@@ -14558,6 +17957,29 @@ async function createDialog() {
                         signal
                     });
             } catch (error) {
+                if (canCompact && compactor.isContextWindowExceededError(error)
+                    && overflowRetryCount < compactor.MAX_OVERFLOW_RECOVERY_ATTEMPTS_PER_ROUND
+                    && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK) {
+                    overflowRetryCount++;
+                    onResetStreamedAnswer?.();
+                    const learnedLimit = compactor.parseContextWindowLimitFromError(error, currentEstimatedTokens);
+                    if (learnedLimit) {
+                        effectiveContextWindow = Math.min(effectiveContextWindow || Infinity, learnedLimit);
+                        if (typeof saveLearnedModelContextWindow === 'function') {
+                            await saveLearnedModelContextWindow('gemini', selectedModel, effectiveContextWindow, providerId);
+                        }
+                    } else {
+                        const baseline = Math.min(
+                            effectiveContextWindow || currentEstimatedTokens || compactor.DEFAULT_FALLBACK_CONTEXT_WINDOW,
+                            currentEstimatedTokens || effectiveContextWindow || compactor.DEFAULT_FALLBACK_CONTEXT_WINDOW
+                        );
+                        effectiveContextWindow = Math.max(compactor.MIN_EFFECTIVE_CONTEXT_WINDOW, Math.floor(baseline * 0.68));
+                    }
+                    reportStatus(formatRoundStatus(round, getLocalizedText('statusContextOverflowCompacting')));
+                    await runGeminiCompaction(round, { isOverflowRecovery: true, overflowAttempt: overflowRetryCount });
+                    round--;
+                    continue;
+                }
                 if (isGeminiFreeTierQuotaError(error)) {
                     await recordGeminiApiKeyTier(apiKey, 'free');
                     if (hasGoogleSearchTool) {
@@ -14565,6 +17987,14 @@ async function createDialog() {
                     }
                 }
                 throw error;
+            }
+            overflowRetryCount = 0;
+            if (canCompact) {
+                const reportedInput = compactor.extractReportedInputTokens('gemini', responseData?.usage);
+                if (reportedInput !== null && reportedInput > 0) {
+                    lastReportedInputTokens = reportedInput;
+                    estimatedTokensAtLastReport = currentEstimatedTokens;
+                }
             }
             if (hasGoogleSearchTool) {
                 await recordGeminiApiKeyTier(apiKey, 'paid');
@@ -14593,6 +18023,7 @@ async function createDialog() {
             if (!functionCalls.length && !textResponse) {
                 if (responseData.status === 'completed' && emptyResponseRetryCount < GEMINI_EMPTY_RESPONSE_RETRY_LIMIT) {
                     emptyResponseRetryCount++;
+                    onDiscardStreamedAnswer?.();
                     reportStatus(getLocalizedText('statusEmptyResponseRetryDetailed', { provider: providerLabel }));
                     continue;
                 }
@@ -14600,7 +18031,29 @@ async function createDialog() {
             }
             generatedSteps.push(...steps);
             if (!functionCalls.length) {
+                if (task?.steerBuffer?.hasPending()) {
+                    const drainedSteer = drainSteerPayloadForTask(task, {
+                        agentModeEnabled,
+                        hasTodoList: Boolean(agentTodoState?.items?.length)
+                    });
+                    if (drainedSteer) {
+                        const intermediateSteps = generatedSteps.splice(0, generatedSteps.length);
+                        await onIntermediateAnswer?.({
+                            text: textResponse,
+                            steps: intermediateSteps,
+                            beforeTurn: drainedSteer.entries[0]?.turn || null
+                        });
+                        input.push(...steps);
+                        input.push(...drainedSteer.payloads.map(buildGeminiUserInputStepFromSteer));
+                        continue;
+                    }
+                }
                 return { text: textResponse, steps: generatedSteps };
+            }
+            if (textResponse) {
+                await onToolRoundAnswer?.({ text: textResponse });
+            } else {
+                onDiscardStreamedAnswer?.();
             }
             input.push(...steps);
 
@@ -14647,6 +18100,18 @@ async function createDialog() {
             }));
             input.push(...resultSteps);
             generatedSteps.push(...resultSteps);
+
+            if (task?.steerBuffer?.hasPending()) {
+                const drainedSteer = drainSteerPayloadForTask(task, {
+                    agentModeEnabled,
+                    hasTodoList: Boolean(agentTodoState?.items?.length)
+                });
+                if (drainedSteer) {
+                    const preSteerSteps = generatedSteps.splice(0, generatedSteps.length);
+                    onPreSteerGeminiSteps?.(preSteerSteps, drainedSteer.entries[0]?.turn || null);
+                    input.push(...drainedSteer.payloads.map(buildGeminiUserInputStepFromSteer));
+                }
+            }
         }
 
         throw new Error(getLocalizedText('toolCallLimitExceeded'));
@@ -14687,6 +18152,8 @@ async function createDialog() {
         const handleStatusUpdate = createProgressStatusHandler(traceReporter);
 
         const agentModeEnabled = await getAgentModeEnabled();
+        const skillToolsEnabled = hasAutoSkills();
+        const learnMode = isLearnModeEnabled(taskContext);
         const streamingEnabled = isStreamingSupported('gemini', selectedModel);
         const streamedAnswer = streamingEnabled ? createStreamingAssistantMessageRenderer() : null;
         console.log('[AskPage] Gemini streaming enabled:', streamingEnabled, 'model:', selectedModel);
@@ -14699,7 +18166,10 @@ async function createDialog() {
                 capturedSelectedText,
                 screenshotDataUrl,
                 inputImageDataUrls,
-                enableTools: agentModeEnabled,
+                enableTools: learnMode ? true : (agentModeEnabled || skillToolsEnabled),
+                agentModeEnabled,
+                includeSkillTools: learnMode ? false : skillToolsEnabled,
+                includeLearnTools: learnMode,
                 googleSearchEnabled: !!activeConfig?.googleSearchEnabled,
                 streamingEnabled,
                 onStatusUpdate: handleStatusUpdate,
@@ -14707,8 +18177,45 @@ async function createDialog() {
                 onAnswerDelta: streamedAnswer ? (delta) => streamedAnswer.append(delta) : () => {},
                 onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
                 providerLabel,
+                providerId: activeConfig?.id || '',
+                onResetStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediate.text, {
+                            geminiSteps: intermediate.steps,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediate.text, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, { geminiSteps: intermediate.steps }, intermediate.beforeTurn || null);
+                    }
+                },
+                onPreSteerGeminiSteps: (preSteerSteps, beforeTurn) => {
+                    if (!Array.isArray(preSteerSteps) || !preSteerSteps.length) {
+                        return;
+                    }
+                    insertConversationTurnBefore('assistant', '', '', {
+                        includeInModelContext: true,
+                        hiddenFromUi: true,
+                        suppressCopyButton: true,
+                        geminiSteps: preSteerSteps
+                    }, beforeTurn || null);
+                },
                 signal: taskContext?.signal,
-                task: taskContext
+                task: taskContext,
+                toolContext: {
+                    selectedText: capturedSelectedText,
+                    agentModeEnabled
+                }
             });
 
             throwIfAskTaskCancelled(taskContext);
@@ -14725,13 +18232,23 @@ async function createDialog() {
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
                 }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
+                }
+                appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error('[AskPage] Gemini API call failed:', error);
@@ -14789,17 +18306,35 @@ async function createDialog() {
         const supportsTemperature = !isReasoningModel(selectedModel);
         const maxOutputTokens = getOpenAIStyleMaxOutputTokens(selectedModel);
         const useResponsesApi = shouldUseResponsesApi(selectedModel);
+        const toolOptions = buildTaskToolOptions(taskContext, {
+            includePageTools: agentModeEnabled,
+            includeSkillTools: true
+        });
         console.log('[AskPage] OpenAI max output tokens:', maxOutputTokens, 'model:', selectedModel, 'responses_api:', useResponsesApi, 'reasoning_effort:', reasoningEffort || 'default', 'streaming:', streamingEnabled);
 
         try {
+            const compactionConfig = await createLoopCompactionOptions({
+                providerType: 'openai',
+                providerId: activeConfig?.id || '',
+                model: selectedModel,
+                format: 'openai',
+                onResetStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null
+            });
             const answer = await runOpenAIStyleToolLoop({
                 providerLabel,
                 initialMessages: buildTextProviderMessages(pageConversationContext),
-                initialUseTools: agentModeEnabled,
+                compaction: compactionConfig,
+                initialUseTools: agentModeEnabled || isLearnModeEnabled(taskContext) || hasAutoSkills(),
+                // 詢問模式的工具只為了技能而開啟，模型不支援工具時退回純聊天
+                allowToolFallback: !agentModeEnabled,
                 signal: taskContext?.signal,
                 task: taskContext,
                 initialMaxOutputTokens: maxOutputTokens,
                 retryMaxOutputTokens: maxOutputTokens,
+                toolContext: {
+                    selectedText: capturedSelectedText,
+                    agentModeEnabled
+                },
                 buildRequestBody: (messages, useTools, maxOutputTokens) => {
                     assertGpt56ChatCompletionsToolCompatibility(selectedModel, useResponsesApi, useTools);
 
@@ -14808,7 +18343,8 @@ async function createDialog() {
                             model: selectedModel,
                             maxOutputTokens,
                             useTools,
-                            reasoningEffort
+                            reasoningEffort,
+                            toolOptions
                         }), {
                             providerType: 'openai',
                             agentModeEnabled,
@@ -14834,7 +18370,7 @@ async function createDialog() {
                     applyOpenAIReasoningEffort(requestBody, reasoningEffort, false);
 
                     if (useTools) {
-                        requestBody.tools = getOpenAIToolDefinitions();
+                        requestBody.tools = getOpenAIToolDefinitions(toolOptions);
                     }
 
                     return applyPromptCacheRequestOptions(requestBody, {
@@ -14902,30 +18438,60 @@ async function createDialog() {
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
-                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta })
+                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediate.answer, {
+                            toolSummary: intermediate.toolSummary,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediate.answer, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, { toolSummary: intermediate.toolSummary }, intermediate.beforeTurn || null);
+                    }
+                }
             });
 
             throwIfAskTaskCancelled(taskContext);
             if (streamedAnswer) {
-                streamedAnswer.finalize(answer.answer);
+                streamedAnswer.finalize(answer.answer, { toolSummary: answer.toolSummary });
             } else {
                 appendPersistentMessage('assistant', answer.answer, {
                     autoScrollMode: 'message-top',
                     autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
                     autoScrollForce: true
-                });
+                }, { toolSummary: answer.toolSummary });
             }
             conversationSelectedText = capturedSelectedText;
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
                 }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
+                }
+                appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error('[AskPage] OpenAI API call failed:', error);
@@ -15004,20 +18570,38 @@ async function createDialog() {
         const useResponsesApi = shouldUseResponsesApi(deployment);
         const azureApiVersionForRequest = useResponsesApi ? getAzureResponsesApiVersion(apiVersion) : apiVersion;
         console.log('[AskPage] Azure OpenAI max output tokens:', maxOutputTokens, 'deployment:', deployment, 'responses_api:', useResponsesApi, 'reasoning_effort:', effectiveReasoningEffort || 'default', 'streaming:', streamingEnabled);
+        const toolOptions = buildTaskToolOptions(taskContext, {
+            includePageTools: agentModeEnabled,
+            includeSkillTools: true
+        });
         const azureEndpoint = endpoint.trim().replace(/\/$/, '');
         const apiUrl = useResponsesApi
             ? `${azureEndpoint}/openai/v1/responses?api-version=${azureApiVersionForRequest}`
             : `${azureEndpoint}/openai/deployments/${deployment}/chat/completions?api-version=${apiVersion}`;
 
         try {
+            const compactionConfig = await createLoopCompactionOptions({
+                providerType: 'azure',
+                providerId: activeConfig?.id || '',
+                model: deployment,
+                format: 'openai',
+                onResetStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null
+            });
             const answer = await runOpenAIStyleToolLoop({
                 providerLabel,
                 initialMessages: buildTextProviderMessages(pageConversationContext),
-                initialUseTools: agentModeEnabled,
+                compaction: compactionConfig,
+                initialUseTools: agentModeEnabled || isLearnModeEnabled(taskContext) || hasAutoSkills(),
+                // 詢問模式的工具只為了技能而開啟，模型不支援工具時退回純聊天
+                allowToolFallback: !agentModeEnabled,
                 signal: taskContext?.signal,
                 task: taskContext,
                 initialMaxOutputTokens: maxOutputTokens,
                 retryMaxOutputTokens: maxOutputTokens,
+                toolContext: {
+                    selectedText: capturedSelectedText,
+                    agentModeEnabled
+                },
                 buildRequestBody: (messages, useTools, maxOutputTokens) => {
                     assertGpt56ChatCompletionsToolCompatibility(deployment, useResponsesApi, useTools);
 
@@ -15026,7 +18610,8 @@ async function createDialog() {
                             model: deployment,
                             maxOutputTokens,
                             useTools,
-                            reasoningEffort: effectiveReasoningEffort
+                            reasoningEffort: effectiveReasoningEffort,
+                            toolOptions
                         }), {
                             providerType: 'azure',
                             agentModeEnabled,
@@ -15050,7 +18635,7 @@ async function createDialog() {
                     }
 
                     if (useTools) {
-                        requestBody.tools = getOpenAIToolDefinitions();
+                        requestBody.tools = getOpenAIToolDefinitions(toolOptions);
                     }
 
                     return applyPromptCacheRequestOptions(requestBody, {
@@ -15122,30 +18707,60 @@ async function createDialog() {
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
-                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta })
+                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediate.answer, {
+                            toolSummary: intermediate.toolSummary,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediate.answer, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, { toolSummary: intermediate.toolSummary }, intermediate.beforeTurn || null);
+                    }
+                }
             });
 
             throwIfAskTaskCancelled(taskContext);
             if (streamedAnswer) {
-                streamedAnswer.finalize(answer.answer);
+                streamedAnswer.finalize(answer.answer, { toolSummary: answer.toolSummary });
             } else {
                 appendPersistentMessage('assistant', answer.answer, {
                     autoScrollMode: 'message-top',
                     autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
                     autoScrollForce: true
-                });
+                }, { toolSummary: answer.toolSummary });
             }
             conversationSelectedText = capturedSelectedText;
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
                 }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
+                }
+                appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error('[AskPage] Azure OpenAI API call failed:', error);
@@ -15198,6 +18813,10 @@ async function createDialog() {
 
         const selectedModel = activeConfig?.activeModel || '';
         const reasoningEffort = await getActiveReasoningValue(activeConfig);
+        const requestQuirkState = {
+            quirks: await getOpenAICompatibleRequestQuirks(activeConfig),
+            onLearn: (quirks) => saveOpenAICompatibleRequestQuirks(activeConfig, quirks)
+        };
 
         let apiKey = '';
         if (encryptedApiKey) {
@@ -15232,22 +18851,83 @@ async function createDialog() {
             : (cleanEndpoint.endsWith('/chat/completions') ? cleanEndpoint : `${cleanEndpoint}/chat/completions`);
         const maxOutputTokens = getOpenAIStyleMaxOutputTokens(selectedModel);
         const webSearchEnabled = providerType === 'ollama-cloud' && !!activeConfig?.webSearchEnabled;
-        const toolOptions = {
+        const toolOptions = buildTaskToolOptions(taskContext, {
             includePageTools: agentModeEnabled,
-            includeWebSearch: webSearchEnabled
-        };
+            includeWebSearch: webSearchEnabled,
+            includeSkillTools: true
+        });
         console.log(`[AskPage] ${providerLabel} max output tokens:`, maxOutputTokens, 'model:', selectedModel || '(unspecified)', 'responses_api:', useResponsesApi, 'reasoning_effort:', reasoningEffort || 'default', 'streaming:', streamingEnabled);
 
+        const sendRawRequest = async (requestBody, onRetry, streamHandlers = {}) => {
+            const headers = {
+                'Content-Type': 'application/json'
+            };
+            if (apiKey && providerType !== 'ollama-cloud') {
+                headers.Authorization = `Bearer ${apiKey}`;
+            }
+
+            const buildHttpError = (response, errorBody) => createHttpError(
+                response.status,
+                response.statusText,
+                errorBody,
+                undefined,
+                { retryAfterMs: getRetryAfterMilliseconds(response) }
+            );
+            if (streamingEnabled) {
+                const streamOptions = {
+                    providerType,
+                    providerLabel: providerLabel,
+                    url,
+                    requestBody,
+                    headers,
+                    buildHttpError,
+                    onRetry,
+                    onAnswerDelta: streamHandlers.onAnswerDelta,
+                    onReasoningDelta: streamHandlers.onReasoningDelta,
+                    fetchImpl: providerFetch,
+                    signal: taskContext?.signal
+                };
+                return useResponsesApi
+                    ? await fetchResponsesApiStream(streamOptions)
+                    : await fetchOpenAIChatCompletionsStream(streamOptions);
+            }
+
+            return await fetchJsonWithRetry({
+                providerLabel: providerLabel,
+                url,
+                options: {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(requestBody)
+                },
+                buildHttpError,
+                onRetry,
+                transformResponse: useResponsesApi ? normalizeResponsesApiResponse : undefined,
+                fetchImpl: providerFetch,
+                signal: taskContext?.signal
+            });
+        };
+
         try {
+            const compactionConfig = await createLoopCompactionOptions({
+                providerType,
+                providerId: activeConfig?.id || '',
+                model: selectedModel,
+                format: 'openai',
+                onResetStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null
+            });
             const answer = await runOpenAIStyleToolLoop({
                 providerLabel: providerLabel,
                 initialMessages: buildTextProviderMessages(pageConversationContext),
-                initialUseTools: agentModeEnabled || webSearchEnabled,
+                compaction: compactionConfig,
+                initialUseTools: agentModeEnabled || webSearchEnabled || isLearnModeEnabled(taskContext) || hasAutoSkills(),
                 signal: taskContext?.signal,
                 task: taskContext,
                 initialMaxOutputTokens: maxOutputTokens,
                 retryMaxOutputTokens: maxOutputTokens,
                 toolContext: {
+                    selectedText: capturedSelectedText,
+                    agentModeEnabled,
                     webSearch: {
                         fetchImpl: providerFetch,
                         signal: taskContext?.signal,
@@ -15298,60 +18978,44 @@ async function createDialog() {
                         promptCacheKey
                     });
                 },
-                sendRequest: async (requestBody, onRetry, streamHandlers = {}) => {
-                    const headers = {
-                        'Content-Type': 'application/json'
-                    };
-                    if (apiKey && providerType !== 'ollama-cloud') {
-                        headers.Authorization = `Bearer ${apiKey}`;
-                    }
-
-                    const buildHttpError = (response, errorBody) => createHttpError(
-                        response.status,
-                        response.statusText,
-                        errorBody,
-                        undefined,
-                        { retryAfterMs: getRetryAfterMilliseconds(response) }
-                    );
-                    if (streamingEnabled) {
-                        const streamOptions = {
-                            providerType,
-                            providerLabel: providerLabel,
-                            url,
-                            requestBody,
-                            headers,
-                            buildHttpError,
-                            onRetry,
-                            onAnswerDelta: streamHandlers.onAnswerDelta,
-                            onReasoningDelta: streamHandlers.onReasoningDelta,
-                            fetchImpl: providerFetch,
-                            signal: taskContext?.signal
-                        };
-                        return useResponsesApi
-                            ? await fetchResponsesApiStream(streamOptions)
-                            : await fetchOpenAIChatCompletionsStream(streamOptions);
-                    }
-
-                    return await fetchJsonWithRetry({
-                        providerLabel: providerLabel,
-                        url,
-                        options: {
-                            method: 'POST',
-                            headers,
-                            body: JSON.stringify(requestBody)
-                        },
-                        buildHttpError,
-                        onRetry,
-                        transformResponse: useResponsesApi ? normalizeResponsesApiResponse : undefined,
-                        fetchImpl: providerFetch,
-                        signal: taskContext?.signal
-                    });
-                },
+                sendRequest: (requestBody, onRetry, streamHandlers = {}) => sendRequestWithOpenAICompatibleQuirks(
+                    sendRawRequest,
+                    requestBody,
+                    onRetry,
+                    streamHandlers,
+                    requestQuirkState
+                ),
                 allowToolFallback: !isGpt56FamilyModel(selectedModel),
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
                 onAnswerDelta: streamingEnabled ? (delta) => streamedAnswer.append(delta) : () => {},
-                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta })
+                onReasoningDelta: (delta) => handleExecutionTraceEvent(traceReporter, providerLabel, { type: 'reasoning-delta', text: delta }),
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
+                    const intermediateFinalAnswer = intermediate.fallbackUsed
+                        ? getLocalizedText('endpointToolFallbackMessage', {
+                            provider: providerLabel,
+                            answer: intermediate.answer
+                        })
+                        : intermediate.answer;
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediateFinalAnswer, {
+                            toolSummary: intermediate.toolSummary,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediateFinalAnswer, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, { toolSummary: intermediate.toolSummary }, intermediate.beforeTurn || null);
+                    }
+                }
             });
 
             throwIfAskTaskCancelled(taskContext);
@@ -15362,25 +19026,35 @@ async function createDialog() {
                 })
                 : answer.answer;
             if (streamedAnswer) {
-                streamedAnswer.finalize(finalAnswer);
+                streamedAnswer.finalize(finalAnswer, { toolSummary: answer.toolSummary });
             } else {
                 appendPersistentMessage('assistant', finalAnswer, {
                     autoScrollMode: 'message-top',
                     autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
                     autoScrollForce: true
-                });
+                }, { toolSummary: answer.toolSummary });
             }
             conversationSelectedText = capturedSelectedText;
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
                 }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
+                }
+                appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error(`[AskPage] ${providerLabel} API call failed:`, error);
@@ -15396,40 +19070,64 @@ async function createDialog() {
         }
     }
 
+    function toAnthropicContentBlockArray(content) {
+        if (Array.isArray(content)) {
+            return content.map((item) => {
+                if (typeof item === 'string') {
+                    return { type: 'text', text: item };
+                }
+                if (item.type === 'text') {
+                    const textBlock = { type: 'text', text: item.text };
+                    if (Array.isArray(item.citations) && item.citations.length) {
+                        textBlock.citations = item.citations;
+                    }
+                    return textBlock;
+                }
+                if (item.type === 'image_url') {
+                    const url = item.image_url?.url || '';
+                    const match = url.match(/^data:(image\/[a-zA-Z+.-]+);base64,(.+)$/);
+                    if (match) {
+                        return {
+                            type: 'image',
+                            source: {
+                                type: 'base64',
+                                media_type: match[1],
+                                data: match[2]
+                            }
+                        };
+                    }
+                }
+                return item;
+            });
+        }
+        return [{ type: 'text', text: String(content ?? '') }];
+    }
+
     function formatMessagesForAnthropic(messages) {
-        return messages.map(msg => {
+        const formatted = [];
+        for (const msg of messages) {
             let content = msg.content;
             if (Array.isArray(content)) {
-                content = content.map(item => {
-                    if (item.type === 'text') {
-                        const textBlock = { type: 'text', text: item.text };
-                        if (Array.isArray(item.citations) && item.citations.length) {
-                            textBlock.citations = item.citations;
-                        }
-                        return textBlock;
-                    }
-                    if (item.type === 'image_url') {
-                        const url = item.image_url?.url || '';
-                        const match = url.match(/^data:(image\/[a-zA-Z+.-]+);base64,(.+)$/);
-                        if (match) {
-                            return {
-                                type: 'image',
-                                source: {
-                                    type: 'base64',
-                                    media_type: match[1],
-                                    data: match[2]
-                                }
-                            };
-                        }
-                    }
-                    return item;
-                });
+                content = toAnthropicContentBlockArray(content);
             }
-            return {
+            const prev = formatted[formatted.length - 1];
+            // Steer 在工具途中插入使用者訊息時，下一輪新對話可能出現相鄰的 user 回合；
+            // 合併為同一則 user 訊息（tool_result 在前），避免 Anthropic API 回傳 400。
+            if (prev && prev.role === 'user' && msg.role === 'user') {
+                const prevBlocks = toAnthropicContentBlockArray(prev.content);
+                const nextBlocks = toAnthropicContentBlockArray(content);
+                const combined = [...prevBlocks, ...nextBlocks];
+                const toolResultsFirst = combined.filter((block) => block?.type === 'tool_result');
+                const otherBlocks = combined.filter((block) => block?.type !== 'tool_result');
+                prev.content = [...toolResultsFirst, ...otherBlocks];
+                continue;
+            }
+            formatted.push({
                 role: msg.role,
-                content: content
-            };
-        });
+                content
+            });
+        }
+        return formatted;
     }
 
     // Anthropic 串流回應的事件順序為 message_start → content_block_* → message_delta → message_stop。
@@ -15562,12 +19260,39 @@ async function createDialog() {
         allowToolFallback = false,
         initialUseTools = true,
         onStatusUpdate = () => {},
-        onTrace = () => {}
+        onTrace = () => {},
+        onIntermediateAnswer = null,
+        onToolRoundAnswer = null,
+        onDiscardStreamedAnswer = null,
+        compaction = null
     }) {
         const messages = initialMessages.map((message) => ({ ...message }));
         let useTools = initialUseTools;
         let fallbackUsed = false;
         let pauseTurnCount = 0;
+        const executedToolResults = [];
+        const compactor = typeof globalThis !== 'undefined' ? globalThis.AskPageContextCompaction : null;
+        const compactionSettings = compactor?.normalizeAutoCompactionSettings
+            ? compactor.normalizeAutoCompactionSettings({
+                enabled: compaction?.enabled,
+                thresholdPercent: compaction?.thresholdPercent,
+                maxTriggerTokens: compaction?.maxTriggerTokens
+            })
+            : {
+                enabled: compaction?.enabled !== false,
+                thresholdPercent: 80,
+                maxTriggerTokens: null
+            };
+        let effectiveContextWindow = Number(compaction?.contextWindow || 0);
+        let workingSystemPrompt = String(compaction?.systemPrompt || '');
+        let workingMaxOutputTokens = Number(compaction?.maxOutputTokens || 0);
+        let itemHistoryEndCounts = Array.isArray(compaction?.initialItemHistoryEndCounts)
+            ? [...compaction.initialItemHistoryEndCounts]
+            : [];
+        let lastReportedInputTokens = 0;
+        let estimatedTokensAtLastReport = 0;
+        let totalCompactions = 0;
+        let overflowRetryCount = 0;
         const collectedCitations = [];
         const collectedCitationUrls = new Set();
         const serverToolUseBlocks = new Map();
@@ -15576,6 +19301,63 @@ async function createDialog() {
             throwIfAskTaskCancelled(cancellationContext);
             onStatusUpdate(status);
             onTrace({ type: 'status', text: status });
+        };
+
+        const runAnthropicCompaction = async (round, { isOverflowRecovery = false, overflowAttempt = 1, targetContextWindow = 0 } = {}) => {
+            while (itemHistoryEndCounts.length < messages.length) {
+                itemHistoryEndCounts.push(null);
+            }
+            const compactionWindow = (!isOverflowRecovery && targetContextWindow > 0)
+                ? Math.min(effectiveContextWindow, targetContextWindow)
+                : effectiveContextWindow;
+
+            const compacted = await compactor.compactWorkingContext({
+                format: 'anthropic',
+                items: messages,
+                prefixItem: null,
+                systemPrompt: workingSystemPrompt,
+                effectiveContextWindow: compactionWindow,
+                actualContextWindow: effectiveContextWindow,
+                maxOutputTokens: workingMaxOutputTokens || 4096,
+                useTools,
+                isOverflowRecovery,
+                overflowAttempt,
+                throwIfCancelled: () => throwIfAskTaskCancelled(cancellationContext),
+                requestSummary: typeof compaction?.sendCompactionRequest === 'function'
+                    ? async ({ systemPrompt: summarySystemPrompt, userPrompt: summaryUserPrompt, maxOutputTokens: summaryMaxTokens }) => (
+                        await compaction.sendCompactionRequest(
+                            [{ role: 'user', content: summaryUserPrompt }],
+                            summarySystemPrompt,
+                            summaryMaxTokens
+                        )
+                    )
+                    : null
+            });
+
+            messages.splice(0, messages.length, ...compacted.items);
+            workingSystemPrompt = compacted.systemPrompt;
+            if (workingMaxOutputTokens > 0) {
+                workingMaxOutputTokens = compacted.maxOutputTokens;
+            }
+            lastReportedInputTokens = 0;
+            estimatedTokensAtLastReport = 0;
+            totalCompactions++;
+            logCompactionDiagnostic('anthropic', compacted, { isOverflowRecovery, overflowAttempt });
+
+            const historyAdvance = compactor.advanceHistoryEndCounts(
+                itemHistoryEndCounts,
+                compacted.compactableItemCount,
+                compacted.newSummaryPrefixCount
+            );
+            itemHistoryEndCounts = historyAdvance.nextEndCounts;
+            if (historyAdvance.compactedTurnCount > 0 && compacted.summaryText) {
+                compaction?.onCompactedHistory?.(compacted.summaryText, historyAdvance.compactedTurnCount);
+            }
+
+            reportStatus(formatRoundStatus(round, getLocalizedText('statusContextCompacted', {
+                before: compacted.beforeTokens.toLocaleString('en-US'),
+                after: compacted.afterTokens.toLocaleString('en-US')
+            })));
         };
 
         const maxToolCallRounds = await getToolCallMaxRounds();
@@ -15592,19 +19374,103 @@ async function createDialog() {
                 ));
             }
 
+            const canCompact = Boolean(compactor && compaction && compactionSettings.enabled && effectiveContextWindow > 0);
+            let currentEstimatedTokens = 0;
+            if (canCompact) {
+                currentEstimatedTokens = compactor.estimatePayloadTokens({
+                    format: 'anthropic',
+                    systemPrompt: workingSystemPrompt,
+                    messages,
+                    useTools
+                });
+                const effectiveTokens = lastReportedInputTokens > 0
+                    ? Math.max(currentEstimatedTokens, lastReportedInputTokens + Math.max(0, currentEstimatedTokens - estimatedTokensAtLastReport))
+                    : currentEstimatedTokens;
+                const compactionBudget = compactor.computeAutoCompactionBudget({
+                    effectiveContextWindow,
+                    thresholdPercent: compactionSettings.thresholdPercent,
+                    maxTriggerTokens: compactionSettings.maxTriggerTokens
+                });
+                if (effectiveTokens >= compactionBudget.thresholdTokens && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK && messages.length > 1) {
+                    const compactingStatus = compactionBudget.cappedByMaxTrigger
+                        ? getLocalizedText('statusContextCompactingAtCap', { limit: compactionBudget.thresholdTokens.toLocaleString('en-US') })
+                        : getLocalizedText('statusContextCompacting', {
+                            percent: Math.min(99, Math.round((effectiveTokens / effectiveContextWindow) * 100))
+                        });
+                    reportStatus(formatRoundStatus(round, compactingStatus));
+                    await runAnthropicCompaction(round, {
+                        isOverflowRecovery: false,
+                        targetContextWindow: compactionBudget.compactionWindow
+                    });
+                    currentEstimatedTokens = compactor.estimatePayloadTokens({
+                        format: 'anthropic',
+                        systemPrompt: workingSystemPrompt,
+                        messages,
+                        useTools
+                    });
+                }
+            }
+
+            const requestOverrides = canCompact
+                ? {
+                    systemPrompt: workingSystemPrompt,
+                    maxOutputTokens: compactor.computeSafeMaxOutputTokens(
+                        workingMaxOutputTokens || 4096,
+                        effectiveContextWindow,
+                        currentEstimatedTokens,
+                        overflowRetryCount > 0
+                    )
+                }
+                : undefined;
+
             let responseData;
             try {
-                responseData = await sendRequest(buildRequestBody(messages, useTools));
+                if (requestOverrides) {
+                    responseData = await sendRequest(buildRequestBody(messages, useTools, requestOverrides));
+                } else {
+                    responseData = await sendRequest(buildRequestBody(messages, useTools));
+                }
                 throwIfAskTaskCancelled(cancellationContext);
             } catch (error) {
+                if (canCompact && compactor.isContextWindowExceededError(error)
+                    && overflowRetryCount < compactor.MAX_OVERFLOW_RECOVERY_ATTEMPTS_PER_ROUND
+                    && totalCompactions < compactor.MAX_COMPACTIONS_PER_TASK) {
+                    overflowRetryCount++;
+                    compaction.onResetStreamedAnswer?.();
+                    const learnedLimit = compactor.parseContextWindowLimitFromError(error, currentEstimatedTokens);
+                    if (learnedLimit) {
+                        effectiveContextWindow = Math.min(effectiveContextWindow || Infinity, learnedLimit);
+                        await compaction.onContextWindowLearned?.(effectiveContextWindow);
+                    } else {
+                        const baseline = Math.min(
+                            effectiveContextWindow || currentEstimatedTokens || compactor.DEFAULT_FALLBACK_CONTEXT_WINDOW,
+                            currentEstimatedTokens || effectiveContextWindow || compactor.DEFAULT_FALLBACK_CONTEXT_WINDOW
+                        );
+                        effectiveContextWindow = Math.max(compactor.MIN_EFFECTIVE_CONTEXT_WINDOW, Math.floor(baseline * 0.68));
+                    }
+                    reportStatus(formatRoundStatus(round, getLocalizedText('statusContextOverflowCompacting')));
+                    await runAnthropicCompaction(round, { isOverflowRecovery: true, overflowAttempt: overflowRetryCount });
+                    round--;
+                    continue;
+                }
                 if (useTools && allowToolFallback && isLikelyToolUnsupportedError(error)) {
                     console.warn(`[AskPage] ${providerLabel} does not appear to support tool calling, falling back to plain chat.`, error);
+                    onDiscardStreamedAnswer?.();
                     useTools = false;
                     fallbackUsed = true;
                     reportStatus(formatRoundStatus(round, getLocalizedText('statusToolCallingFallbackDetailed', { provider: providerLabel })));
                     continue;
                 }
                 throw error;
+            }
+
+            overflowRetryCount = 0;
+            if (canCompact) {
+                const reportedInput = compactor.extractReportedInputTokens(compaction.providerType, responseData?.usage);
+                if (reportedInput !== null && reportedInput > 0) {
+                    lastReportedInputTokens = reportedInput;
+                    estimatedTokensAtLastReport = currentEstimatedTokens;
+                }
             }
 
             onTrace({ type: 'usage', round, usage: responseData?.usage || null });
@@ -15636,6 +19502,11 @@ async function createDialog() {
                     throw new Error(getLocalizedText('anthropicPauseTurnLimit', { provider: providerLabel }));
                 }
                 pauseTurnCount += 1;
+                if (answerText) {
+                    await onToolRoundAnswer?.({ answer: answerText });
+                } else {
+                    onDiscardStreamedAnswer?.();
+                }
                 messages.push({
                     role: 'assistant',
                     content: buildAnthropicAssistantBlocks(contentBlocks)
@@ -15682,6 +19553,37 @@ async function createDialog() {
                     assistantBlocks.push(block);
                 }
 
+                if (task?.steerBuffer?.hasPending()) {
+                    const drainedSteer = drainSteerPayloadForTask(task, {
+                        agentModeEnabled: toolContext?.agentModeEnabled === true,
+                        hasTodoList: Boolean(agentTodoState?.items?.length)
+                    });
+                    if (drainedSteer) {
+                        const intermediateToolSummary = buildToolExecutionSummary(executedToolResults);
+                        await onIntermediateAnswer?.({
+                            answer: answerText,
+                            thinkingBlocks,
+                            citations: [...collectedCitations],
+                            assistantBlocks,
+                            toolSummary: intermediateToolSummary,
+                            fallbackUsed,
+                            beforeTurn: drainedSteer.entries[0]?.turn || null
+                        });
+                        messages.push({
+                            role: 'assistant',
+                            content: buildAnthropicAssistantBlocks(contentBlocks)
+                        });
+                        messages.push(...drainedSteer.payloads.map((payload) => ({
+                            role: 'user',
+                            content: buildAnthropicSteerContentBlocks(payload)
+                        })));
+                        executedToolResults.length = 0;
+                        collectedCitations.length = 0;
+                        collectedCitationUrls.clear();
+                        continue;
+                    }
+                }
+
                 return {
                     answer: answerText,
                     thinkingBlocks,
@@ -15689,8 +19591,15 @@ async function createDialog() {
                     // 最終回合沒有後續的 client tool_result；保留搜尋結果區塊與 citations，
                     // 讓下一輪對話能原樣帶回 encrypted_content 與 encrypted_index。
                     assistantBlocks,
+                    toolSummary: buildToolExecutionSummary(executedToolResults),
                     fallbackUsed
                 };
+            }
+
+            if (answerText) {
+                await onToolRoundAnswer?.({ answer: answerText });
+            } else {
+                onDiscardStreamedAnswer?.();
             }
 
             // assistant 訊息要原樣帶回 thinking、text 與 tool_use block 的順序。
@@ -15741,9 +19650,20 @@ async function createDialog() {
                 provider: providerLabel
             })));
 
+            executedToolResults.push(...toolResults);
+            const userTurnContentBlocks = toolResults.map((toolResult) => buildAnthropicToolResultBlock(toolResult));
+            if (task?.steerBuffer?.hasPending()) {
+                const drainedSteer = drainSteerPayloadForTask(task, {
+                    agentModeEnabled: toolContext?.agentModeEnabled === true,
+                    hasTodoList: Boolean(agentTodoState?.items?.length)
+                });
+                if (drainedSteer) {
+                    userTurnContentBlocks.push(...drainedSteer.payloads.flatMap(buildAnthropicSteerContentBlocks));
+                }
+            }
             messages.push({
                 role: 'user',
-                content: toolResults.map((toolResult) => buildAnthropicToolResultBlock(toolResult))
+                content: userTurnContentBlocks
             });
         }
 
@@ -15832,23 +19752,93 @@ async function createDialog() {
         const url = 'https://api.anthropic.com/v1/messages';
 
         try {
+            const compactionConfig = await createLoopCompactionOptions({
+                providerType: 'anthropic',
+                providerId: activeConfig?.id || '',
+                model: selectedModel,
+                format: 'anthropic',
+                systemPrompt,
+                maxOutputTokens,
+                onResetStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                sendCompactionRequest: async (summaryMessages, summarySystemPrompt, summaryMaxTokens) => {
+                    const summaryBody = {
+                        model: selectedModel,
+                        messages: formatMessagesForAnthropic(summaryMessages),
+                        max_tokens: summaryMaxTokens
+                    };
+                    if (summarySystemPrompt) {
+                        summaryBody.system = summarySystemPrompt;
+                    }
+                    const summaryResponse = await fetchJsonWithRetry({
+                        providerLabel,
+                        url,
+                        options: {
+                            method: 'POST',
+                            headers,
+                            body: JSON.stringify(summaryBody)
+                        },
+                        buildHttpError,
+                        onRetry: () => {},
+                        fetchImpl: providerFetch,
+                        signal: taskContext?.signal
+                    });
+                    const summaryBlocks = Array.isArray(summaryResponse?.content) ? summaryResponse.content : [];
+                    return summaryBlocks
+                        .filter((block) => block?.type === 'text')
+                        .map((block) => block.text || '')
+                        .join('');
+                }
+            });
             const answer = await runAnthropicToolLoop({
                 providerLabel,
                 initialMessages: messages,
-                initialUseTools: agentModeEnabled || anthropicWebSearchEnabled,
+                initialUseTools: agentModeEnabled || anthropicWebSearchEnabled || isLearnModeEnabled(taskContext) || hasAutoSkills(),
                 signal: taskContext?.signal,
                 task: taskContext,
+                compaction: compactionConfig,
+                toolContext: {
+                    selectedText: capturedSelectedText,
+                    agentModeEnabled
+                },
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),
-                buildRequestBody: (currentMessages, useTools) => {
+                onToolRoundAnswer: typeof createToolRoundAnswerHandler === 'function'
+                    ? createToolRoundAnswerHandler(streamedAnswer, traceReporter)
+                    : null,
+                onDiscardStreamedAnswer: streamedAnswer ? () => streamedAnswer.discard() : null,
+                onIntermediateAnswer: (intermediate) => {
+                    traceReporter.sealActiveGroup?.();
+                    const intermediateFinalAnswer = appendAnthropicWebSearchSources(intermediate.answer, intermediate.citations);
+                    const intermediateBlocks = intermediate.assistantBlocks || [];
+                    if (streamedAnswer) {
+                        streamedAnswer.finalize(intermediateFinalAnswer, {
+                            anthropicBlocks: intermediateBlocks,
+                            toolSummary: intermediate.toolSummary,
+                            insertBeforeTurn: intermediate.beforeTurn || null
+                        });
+                        streamedAnswer.reset();
+                    } else {
+                        insertMessageBeforeTurn('assistant', intermediateFinalAnswer, {
+                            autoScrollMode: 'message-top',
+                            autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
+                            autoScrollForce: true
+                        }, {
+                            anthropicBlocks: intermediateBlocks,
+                            toolSummary: intermediate.toolSummary
+                        }, intermediate.beforeTurn || null);
+                    }
+                },
+                buildRequestBody: (currentMessages, useTools, requestOverrides = {}) => {
+                    const effectiveSystemPrompt = requestOverrides.systemPrompt ?? systemPrompt;
+                    const effectiveMaxTokens = requestOverrides.maxOutputTokens ?? maxOutputTokens;
                     const requestBody = {
                         model: selectedModel,
                         messages: currentMessages,
-                        max_tokens: maxOutputTokens
+                        max_tokens: effectiveMaxTokens
                     };
 
-                    if (systemPrompt) {
-                        requestBody.system = systemPrompt;
+                    if (effectiveSystemPrompt) {
+                        requestBody.system = effectiveSystemPrompt;
                     }
 
                     const anthropicThinkingConfig = buildAnthropicThinkingConfig(selectedModel, reasoningValue);
@@ -15857,10 +19847,12 @@ async function createDialog() {
                     }
 
                     if (useTools) {
-                        const tools = getAnthropicToolDefinitions({
-                            includePageTools: agentModeEnabled
-                        });
-                        if (anthropicWebSearchEnabled) {
+                        const tools = getAnthropicToolDefinitions(buildTaskToolOptions(taskContext, {
+                            includePageTools: agentModeEnabled,
+                            includeSkillTools: true
+                        }));
+                        // learn 模式不做網站搜尋，只留軌跡工具。
+                        if (anthropicWebSearchEnabled && !isLearnModeEnabled(taskContext)) {
                             tools.push(buildAnthropicWebSearchTool());
                         }
                         if (tools.length) {
@@ -15930,25 +19922,35 @@ async function createDialog() {
             const finalAnswer = appendAnthropicWebSearchSources(answer.answer, answer.citations);
             const anthropicBlocks = answer.assistantBlocks || [];
             if (streamedAnswer) {
-                streamedAnswer.finalize(finalAnswer, { anthropicBlocks });
+                streamedAnswer.finalize(finalAnswer, { anthropicBlocks, toolSummary: answer.toolSummary });
             } else {
                 appendPersistentMessage('assistant', finalAnswer, {
                     autoScrollMode: 'message-top',
                     autoScrollOffset: ASSISTANT_FINAL_MESSAGE_SCROLL_OFFSET_PX,
                     autoScrollForce: true
-                }, { anthropicBlocks });
+                }, { anthropicBlocks, toolSummary: answer.toolSummary });
             }
             conversationSelectedText = capturedSelectedText;
             traceReporter.reportCompletion(logAgentExecutionCompletion(true, traceReporter.getStats()));
         } catch (error) {
             if (isAskTaskCancellationError(error)) {
+                if (taskContext) {
+                    taskContext.outcome = 'stopped';
+                }
                 if (streamedAnswer) {
                     streamedAnswer.discard();
                 }
+                if (taskContext?.suppressCancelledNotice) {
+                    return;
+                }
+                appendCancelledTurnNotice();
                 if (canUpdateAskTaskUi(taskContext)) {
                     traceReporter.reportCompletion(logAgentExecutionCompletion(false, traceReporter.getStats()));
                 }
                 return;
+            }
+            if (taskContext) {
+                taskContext.outcome = 'error';
             }
             if (!isExpectedNonDisplayableTextError(error)) {
                 console.error('[AskPage] Anthropic API call failed:', error);
@@ -15966,6 +19968,8 @@ async function createDialog() {
 
     async function askAI(question, capturedSelectedText = '', screenshotDataUrl = null, inputImageDataUrls = [], taskContext = null) {
         throwIfAskTaskCancelled(taskContext);
+        // 各 provider 以同步的 hasAutoSkills() 決定是否開啟工具，必須先載入技能才不會漏送 load_skill。
+        await ensureSkillsRuntime();
         const activeConfig = await getActiveProviderConfig();
         throwIfAskTaskCancelled(taskContext);
         if (!activeConfig) {
@@ -15983,11 +19987,27 @@ async function createDialog() {
             getAgentGlowEffectEnabled(),
             getAgentGlowColor()
         ]);
+        if (taskContext) {
+            taskContext.agentModeEnabled = agentModeEnabled;
+        }
         const shouldShowAgentGlow = agentModeEnabled && agentGlowEffectEnabled;
 
         if (shouldShowAgentGlow) {
             showAgentGlowEffect(agentGlowColor);
         }
+
+        // 每個任務都在軌跡上開一段；失敗或中止也要收尾，否則 /learn 會看到永遠 running 的任務。
+        const learnTaskRecord = globalThis.AskPageLearnContext?.beginTask?.(getLearnTraceStore(), {
+            id: taskContext?.id,
+            provider: activeConfig.type,
+            model: activeConfig.activeModel,
+            // learn 任務的 question 是整份提示詞，不能當提問摘要；改用 task.displayedQuestion。
+            // 內嵌編輯入口沒有 displayedQuestion，退回 askAI 的 question 參數（就是使用者原文）。
+            question: isLearnModeEnabled(taskContext) ? '' : (taskContext?.displayedQuestion || question || ''),
+            agentModeEnabled,
+            now: Date.now()
+        });
+        activeLearnTaskId = learnTaskRecord ? learnTaskRecord.id : null;
 
         try {
             if (activeConfig.type === 'openai') {
@@ -16002,6 +20022,11 @@ async function createDialog() {
                 await askGemini(question, capturedSelectedText, screenshotDataUrl, inputImageDataUrls, taskContext);
             }
         } finally {
+            globalThis.AskPageLearnContext?.endTask?.(getLearnTraceStore(), learnTaskRecord?.id, {
+                outcome: taskContext?.cancelRequested ? 'stopped' : (taskContext?.outcome || 'completed'),
+                now: Date.now()
+            });
+            activeLearnTaskId = null;
             if (shouldShowAgentGlow) {
                 hideAgentGlowEffect();
             }

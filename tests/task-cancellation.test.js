@@ -12,8 +12,9 @@ const styleSheet = fs.readFileSync(path.join(rootDir, 'src', 'style.css'), 'utf8
 assert.match(contentScript, /let activeAskTask = null;/);
 assert.match(contentScript, /const controller = new AbortController\(\);/);
 assert.match(contentScript, /function cancelActiveAskTask\(\)/);
-assert.match(contentScript, /button\.classList\.toggle\(ASK_TASK_STOP_BUTTON_CLASS, isRunning\)/);
-assert.match(contentScript, /if \(activeAskTask\) \{[\s\S]*?cancelActiveAskTask\(\);/);
+assert.match(contentScript, /button\.classList\.toggle\(ASK_TASK_STOP_BUTTON_CLASS, isRunningStop\)/);
+assert.match(contentScript, /button\.classList\.toggle\(steerButtonClass, isSteer\)/);
+assert.match(contentScript, /if \(activeAskTask && !input\.value\.trim\(\)\) \{[\s\S]*?cancelActiveAskTask\(\);/);
 assert.match(contentScript, /await askAI\(question, activeSelectedText, screenshotDataUrl, inputImageDataUrls, task\);/);
 assert.match(contentScript, /function finishAskTask\(task\)[\s\S]*?activeAskTask !== task/);
 
@@ -46,8 +47,8 @@ assert.notStrictEqual(stopButtonHandlerStart, -1);
 assert.notStrictEqual(stopButtonHandlerEnd, -1);
 assert.match(
     contentScript.slice(stopButtonHandlerStart, stopButtonHandlerEnd),
-    /if \(activeAskTask\) \{[\s\S]*?cancelActiveAskTask\(\);/,
-    'the STOP button must cancel the active ask task'
+    /if \(activeAskTask && !input\.value\.trim\(\)\) \{[\s\S]*?cancelActiveAskTask\(\);[\s\S]*?\}\s*handleAsk\(\);/,
+    'the STOP button must cancel the active ask task when input is empty and steer via handleAsk when input has text'
 );
 
 const fetchJsonSection = contentScript.slice(
@@ -80,7 +81,7 @@ assert.match(contentScript, /awaitWithAskTaskCancellation\(chrome\.runtime\.send
 assert.match(contentScript, /signal: webSearchContext\.signal/);
 assert.match(styleSheet, /#gemini-qna-btn\.askpage-submit-stop/);
 assert.match(styleSheet, /linear-gradient\(145deg, #ef4444, #b91c1c\)/);
-assert.match(styleSheet, /#gemini-qna-btn \{\n  width: 48px;\n  height: 48px;\n  min-width: 48px;\n  min-height: 48px;\n  padding: 0;/);
+assert.match(styleSheet, /#gemini-qna-btn \{\n  width: 40px;\n  height: 40px;\n  min-width: 40px;\n  min-height: 40px;\n  padding: 0;/);
 assert.match(styleSheet, /#gemini-qna-btn\.askpage-submit-stop \{[\s\S]*?font-size: 0;[\s\S]*?line-height: 0;/);
 assert.match(styleSheet, /#gemini-qna-btn\.askpage-submit-stop::before/);
 assert.match(styleSheet, /#gemini-qna-btn\.askpage-submit-stop::before \{[\s\S]*?width: 16px;[\s\S]*?height: 16px;[\s\S]*?background: #ffffff;/);
