@@ -15976,6 +15976,9 @@ async function createDialog() {
         // 詢問模式只提供技能、網路搜尋與 /learn 的軌跡工具；模型若仍呼叫頁面工具
         // （例如被頁面內容誘導），直接拒絕不執行。
         const isLearnTool = globalThis.AskPageLearnContext?.LEARN_TOOL_NAMES?.includes?.(name) === true;
+        if (isLearnTool !== isLearnModeEnabled(toolContext.task)) {
+            return { id, name, result: createToolResult(false, `目前任務不提供工具 ${name}。`) };
+        }
         if (toolContext.agentModeEnabled === false && name !== 'load_skill' && name !== 'web_search' && !isLearnTool) {
             return {
                 id,
@@ -16174,7 +16177,7 @@ async function createDialog() {
             }))
             : [];
         // 不支援合併工具的模型沿用既有慣例：function tools 優先，省略 google_search。
-        const includeGoogleSearch = googleSearchEnabled && (!functionTools.length || doesGeminiModelSupportCombinedTools(model));
+        const includeGoogleSearch = !includeLearnTools && googleSearchEnabled && (!functionTools.length || doesGeminiModelSupportCombinedTools(model));
         return buildGeminiRequestTools(functionTools, includeGoogleSearch);
     }
 

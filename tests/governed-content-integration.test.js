@@ -80,7 +80,8 @@ vm.runInContext(
 // 這些函式巢狀在 createDialog 內，測試需自行擷取對應片段。
 // 執行路徑從 executeToolCallUngoverned 到 getToolDefinitionsForRequest 為止。
 vm.runInContext(
-    `${section(contentSource, '    async function executeToolCallUngoverned(', '    function getToolDefinitionsForRequest(')}
+    `${section(contentSource, 'function isLearnModeEnabled(', 'async function createSkillFromLearnDraft(')}
+${section(contentSource, '    async function executeToolCallUngoverned(', '    function getToolDefinitionsForRequest(')}
 ${section(contentSource, '    function getToolDefinitionsForRequest(', '    function parseToolArguments(')}
 globalThis.__exports = {
     getToolDefinitionsForRequest,

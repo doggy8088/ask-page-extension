@@ -63,6 +63,7 @@ sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(read('src/lib/tool-policy.js'), sandbox, { filename: 'lib/tool-policy.js' });
 vm.runInContext(read('src/lib/tool-governance.js'), sandbox, { filename: 'lib/tool-governance.js' });
+vm.runInContext(read('src/lib/learn-context.js'), sandbox, { filename: 'lib/learn-context.js' });
 vm.runInContext(read('src/lib/skill-schema.js'), sandbox, { filename: 'lib/skill-schema.js' });
 vm.runInContext(`${contentSource}
 globalThis.__runtime = {
@@ -328,6 +329,15 @@ assert.strictEqual(AskPageToolPolicy.buildToolPolicy('load_skill').requiresExpli
     );
 
     // ---------- 執行：詢問模式拒絕頁面工具，允許 load_skill ----------
+    const learningTools = tools.getGeminiToolDefinitions('gemini-4-neon', false, true, false, true);
+    assert.deepStrictEqual(plain(learningTools).map((tool) => tool.name).sort(), ['inspect_learning_context', 'propose_skill']);
+    for (const agentModeEnabled of [false, true]) {
+        for (const [learnMode, name] of [[true, 'web_search'], [true, 'load_skill'], [true, 'read_page'], [false, 'inspect_learning_context'], [false, 'propose_skill']]) {
+            const result = await tools.executeToolCall({ id: 'unexpected', name }, { agentModeEnabled, task: { learnMode } });
+            assert.strictEqual(result.result.success, false);
+            assert.match(result.result.message, /目前任務/);
+        }
+    }
     const blocked = plain(await tools.executeToolCall({ id: '1', name: 'run_js', args: { code: '1' } }, { agentModeEnabled: false }));
     assert.strictEqual(blocked.result.success, false);
     assert.match(blocked.result.message, /詢問模式不提供工具 run_js/);
