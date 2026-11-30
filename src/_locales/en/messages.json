@@ -210,6 +210,7 @@
     "commandClearHistory": { "message": "Clear question history" },
     "commandSummaryPage": { "message": "Summarize this page" },
     "commandLearnSkills": { "message": "Learn from this session and create a skill" },
+    "learnWaitForTask": { "message": "Wait for the current task to finish, then send /learn." },
     "learnNoTraceMessage": { "message": "No tool trace to learn from yet in this page session. Run a few agent tasks on this page first, then use /learn." },
     "learnDraftCardTitle": { "message": "Skill draft" },
     "learnDraftCardSubtitle": { "message": "Nothing is saved until you confirm" },

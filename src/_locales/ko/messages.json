@@ -210,6 +210,7 @@
     "commandClearHistory": { "message": "질문 기록 지우기" },
     "commandSummaryPage": { "message": "현재 페이지 요약" },
     "commandLearnSkills": { "message": "이 세션에서 학습해 스킬 만들기" },
+    "learnWaitForTask": { "message": "현재 작업이 끝난 후 /learn을 보내세요." },
     "learnNoTraceMessage": { "message": "이 페이지 세션에는 아직 학습할 도구 실행 기록이 없습니다. 먼저 이 페이지에서 에이전트 모드 작업을 몇 개 실행한 뒤 /learn 을 실행하세요." },
     "learnDraftCardTitle": { "message": "스킬 초안" },
     "learnDraftCardSubtitle": { "message": "확인해야만 저장됩니다" },

@@ -10385,7 +10385,7 @@ async function createDialog() {
                 return {
                     question: learnLibrary.buildLearnPrompt(learnStore, {
                         focus: skillArgs || '',
-                        existingSkills: getRuntimeSkills(),
+                        existingSkills: getAutoSkillsForCurrentUrl(),
                         pageUrl: getCurrentPageUrl()
                     }),
                     displayedQuestion: rawQuestion,
@@ -10512,6 +10512,10 @@ async function createDialog() {
 
         if (activeAskTask) {
             const runningTask = activeAskTask;
+            if (splitSkillInvocation(rawQuestion).command === '/learn') {
+                setLocalizedInputImageNotice('learnWaitForTask');
+                return;
+            }
             if (rawQuestion === '/clear') {
                 runningTask.suppressCancelledNotice = true;
                 cancelActiveAskTask();

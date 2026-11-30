@@ -239,6 +239,30 @@ async function ask(question) {
     await ask('下一個一般提問');
     assert.strictEqual(captures, 1);
 
+    const notices = [];
+    sandbox.setLocalizedInputImageNotice = (key) => notices.push(key);
+    vm.runInContext('activeAskTask = { steerBuffer: { enqueue() { throw new Error("unexpected steer"); } } };', sandbox);
+    await ask('/learn summarize');
+    assert.deepStrictEqual(notices, ['learnWaitForTask']);
+    assert.strictEqual(sandbox.input.value, '/learn summarize');
+    assert.deepStrictEqual(askCalls, []);
+    vm.runInContext('activeAskTask = null;', sandbox);
+
+    let visibleSkills;
+    sandbox.getLearnTraceStore = () => ({});
+    sandbox.AskPageLearnContext = {
+        summarizeStore: () => ({ taskCount: 1, eventCount: 1 }),
+        buildLearnPrompt(store, options) {
+            visibleSkills = options.existingSkills.map((skill) => skill.name);
+            return 'Learn prompt';
+        }
+    };
+    await setStorage({ ASKPAGE_SKILLS: [...skillRecords, {
+        ...skillRecords[0], name: 'other-site', command: '/other', askpage: { urlPrefix: 'https://other.example/' }
+    }] });
+    await ask('/learn');
+    assert.deepStrictEqual(Array.from(visibleSkills), ['translate']);
+
     // ---------- 語系 ----------
     const removedKeys = ['builtInCommandCopyText', 'commandScreenshot', 'commandAgent', 'enableScreenshot', 'disableScreenshot', 'switchToInquiryMode', 'switchToAgentMode'];
     for (const locale of locales) {

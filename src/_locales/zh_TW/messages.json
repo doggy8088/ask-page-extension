@@ -210,6 +210,7 @@
     "commandClearHistory": { "message": "清除提問歷史紀錄" },
     "commandSummaryPage": { "message": "總結本頁內容" },
     "commandLearnSkills": { "message": "從本次工作階段學習並建立技能" },
+    "learnWaitForTask": { "message": "請等目前任務結束後，再送出 /learn。" },
     "learnNoTraceMessage": { "message": "這個頁面工作階段還沒有可學習的工具軌跡。先在這個頁面用代理模式完成一些任務，再執行 /learn。" },
     "learnDraftCardTitle": { "message": "技能草稿" },
     "learnDraftCardSubtitle": { "message": "確認後才會寫入技能管理" },

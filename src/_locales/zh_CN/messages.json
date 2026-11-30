@@ -210,6 +210,7 @@
     "commandClearHistory": { "message": "清除提问历史记录" },
     "commandSummaryPage": { "message": "总结本页内容" },
     "commandLearnSkills": { "message": "从本次会话学习并创建技能" },
+    "learnWaitForTask": { "message": "请等当前任务结束后，再发送 /learn。" },
     "learnNoTraceMessage": { "message": "这个页面会话还没有可供学习的工具轨迹。先在这个页面用代理模式完成一些任务，再运行 /learn。" },
     "learnDraftCardTitle": { "message": "技能草稿" },
     "learnDraftCardSubtitle": { "message": "确认后才会写入技能管理" },

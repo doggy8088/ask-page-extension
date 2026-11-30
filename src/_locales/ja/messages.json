@@ -210,6 +210,7 @@
     "commandClearHistory": { "message": "質問履歴を消去" },
     "commandSummaryPage": { "message": "このページを要約" },
     "commandLearnSkills": { "message": "このセッションから学習してスキルを作成" },
+    "learnWaitForTask": { "message": "現在のタスクが完了してから /learn を送信してください。" },
     "learnNoTraceMessage": { "message": "このページセッションにはまだ学習できるツール実行履歴がありません。まずこのページでエージェントモードのタスクをいくつか実行してから /learn を実行してください。" },
     "learnDraftCardTitle": { "message": "スキルの下書き" },
     "learnDraftCardSubtitle": { "message": "確認するまで保存されません" },
