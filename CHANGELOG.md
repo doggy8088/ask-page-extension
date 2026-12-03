@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增 / 改進
+
+- **Ollama Cloud 內建模型新增 `glm-5.4`**：設定頁的 Ollama Cloud 精選模型清單在 `deepseek-v4-pro` 之後、`mimo-v2.6-pro` 之前新增 Z.ai 的 `glm-5.4`，內建清單由 10 個增加為 11 個。新增 Ollama Cloud 提供者時預設勾選的第一項維持 `deepseek-v4.1-flash:1017`，既有已儲存的提供者設定不受影響。模型頁標示 1M token 上下文並註明 thinking 一律開啟、未提供可切換等級，因此不加入推理強度控制，request 不送出 `reasoning_effort`；`src/lib/context-compaction.js` 同步記錄其 1M（`1000000`）上下文視窗。
+
 ## [1.0.0] - 2026-11-30
 
 ### 新增 / 改進（v1.0.0）

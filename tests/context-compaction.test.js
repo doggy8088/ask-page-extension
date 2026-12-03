@@ -125,6 +125,8 @@ globalThis.__compactionContentExports = {
     // ai-cost-litellm 實測特殊值
     assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'glm-5.3').contextWindow, 1048568);
     assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'glm-5.2').contextWindow, 1000000);
+    assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'glm-5.4').contextWindow, 1000000);
+    assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'glm-5.4:cloud').contextWindow, 1000000);
     assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'minimax-m2.7').contextWindow, 196608);
     assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'gemma4:31b').contextWindow, 262144);
     assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'clef:cloud').contextWindow, 65529);

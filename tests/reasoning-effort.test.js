@@ -342,6 +342,10 @@ assert.deepStrictEqual(capabilityOptions('ollama-cloud', 'glm-5.2'), ['none', 'h
 assert.deepStrictEqual(capabilityOptions('ollama-cloud', 'glm-5.2:cloud'), ['none', 'high', 'max']);
 assert.strictEqual(getReasoningCapability('ollama', 'glm-5.2'), null);
 
+// Ollama Cloud GLM-5.4 always thinks and exposes no switchable level, so it must stay capability-free.
+assert.strictEqual(getReasoningCapability('ollama-cloud', 'glm-5.4'), null);
+assert.strictEqual(getReasoningCapability('ollama-cloud', 'glm-5.4:cloud'), null);
+
 // Ollama Cloud Kimi K2.7 Code supports all five OpenAI-compatible effort values.
 assert.deepStrictEqual(Array.from(OLLAMA_CLOUD_KIMI_K2_7_CODE_REASONING_CAPABILITY.options), [
     'none',
