@@ -115,6 +115,43 @@ assert.match(contentSource, /dialog\.addEventListener\('mouseenter', \(\) => \{\
 // 按下指示器不搶焦點，鍵盤輸入維持在網頁
 assert.match(contentSource, /agentMini\.addEventListener\('mousedown', \(event\) => event\.preventDefault\(\)\);/);
 
+// 縮小時 Esc／Ctrl+L 交還給網頁：圓鈕有焦點時，按鍵隔離層也不可攔下
+{
+    const sandbox = {
+        host: { isConnected: true },
+        overlay: { id: 'overlay' },
+        agentMini: { id: 'agent-mini' },
+        minimized: true,
+        isDialogMinimized: () => sandbox.minimized,
+        shadowRoot: null
+    };
+    sandbox.shadowRoot = { activeElement: sandbox.agentMini };
+    vm.createContext(sandbox);
+    vm.runInContext(`${section(contentSource, '    function isClearShortcutEvent(e) {', '    const clearShortcutListener = (e) => {')}
+${section(contentSource, '    const resolveDialogKeyTarget = (event) => {', '    dialogKeyIsolation?.setTargetResolver(resolveDialogKeyTarget);')}
+globalThis.resolveDialogKeyTarget = resolveDialogKeyTarget;`, sandbox, { filename: 'content.js#key-resolver' });
+    const resolveKey = (init) => sandbox.resolveDialogKeyTarget({ target: sandbox.host, ...init });
+
+    assert.strictEqual(resolveKey({ key: 'Escape' }), null, '縮小且圓鈕有焦點：Esc 交給網頁');
+    assert.strictEqual(resolveKey({ key: 'l', ctrlKey: true }), null, '縮小且圓鈕有焦點：Ctrl+L 交給網頁');
+    assert.strictEqual(resolveKey({ key: 'Enter' }), sandbox.agentMini, 'Enter 仍轉送給圓鈕，維持鍵盤還原');
+    sandbox.minimized = false;
+    sandbox.shadowRoot.activeElement = null;
+    assert.strictEqual(resolveKey({ key: 'Escape' }), sandbox.overlay, '未縮小時維持原本的攔截行為');
+    assert.strictEqual(resolveKey({ key: 'Escape', target: {} }), null, '事件不是來自對話框時不攔截');
+}
+
+// 拖曳放開時依目前視窗重新夾回邊界再儲存
+const endDragSource = section(contentSource, '    function endAgentMiniDrag() {', "    agentMini.addEventListener('pointerdown'");
+assert.ok(
+    endDragSource.indexOf('clampAgentMiniPosition(') >= 0
+        && endDragSource.indexOf('clampAgentMiniPosition(') < endDragSource.indexOf('setValue(AGENT_MINI_POSITION_STORAGE'),
+    '先夾回視窗內再寫入 storage'
+);
+
+// quirks mode 由 body 回報視窗尺寸
+assert.match(contentSource, /document\.compatMode === 'BackCompat' \? document\.body : document\.documentElement/);
+
 const styleSource = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'style.css'), 'utf8');
 assert.match(styleSource, /#gemini-qna-overlay\[data-askpage-minimized="true"\] \{\s*display: none !important;/);
 assert.match(styleSource, /#askpage-agent-mini \{[^}]*pointer-events: auto;/, '指示器要自行恢復可點擊');

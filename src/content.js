@@ -9046,12 +9046,13 @@ async function createDialog() {
         return overlay.dataset.askpageMinimized === 'true';
     }
 
-    // clientWidth／clientHeight 不含傳統捲軸，指示器才不會被捲軸蓋住；quirks mode 的 clientHeight 可能是整頁高度，所以取較小值。
+    // clientWidth／clientHeight 不含傳統捲軸，指示器才不會被捲軸蓋住。
+    // 標準模式由 documentElement、quirks mode（沒有 doctype）由 body 回報視窗尺寸；quirks mode 的 documentElement 是內容高度。
     function getAgentMiniViewport() {
-        const root = document.documentElement;
+        const viewportElement = document.compatMode === 'BackCompat' ? document.body : document.documentElement;
         return {
-            width: Math.min(window.innerWidth, root?.clientWidth || window.innerWidth),
-            height: Math.min(window.innerHeight, root?.clientHeight || window.innerHeight)
+            width: Math.min(window.innerWidth, viewportElement?.clientWidth || window.innerWidth),
+            height: Math.min(window.innerHeight, viewportElement?.clientHeight || window.innerHeight)
         };
     }
 
@@ -9138,6 +9139,14 @@ async function createDialog() {
         if (!dragState.dragging || !agentMiniPosition) {
             return;
         }
+
+        // 拖曳期間 resize 不會重新定位；放開時依目前視窗再夾一次，避免圓鈕留在視窗外並記住無效的位置。
+        setAgentMiniPosition(clampAgentMiniPosition(
+            agentMiniPosition.left,
+            agentMiniPosition.top,
+            getAgentMiniViewport(),
+            getAgentMiniSize()
+        ));
 
         // 拖曳後瀏覽器仍會送出 click；在同一輪事件中略過還原，下一輪自動清除，避免沒有 click 時吞掉下一次點擊。
         didDragAgentMini = true;
@@ -9623,6 +9632,10 @@ async function createDialog() {
     const dialogKeyIsolation = globalThis.AskPageDialogKeyIsolation;
     const resolveDialogKeyTarget = (event) => {
         if (!host.isConnected || event.target !== host) {
+            return null;
+        }
+        // 縮成圓鈕時即使圓鈕有焦點，Esc 與 Ctrl+L 也交還給網頁，不轉送進對話框。
+        if (isDialogMinimized() && (event.key === 'Escape' || isClearShortcutEvent(event))) {
             return null;
         }
         return shadowRoot.activeElement || overlay;
