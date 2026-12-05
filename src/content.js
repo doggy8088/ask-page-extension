@@ -201,7 +201,10 @@ const DIALOG_HOST_ISOLATION_STYLES = [
     ['height', 'auto'],
     ['overflow', 'visible'],
     ['direction', 'ltr'],
-    ['color-scheme', 'dark']
+    ['color-scheme', 'dark'],
+    // host 蓋滿整個視窗：對話框縮成代理執行中指示器時，host 本身不可攔下網頁的點擊。
+    // overlay 以 all: initial 重設回 auto，指示器也自行設為 auto，兩者仍可互動。
+    ['pointer-events', 'none']
 ];
 
 function createAskTaskCancellationError() {
@@ -1721,6 +1724,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     if (request.action === 'toggle-dialog') {
         console.log('[AskPage] Processing toggle-dialog command');
+
+        // 對話框縮成代理執行中指示器時，點擊擴充功能圖示或快捷鍵是要叫回對話框，不是關閉。
+        if (activeDialogState?.restoreMinimized?.()) {
+            sendResponse({ success: true, dialogVisible: true });
+            return;
+        }
 
         if (isDialogVisible) {
             console.log('[AskPage] Dialog is visible, removing it');
@@ -3843,6 +3852,20 @@ function hideAgentGlowEffect() {
 /* --------------------------------------------------
     截圖功能
 -------------------------------------------------- */
+// 截圖前暫時隱藏代理執行中指示器，回傳還原用的函式。
+function hideAgentMiniForScreenshot() {
+    const agentMini = getActiveDialogElementById(AGENT_MINI_ID);
+    if (!agentMini) {
+        return () => {};
+    }
+
+    const previousVisibility = agentMini.style.visibility;
+    agentMini.style.visibility = 'hidden';
+    return () => {
+        agentMini.style.visibility = previousVisibility;
+    };
+}
+
 async function captureViewportScreenshot(signal = null) {
     console.log('[AskPage] ===== SCREENSHOT CAPTURE STARTED =====');
     console.log('[AskPage] Starting viewport screenshot capture');
@@ -3858,6 +3881,8 @@ async function captureViewportScreenshot(signal = null) {
             overlay.style.display = 'none';
         }
     }
+    // 代理執行中指示器也不可出現在截圖裡。
+    const restoreAgentMini = hideAgentMiniForScreenshot();
 
     try {
         // 給瀏覽器一點時間來隱藏對話框
@@ -3903,6 +3928,7 @@ async function captureViewportScreenshot(signal = null) {
             console.log('[AskPage] Restoring dialog visibility after screenshot');
             overlay.style.display = '';
         }
+        restoreAgentMini();
     }
 }
 
@@ -3974,6 +4000,7 @@ async function captureAnnotatedViewportScreenshot() {
     if (dialogOverlay) {
         dialogOverlay.style.display = 'none';
     }
+    const restoreAgentMini = hideAgentMiniForScreenshot();
 
     return await new Promise((resolve) => {
         const overlay = document.createElement('div');
@@ -4118,6 +4145,7 @@ async function captureAnnotatedViewportScreenshot() {
             if (dialogOverlay) {
                 dialogOverlay.style.display = previousDialogDisplay;
             }
+            restoreAgentMini();
             if (activeScreenAnnotationCancel === cancelAnnotation) {
                 activeScreenAnnotationCancel = null;
             }
@@ -9089,6 +9117,23 @@ async function createDialog() {
         });
     }
 
+    // 縮小屬於哪個代理任務：被取消的舊任務稍晚才結束時，不可還原新任務縮小的對話框。
+    let agentMiniTaskId = null;
+
+    function minimizeDialogForAgentTask(task) {
+        agentMiniTaskId = task.id;
+        minimizeDialog();
+    }
+
+    // 任務結束（完成、出錯或停止）時自動還原，讓使用者直接看到結果；不搶走網頁上的輸入焦點。
+    function restoreDialogAfterAgentTask(task) {
+        if (agentMiniTaskId !== task.id) {
+            return;
+        }
+        agentMiniTaskId = null;
+        restoreMinimizedDialog();
+    }
+
     agentMini.addEventListener('pointerdown', (event) => {
         if (event.button !== 0 || !agentMiniPosition) {
             return;
@@ -9621,7 +9666,8 @@ async function createDialog() {
         }
     });
     const escapeKeyListener = (e) => {
-        if (e.key !== 'Escape') {
+        // 縮成指示器時鍵盤屬於網頁，Esc 不可關閉對話框。
+        if (e.key !== 'Escape' || isDialogMinimized()) {
             return;
         }
 
@@ -9685,7 +9731,7 @@ async function createDialog() {
     }
 
     const clearShortcutListener = (e) => {
-        if (!host.isConnected || e.repeat || !isClearShortcutEvent(e)) {
+        if (!host.isConnected || isDialogMinimized() || e.repeat || !isClearShortcutEvent(e)) {
             return;
         }
 
@@ -10802,6 +10848,10 @@ async function createDialog() {
                     markTodoPanelAdjustingForSteer(runningTask);
                 }
                 resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
+                // 追加指示不會再進入 askAI；代理模式下同樣在送出後縮成執行中指示器。
+                if (runningTask.agentModeEnabled) {
+                    minimizeDialogForAgentTask(runningTask);
+                }
                 return;
             }
 
@@ -20216,6 +20266,11 @@ async function createDialog() {
             taskContext.agentModeEnabled = agentModeEnabled;
         }
         const shouldShowAgentGlow = agentModeEnabled && agentGlowEffectEnabled;
+        // 代理模式送出後，對話框縮成右下角的執行中指示器，讓使用者看得到代理正在操作的網頁。
+        const shouldMinimizeForAgent = agentModeEnabled && Boolean(taskContext);
+        if (shouldMinimizeForAgent) {
+            minimizeDialogForAgentTask(taskContext);
+        }
 
         if (shouldShowAgentGlow) {
             showAgentGlowEffect(agentGlowColor);
@@ -20254,6 +20309,9 @@ async function createDialog() {
             activeLearnTaskId = null;
             if (shouldShowAgentGlow) {
                 hideAgentGlowEffect();
+            }
+            if (shouldMinimizeForAgent) {
+                restoreDialogAfterAgentTask(taskContext);
             }
         }
     }
