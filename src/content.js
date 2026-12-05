@@ -144,6 +144,7 @@ const OPENAI_STYLE_MODEL_MAX_OUTPUT_TOKENS = {
 const DIALOG_HOST_ID = 'askpage-dialog-host';
 const DIALOG_OVERLAY_ID = 'gemini-qna-overlay';
 const DIALOG_MESSAGES_ID = 'gemini-qna-messages';
+const AGENT_MINI_DEFAULT_MARGIN = 24;
 const DIALOG_STYLESHEET_PATH = 'style.css';
 const KATEX_STYLESHEET_PATH = 'lib/katex/katex.min.css';
 const LATEX_RENDER_DELIMITERS = [
@@ -1649,6 +1650,36 @@ function computeIntelliBoxPlacement({ anchorTop, anchorBottom, viewportHeight, c
     }
     const height = Math.min(naturalHeight, spaceAbove);
     return { placement: 'above', top: anchorTop - INTELLI_BOX_GAP - height, maxHeight: height };
+}
+
+// 代理執行中指示器的位置：記憶的位置完整落在視窗內才沿用，否則回到右下角的預設位置。
+function getAgentMiniDefaultPosition(viewport, size) {
+    return {
+        left: Math.max(0, viewport.width - size.width - AGENT_MINI_DEFAULT_MARGIN),
+        top: Math.max(0, viewport.height - size.height - AGENT_MINI_DEFAULT_MARGIN)
+    };
+}
+
+function resolveAgentMiniPosition(saved, viewport, size) {
+    const left = saved?.left;
+    const top = saved?.top;
+    const fitsViewport = Number.isFinite(left)
+        && Number.isFinite(top)
+        && left >= 0
+        && top >= 0
+        && left + size.width <= viewport.width
+        && top + size.height <= viewport.height;
+    return fitsViewport
+        ? { left, top, isDefault: false }
+        : { ...getAgentMiniDefaultPosition(viewport, size), isDefault: true };
+}
+
+// 拖曳時把指示器限制在視窗內，放開後記憶的位置才能在下次直接沿用。
+function clampAgentMiniPosition(left, top, viewport, size) {
+    return {
+        left: Math.min(Math.max(left, 0), Math.max(0, viewport.width - size.width)),
+        top: Math.min(Math.max(top, 0), Math.max(0, viewport.height - size.height))
+    };
 }
 
 function closeActiveDialog() {
