@@ -3537,3 +3537,131 @@
     animation: none;
   }
 }
+
+/* 代理執行中指示器：代理模式送出提示詞後，對話框縮成右下角可拖曳的小圓鈕，點擊即可還原 */
+#gemini-qna-overlay[data-askpage-minimized="true"] {
+  display: none !important;
+}
+
+#askpage-agent-mini {
+  all: initial;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 30% 18%, rgba(22, 135, 255, 0.34), transparent 58%),
+    linear-gradient(145deg, #0b1828, #020612 78%);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.3),
+    0 0 0 1px rgba(150, 185, 226, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color-scheme: dark;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+#askpage-agent-mini[hidden] {
+  display: none;
+}
+
+/* 藍青色光弧：以 mask 挖空成 3px 的環，只旋轉 transform，主執行緒忙碌時也能順暢轉動 */
+#askpage-agent-mini::before {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  content: '';
+  background: conic-gradient(
+    transparent 0 40%,
+    rgba(22, 135, 255, 0.15) 55%,
+    var(--askpage-blue) 82%,
+    var(--askpage-cyan) 96%,
+    #ffffff 100%
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+  pointer-events: none;
+  animation: askpageAgentMiniSpin 1.25s linear infinite;
+}
+
+#askpage-agent-mini img {
+  display: block;
+  width: 34px;
+  height: 34px;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  animation: askpageAgentMiniBreathe 2.4s ease-in-out infinite;
+}
+
+#askpage-agent-mini:hover {
+  transform: translateY(-2px) scale(1.04);
+}
+
+#askpage-agent-mini:active {
+  transform: scale(0.96);
+  transition-duration: 0.08s;
+}
+
+#askpage-agent-mini[data-askpage-dragging="true"] {
+  cursor: grabbing;
+  transform: scale(1.06);
+  box-shadow:
+    0 18px 40px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(150, 185, 226, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: none;
+}
+
+#askpage-agent-mini:focus-visible {
+  outline: 2px solid var(--askpage-cyan);
+  outline-offset: 3px;
+}
+
+@keyframes askpageAgentMiniSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes askpageAgentMiniBreathe {
+  0%,
+  100% {
+    opacity: 0.9;
+    transform: scale(0.94);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+/* 減少動態效果：光弧放慢但不停止，仍看得出正在執行；標誌不再呼吸縮放 */
+@media (prefers-reduced-motion: reduce) {
+  #askpage-agent-mini {
+    transition: none;
+  }
+
+  #askpage-agent-mini::before {
+    animation-duration: 4s;
+  }
+
+  #askpage-agent-mini img {
+    animation: none;
+  }
+}
