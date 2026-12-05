@@ -152,6 +152,28 @@ assert.ok(
 // quirks mode 由 body 回報視窗尺寸
 assert.match(contentSource, /document\.compatMode === 'BackCompat' \? document\.body : document\.documentElement/);
 
+// 重疊的截圖：全部結束後才恢復指示器
+{
+    const agentMini = { style: { visibility: '' } };
+    const sandbox = { AGENT_MINI_ID: 'askpage-agent-mini', getActiveDialogElementById: () => sandbox.mini, mini: agentMini };
+    vm.createContext(sandbox);
+    vm.runInContext(`${section(contentSource, 'let agentMiniScreenshotHideCount = 0;', 'async function captureViewportScreenshot(')}
+globalThis.hideAgentMiniForScreenshot = hideAgentMiniForScreenshot;`, sandbox, { filename: 'content.js#agent-mini-screenshot' });
+
+    const restoreFirst = sandbox.hideAgentMiniForScreenshot();
+    const restoreSecond = sandbox.hideAgentMiniForScreenshot();
+    assert.strictEqual(agentMini.style.visibility, 'hidden');
+    restoreFirst();
+    assert.strictEqual(agentMini.style.visibility, 'hidden', '另一張截圖還在進行，維持隱藏');
+    restoreFirst();
+    assert.strictEqual(agentMini.style.visibility, 'hidden', '同一個還原函式重複呼叫不可提早恢復');
+    restoreSecond();
+    assert.strictEqual(agentMini.style.visibility, '', '全部截圖結束後恢復顯示');
+
+    sandbox.mini = null;
+    sandbox.hideAgentMiniForScreenshot()();
+}
+
 const styleSource = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'style.css'), 'utf8');
 assert.match(styleSource, /#gemini-qna-overlay\[data-askpage-minimized="true"\] \{\s*display: none !important;/);
 assert.match(styleSource, /#askpage-agent-mini \{[^}]*pointer-events: auto;/, '指示器要自行恢復可點擊');

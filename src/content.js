@@ -3875,16 +3875,26 @@ function hideAgentGlowEffect() {
     截圖功能
 -------------------------------------------------- */
 // 截圖前暫時隱藏代理執行中指示器，回傳還原用的函式。
+// 以計數器處理重疊的截圖：記住「上一次的 visibility」會在後結束的截圖把 hidden 寫回去，讓指示器一直隱藏。
+let agentMiniScreenshotHideCount = 0;
 function hideAgentMiniForScreenshot() {
     const agentMini = getActiveDialogElementById(AGENT_MINI_ID);
     if (!agentMini) {
         return () => {};
     }
 
-    const previousVisibility = agentMini.style.visibility;
+    agentMiniScreenshotHideCount += 1;
     agentMini.style.visibility = 'hidden';
+    let restored = false;
     return () => {
-        agentMini.style.visibility = previousVisibility;
+        if (restored) {
+            return;
+        }
+        restored = true;
+        agentMiniScreenshotHideCount = Math.max(0, agentMiniScreenshotHideCount - 1);
+        if (agentMiniScreenshotHideCount === 0) {
+            agentMini.style.visibility = '';
+        }
     };
 }
 
