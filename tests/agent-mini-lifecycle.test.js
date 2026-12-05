@@ -74,6 +74,15 @@ const screenshotSource = section(contentSource, 'async function captureViewportS
 assert.ok(screenshotSource.includes('const restoreAgentMini = hideAgentMiniForScreenshot();'));
 assert.match(screenshotSource, /finally \{[\s\S]*restoreAgentMini\(\);/, '截圖後一定恢復指示器');
 
+// 自動還原時焦點留在網頁：滑鼠移進對話框之前不可淡化，否則使用者看不到結果
+const restoreSource = section(contentSource, '    function restoreMinimizedDialog(', '    function endAgentMiniDrag(');
+assert.match(restoreSource, /if \(focusInput\) \{\s*input\.focus\(\);\s*\} else \{\s*keepDialogOpaqueUntilHover = true;/);
+assert.match(contentSource, /function shouldKeepDialogVisible\(\) \{[\s\S]*?\|\| keepDialogOpaqueUntilHover/);
+assert.match(contentSource, /dialog\.addEventListener\('mouseenter', \(\) => \{\s*isPointerInsideDialog = true;\s*keepDialogOpaqueUntilHover = false;/);
+
+// 按下指示器不搶焦點，鍵盤輸入維持在網頁
+assert.match(contentSource, /agentMini\.addEventListener\('mousedown', \(event\) => event\.preventDefault\(\)\);/);
+
 const styleSource = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'style.css'), 'utf8');
 assert.match(styleSource, /#gemini-qna-overlay\[data-askpage-minimized="true"\] \{\s*display: none !important;/);
 assert.match(styleSource, /#askpage-agent-mini \{[^}]*pointer-events: auto;/, '指示器要自行恢復可點擊');

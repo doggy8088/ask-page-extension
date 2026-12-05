@@ -8839,6 +8839,8 @@ async function createDialog() {
     let dragState = null;
     let didDragDialog = false;
     let dialogDimTimer = 0;
+    // 代理任務結束自動還原時焦點留在網頁，對話框會因為沒有焦點而淡化；在滑鼠移進對話框之前維持不透明，使用者才看得到結果。
+    let keepDialogOpaqueUntilHover = false;
     let promptHistory = [];
     let historyIndex = 0;
     let promptDraft = '';
@@ -8907,6 +8909,7 @@ async function createDialog() {
     function shouldKeepDialogVisible() {
         const activeElement = shadowRoot.activeElement;
         return Boolean(dragState)
+            || keepDialogOpaqueUntilHover
             || Boolean(activeAskTask)
             || (activeElement && (dialog.contains(activeElement) || intelliBox.contains(activeElement)));
     }
@@ -9021,8 +9024,13 @@ async function createDialog() {
         return overlay.dataset.askpageMinimized === 'true';
     }
 
+    // clientWidth／clientHeight 不含傳統捲軸，指示器才不會被捲軸蓋住；quirks mode 的 clientHeight 可能是整頁高度，所以取較小值。
     function getAgentMiniViewport() {
-        return { width: window.innerWidth, height: window.innerHeight };
+        const root = document.documentElement;
+        return {
+            width: Math.min(window.innerWidth, root?.clientWidth || window.innerWidth),
+            height: Math.min(window.innerHeight, root?.clientHeight || window.innerHeight)
+        };
     }
 
     function getAgentMiniSize() {
@@ -9087,7 +9095,10 @@ async function createDialog() {
         scrollMessagesToBottom(messagesEl, { force: true });
         if (focusInput) {
             input.focus();
+        } else {
+            keepDialogOpaqueUntilHover = true;
         }
+        setDialogDimmed(false);
         return true;
     }
 
@@ -9172,6 +9183,8 @@ async function createDialog() {
         ));
         event.preventDefault();
     });
+    // 按下指示器不搶焦點，鍵盤輸入維持在網頁；鍵盤使用者仍可用 Tab 聚焦後按 Enter 還原。
+    agentMini.addEventListener('mousedown', (event) => event.preventDefault());
     agentMini.addEventListener('pointerup', endAgentMiniDrag);
     agentMini.addEventListener('pointercancel', endAgentMiniDrag);
     agentMini.addEventListener('lostpointercapture', endAgentMiniDrag);
@@ -9254,6 +9267,7 @@ async function createDialog() {
     });
     dialog.addEventListener('mouseenter', () => {
         isPointerInsideDialog = true;
+        keepDialogOpaqueUntilHover = false;
         setDialogDimmed(false);
     });
     dialog.addEventListener('mouseleave', () => {
