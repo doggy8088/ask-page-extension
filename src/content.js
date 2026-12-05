@@ -3876,7 +3876,9 @@ function hideAgentGlowEffect() {
 -------------------------------------------------- */
 // 截圖前暫時隱藏代理執行中指示器，回傳還原用的函式。
 // 以計數器處理重疊的截圖：記住「上一次的 visibility」會在後結束的截圖把 hidden 寫回去，讓指示器一直隱藏。
+// 截圖期間可能關閉再重開對話框，所以記下所有被隱藏的指示器，最後一張截圖結束時一併還原。
 let agentMiniScreenshotHideCount = 0;
+const agentMinisHiddenForScreenshot = new Set();
 function hideAgentMiniForScreenshot() {
     const agentMini = getActiveDialogElementById(AGENT_MINI_ID);
     if (!agentMini) {
@@ -3884,6 +3886,7 @@ function hideAgentMiniForScreenshot() {
     }
 
     agentMiniScreenshotHideCount += 1;
+    agentMinisHiddenForScreenshot.add(agentMini);
     agentMini.style.visibility = 'hidden';
     let restored = false;
     return () => {
@@ -3893,7 +3896,10 @@ function hideAgentMiniForScreenshot() {
         restored = true;
         agentMiniScreenshotHideCount = Math.max(0, agentMiniScreenshotHideCount - 1);
         if (agentMiniScreenshotHideCount === 0) {
-            agentMini.style.visibility = '';
+            agentMinisHiddenForScreenshot.forEach((hiddenAgentMini) => {
+                hiddenAgentMini.style.visibility = '';
+            });
+            agentMinisHiddenForScreenshot.clear();
         }
     };
 }

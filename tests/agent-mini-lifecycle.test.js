@@ -170,6 +170,19 @@ globalThis.hideAgentMiniForScreenshot = hideAgentMiniForScreenshot;`, sandbox, {
     restoreSecond();
     assert.strictEqual(agentMini.style.visibility, '', '全部截圖結束後恢復顯示');
 
+    // 截圖 A 進行中關閉再重開對話框，新對話框的截圖 B 先結束、A 後結束：兩個指示器都要恢復
+    const oldMini = { style: { visibility: '' } };
+    const newMini = { style: { visibility: '' } };
+    sandbox.mini = oldMini;
+    const restoreA = sandbox.hideAgentMiniForScreenshot();
+    sandbox.mini = newMini;
+    const restoreB = sandbox.hideAgentMiniForScreenshot();
+    restoreB();
+    assert.strictEqual(newMini.style.visibility, 'hidden', 'A 還在進行，維持隱藏');
+    restoreA();
+    assert.strictEqual(newMini.style.visibility, '', '最後一張截圖結束時，目前的指示器也要恢復');
+    assert.strictEqual(oldMini.style.visibility, '');
+
     sandbox.mini = null;
     sandbox.hideAgentMiniForScreenshot()();
 }
