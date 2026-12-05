@@ -170,6 +170,7 @@
     "loading": { "message": "載入中" },
     "askPage": { "message": "頁問" },
     "dragTitleBar": { "message": "拖曳標題列可移動對話框" },
+    "agentMiniLabel": { "message": "頁問代理執行中：點擊展開對話框，按住可拖曳移動" },
     "openPreferences": { "message": "開啟選項" },
     "clearConversation": { "message": "清除" },
     "clearConversationTitle": { "message": "清除目前對話（保留提問紀錄）" },

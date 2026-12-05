@@ -170,6 +170,7 @@
     "loading": { "message": "Loading" },
     "askPage": { "message": "AskPage" },
     "dragTitleBar": { "message": "Drag the title bar to move the dialog" },
+    "agentMiniLabel": { "message": "AskPage agent is running: click to open the dialog, or drag to move" },
     "openPreferences": { "message": "Open preferences" },
     "clearConversation": { "message": "Clear" },
     "clearConversationTitle": { "message": "Clear the current conversation (keeps question history)" },

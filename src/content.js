@@ -20,6 +20,8 @@ let activeAskTask = null;
 let askTaskSequence = 0;
 let dialogStylesTextPromise = null;
 let lastDialogPosition = null;
+// 代理執行中指示器最後記憶的位置（left/top，單位 px）；undefined 表示尚未從 storage 載入。
+let agentMiniSavedPosition;
 const MAX_INPUT_VISIBLE_LINES = 5;
 const MAX_INPUT_CONTEXT_IMAGES = 4;
 const MAX_INPUT_CONTEXT_IMAGE_FILE_BYTES = 10 * 1024 * 1024;
@@ -144,6 +146,10 @@ const OPENAI_STYLE_MODEL_MAX_OUTPUT_TOKENS = {
 const DIALOG_HOST_ID = 'askpage-dialog-host';
 const DIALOG_OVERLAY_ID = 'gemini-qna-overlay';
 const DIALOG_MESSAGES_ID = 'gemini-qna-messages';
+const AGENT_MINI_ID = 'askpage-agent-mini';
+const AGENT_MINI_POSITION_STORAGE = 'ASKPAGE_AGENT_MINI_POSITION';
+const AGENT_MINI_DEFAULT_MARGIN = 24;
+const AGENT_MINI_DRAG_THRESHOLD = 4;
 const DIALOG_STYLESHEET_PATH = 'style.css';
 const KATEX_STYLESHEET_PATH = 'lib/katex/katex.min.css';
 const LATEX_RENDER_DELIMITERS = [
@@ -195,7 +201,10 @@ const DIALOG_HOST_ISOLATION_STYLES = [
     ['height', 'auto'],
     ['overflow', 'visible'],
     ['direction', 'ltr'],
-    ['color-scheme', 'dark']
+    ['color-scheme', 'dark'],
+    // host 蓋滿整個視窗：對話框縮成代理執行中指示器時，host 本身不可攔下網頁的點擊。
+    // overlay 以 all: initial 重設回 auto，指示器也自行設為 auto，兩者仍可互動。
+    ['pointer-events', 'none']
 ];
 
 function createAskTaskCancellationError() {
@@ -1651,6 +1660,58 @@ function computeIntelliBoxPlacement({ anchorTop, anchorBottom, viewportHeight, c
     return { placement: 'above', top: anchorTop - INTELLI_BOX_GAP - height, maxHeight: height };
 }
 
+// 代理執行中指示器的位置：記憶的位置完整落在視窗內才沿用，否則回到右下角的預設位置。
+function getAgentMiniDefaultPosition(viewport, size) {
+    return {
+        left: Math.max(0, viewport.width - size.width - AGENT_MINI_DEFAULT_MARGIN),
+        top: Math.max(0, viewport.height - size.height - AGENT_MINI_DEFAULT_MARGIN)
+    };
+}
+
+function resolveAgentMiniPosition(saved, viewport, size) {
+    const left = saved?.left;
+    const top = saved?.top;
+    const fitsViewport = Number.isFinite(left)
+        && Number.isFinite(top)
+        && left >= 0
+        && top >= 0
+        && left + size.width <= viewport.width
+        && top + size.height <= viewport.height;
+    return fitsViewport
+        ? { left, top, isDefault: false }
+        : { ...getAgentMiniDefaultPosition(viewport, size), isDefault: true };
+}
+
+// 縮小屬於哪個代理任務。放在模組層級而非對話框 closure：任務執行中關閉再重開對話框後，
+// 結束時要還原的是目前的對話框；被取消的舊任務稍晚才結束時，也不可還原新任務縮小的對話框。
+let agentMiniTaskId = null;
+
+function minimizeDialogForAgentTask(task) {
+    // 舊任務可能在等待設定讀取時被取消、新任務已接手；只有仍在執行的作用中任務可以縮小對話框。
+    if (!task || activeAskTask !== task || isAskTaskCancelled(task)) {
+        return;
+    }
+    agentMiniTaskId = task.id;
+    activeDialogState?.minimizeForAgentTask?.();
+}
+
+// 任務結束（完成、出錯或停止）時自動還原，讓使用者直接看到結果；不搶走網頁上的輸入焦點。
+function restoreDialogAfterAgentTask(task) {
+    if (!task || agentMiniTaskId !== task.id) {
+        return;
+    }
+    agentMiniTaskId = null;
+    activeDialogState?.restoreAfterAgentTask?.();
+}
+
+// 拖曳時把指示器限制在視窗內，放開後記憶的位置才能在下次直接沿用。
+function clampAgentMiniPosition(left, top, viewport, size) {
+    return {
+        left: Math.min(Math.max(left, 0), Math.max(0, viewport.width - size.width)),
+        top: Math.min(Math.max(top, 0), Math.max(0, viewport.height - size.height))
+    };
+}
+
 function closeActiveDialog() {
     if (typeof activeScreenAnnotationCancel === 'function') {
         activeScreenAnnotationCancel();
@@ -1685,6 +1746,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     if (request.action === 'toggle-dialog') {
         console.log('[AskPage] Processing toggle-dialog command');
+
+        // 對話框縮成代理執行中指示器時，點擊擴充功能圖示或快捷鍵是要叫回對話框，不是關閉。
+        if (activeDialogState?.restoreMinimized?.()) {
+            sendResponse({ success: true, dialogVisible: true });
+            return;
+        }
 
         if (isDialogVisible) {
             console.log('[AskPage] Dialog is visible, removing it');
@@ -3807,6 +3874,36 @@ function hideAgentGlowEffect() {
 /* --------------------------------------------------
     截圖功能
 -------------------------------------------------- */
+// 截圖前暫時隱藏代理執行中指示器，回傳還原用的函式。
+// 以計數器處理重疊的截圖：記住「上一次的 visibility」會在後結束的截圖把 hidden 寫回去，讓指示器一直隱藏。
+// 截圖期間可能關閉再重開對話框，所以記下所有被隱藏的指示器，最後一張截圖結束時一併還原。
+let agentMiniScreenshotHideCount = 0;
+const agentMinisHiddenForScreenshot = new Set();
+function hideAgentMiniForScreenshot() {
+    const agentMini = getActiveDialogElementById(AGENT_MINI_ID);
+    if (!agentMini) {
+        return () => {};
+    }
+
+    agentMiniScreenshotHideCount += 1;
+    agentMinisHiddenForScreenshot.add(agentMini);
+    agentMini.style.visibility = 'hidden';
+    let restored = false;
+    return () => {
+        if (restored) {
+            return;
+        }
+        restored = true;
+        agentMiniScreenshotHideCount = Math.max(0, agentMiniScreenshotHideCount - 1);
+        if (agentMiniScreenshotHideCount === 0) {
+            agentMinisHiddenForScreenshot.forEach((hiddenAgentMini) => {
+                hiddenAgentMini.style.visibility = '';
+            });
+            agentMinisHiddenForScreenshot.clear();
+        }
+    };
+}
+
 async function captureViewportScreenshot(signal = null) {
     console.log('[AskPage] ===== SCREENSHOT CAPTURE STARTED =====');
     console.log('[AskPage] Starting viewport screenshot capture');
@@ -3822,6 +3919,8 @@ async function captureViewportScreenshot(signal = null) {
             overlay.style.display = 'none';
         }
     }
+    // 代理執行中指示器也不可出現在截圖裡。
+    const restoreAgentMini = hideAgentMiniForScreenshot();
 
     try {
         // 給瀏覽器一點時間來隱藏對話框
@@ -3867,6 +3966,7 @@ async function captureViewportScreenshot(signal = null) {
             console.log('[AskPage] Restoring dialog visibility after screenshot');
             overlay.style.display = '';
         }
+        restoreAgentMini();
     }
 }
 
@@ -3938,6 +4038,7 @@ async function captureAnnotatedViewportScreenshot() {
     if (dialogOverlay) {
         dialogOverlay.style.display = 'none';
     }
+    const restoreAgentMini = hideAgentMiniForScreenshot();
 
     return await new Promise((resolve) => {
         const overlay = document.createElement('div');
@@ -4082,6 +4183,7 @@ async function captureAnnotatedViewportScreenshot() {
             if (dialogOverlay) {
                 dialogOverlay.style.display = previousDialogDisplay;
             }
+            restoreAgentMini();
             if (activeScreenAnnotationCancel === cancelAnnotation) {
                 activeScreenAnnotationCancel = null;
             }
@@ -8583,9 +8685,28 @@ async function createDialog() {
     overlay.appendChild(dialog);
     overlay.appendChild(intelliBox);
 
+    // 代理模式送出提示詞後，對話框會縮成這個執行中指示器；點擊它、擴充功能圖示或快捷鍵都能叫回對話框。
+    const agentMini = document.createElement('button');
+    agentMini.type = 'button';
+    agentMini.id = AGENT_MINI_ID;
+    agentMini.hidden = true;
+    const agentMiniMark = document.createElement('img');
+    agentMiniMark.src = chrome.runtime.getURL('icons/askpage-mark.png');
+    agentMiniMark.alt = '';
+    agentMiniMark.draggable = false;
+    agentMiniMark.setAttribute('aria-hidden', 'true');
+    agentMini.appendChild(agentMiniMark);
+    const applyAgentMiniLabels = () => {
+        const label = getLocalizedText('agentMiniLabel');
+        agentMini.title = label;
+        agentMini.setAttribute('aria-label', label);
+    };
+    applyAgentMiniLabels();
+
     shadowRoot.appendChild(katexStylesheet);
     shadowRoot.appendChild(styleElement);
     shadowRoot.appendChild(overlay);
+    shadowRoot.appendChild(agentMini);
     getDialogHostMountParent().appendChild(host);
     if (typeof AskPageI18n !== 'undefined') {
         try {
@@ -8697,6 +8818,7 @@ async function createDialog() {
             modeToggleConfigs.html.activeStateLabel = getLocalizedText('agentEnabledState');
             modeToggleConfigs.html.inactiveStateLabel = getLocalizedText('inquiryEnabledState');
             providerHeader.title = getLocalizedText('dragTitleBar');
+            applyAgentMiniLabels();
             reasoningPopover.setAttribute('aria-label', getLocalizedText('reasoningEffort'));
             reasoningLabel.textContent = getLocalizedText('reasoningEffort');
             optionsBtn.title = getLocalizedText('openPreferences');
@@ -8743,6 +8865,7 @@ async function createDialog() {
             [DIALOG_OVERLAY_ID]: overlay,
             [TODO_PANEL_ID]: todoPanel,
             [DIALOG_MESSAGES_ID]: messagesEl,
+            [AGENT_MINI_ID]: agentMini,
             'gemini-qna-input': input,
             'gemini-qna-btn': btn,
             'provider-display-name': providerDisplayName,
@@ -8754,6 +8877,8 @@ async function createDialog() {
     let dragState = null;
     let didDragDialog = false;
     let dialogDimTimer = 0;
+    // 代理任務結束自動還原時焦點留在網頁，對話框會因為沒有焦點而淡化；在滑鼠移進對話框之前維持不透明，使用者才看得到結果。
+    let keepDialogOpaqueUntilHover = false;
     let promptHistory = [];
     let historyIndex = 0;
     let promptDraft = '';
@@ -8822,6 +8947,7 @@ async function createDialog() {
     function shouldKeepDialogVisible() {
         const activeElement = shadowRoot.activeElement;
         return Boolean(dragState)
+            || keepDialogOpaqueUntilHover
             || Boolean(activeAskTask)
             || (activeElement && (dialog.contains(activeElement) || intelliBox.contains(activeElement)));
     }
@@ -8920,6 +9046,190 @@ async function createDialog() {
     }
     setDialogDimmed(false);
 
+    // 代理執行中指示器：縮小時隱藏 overlay（以 data 屬性搭配 CSS，不動截圖流程會儲存、還原的 inline display），
+    // 顯示可拖曳的指示器；位置記憶在 chrome.storage.local，每次顯示都重新檢查是否仍在視窗內。
+    let agentMiniDragState = null;
+    let didDragAgentMini = false;
+    let agentMiniPosition = null;
+
+    getValue(AGENT_MINI_POSITION_STORAGE, null).then((savedPosition) => {
+        agentMiniSavedPosition = savedPosition;
+    }).catch((error) => {
+        console.warn('[AskPage] Failed to load agent indicator position:', error);
+    });
+
+    function isDialogMinimized() {
+        return overlay.dataset.askpageMinimized === 'true';
+    }
+
+    // clientWidth／clientHeight 不含傳統捲軸，指示器才不會被捲軸蓋住。
+    // 標準模式由 documentElement、quirks mode（沒有 doctype）由 body 回報視窗尺寸；quirks mode 的 documentElement 是內容高度。
+    function getAgentMiniViewport() {
+        const viewportElement = document.compatMode === 'BackCompat' ? document.body : document.documentElement;
+        return {
+            width: Math.min(window.innerWidth, viewportElement?.clientWidth || window.innerWidth),
+            height: Math.min(window.innerHeight, viewportElement?.clientHeight || window.innerHeight)
+        };
+    }
+
+    function getAgentMiniSize() {
+        return { width: agentMini.offsetWidth, height: agentMini.offsetHeight };
+    }
+
+    function setAgentMiniPosition(position) {
+        agentMiniPosition = { left: position.left, top: position.top };
+        agentMini.style.left = `${position.left}px`;
+        agentMini.style.top = `${position.top}px`;
+    }
+
+    function placeAgentMini(savedPosition) {
+        const position = resolveAgentMiniPosition(savedPosition, getAgentMiniViewport(), getAgentMiniSize());
+        setAgentMiniPosition(position);
+        return position;
+    }
+
+    // 顯示期間視窗縮小，指示器若跑到視窗外就回到預設位置，使用者才找得到它。
+    function handleAgentMiniViewportResize() {
+        if (isDialogMinimized() && !agentMiniDragState) {
+            placeAgentMini(agentMiniPosition);
+        }
+    }
+
+    function minimizeDialog() {
+        if (isDialogMinimized()) {
+            return;
+        }
+
+        stopDialogDrag();
+        hideIntelliBox();
+        closeModelMegaMenu();
+        if (isScreenshotMenuOpen()) {
+            closeScreenshotMenu({ restoreFocus: false });
+        }
+        // 讓焦點離開對話框，鍵盤輸入回到網頁。
+        shadowRoot.activeElement?.blur?.();
+        overlay.dataset.askpageMinimized = 'true';
+        agentMini.hidden = false;
+        const position = placeAgentMini(agentMiniSavedPosition);
+        if (position.isDefault && agentMiniSavedPosition) {
+            // 記憶的位置已不在視窗內：重置回預設位置，並清掉這筆記憶。
+            agentMiniSavedPosition = null;
+            chrome.storage.local.remove(AGENT_MINI_POSITION_STORAGE).catch((error) => {
+                console.warn('[AskPage] Failed to reset agent indicator position:', error);
+            });
+        }
+        window.addEventListener('resize', handleAgentMiniViewportResize);
+    }
+
+    function restoreMinimizedDialog({ focusInput = false } = {}) {
+        if (!isDialogMinimized()) {
+            return false;
+        }
+
+        endAgentMiniDrag();
+        window.removeEventListener('resize', handleAgentMiniViewportResize);
+        agentMini.hidden = true;
+        delete overlay.dataset.askpageMinimized;
+        // overlay 隱藏期間自動捲動不會生效，還原時直接捲到最新的訊息。
+        scrollMessagesToBottom(messagesEl, { force: true });
+        if (focusInput) {
+            input.focus();
+        } else {
+            keepDialogOpaqueUntilHover = true;
+        }
+        setDialogDimmed(false);
+        return true;
+    }
+
+    function endAgentMiniDrag() {
+        const dragState = agentMiniDragState;
+        if (!dragState) {
+            return;
+        }
+
+        agentMiniDragState = null;
+        delete agentMini.dataset.askpageDragging;
+        if (agentMini.hasPointerCapture?.(dragState.pointerId)) {
+            agentMini.releasePointerCapture(dragState.pointerId);
+        }
+        if (!dragState.dragging || !agentMiniPosition) {
+            return;
+        }
+
+        // 拖曳期間 resize 不會重新定位；放開時依目前視窗再夾一次，避免圓鈕留在視窗外並記住無效的位置。
+        setAgentMiniPosition(clampAgentMiniPosition(
+            agentMiniPosition.left,
+            agentMiniPosition.top,
+            getAgentMiniViewport(),
+            getAgentMiniSize()
+        ));
+
+        // 拖曳後瀏覽器仍會送出 click；在同一輪事件中略過還原，下一輪自動清除，避免沒有 click 時吞掉下一次點擊。
+        didDragAgentMini = true;
+        setTimeout(() => {
+            didDragAgentMini = false;
+        }, 0);
+        agentMiniSavedPosition = { left: Math.round(agentMiniPosition.left), top: Math.round(agentMiniPosition.top) };
+        setValue(AGENT_MINI_POSITION_STORAGE, agentMiniSavedPosition).catch((error) => {
+            console.warn('[AskPage] Failed to save agent indicator position:', error);
+        });
+    }
+
+    agentMini.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || !agentMiniPosition) {
+            return;
+        }
+
+        agentMiniDragState = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            offsetX: event.clientX - agentMiniPosition.left,
+            offsetY: event.clientY - agentMiniPosition.top,
+            dragging: false
+        };
+        agentMini.setPointerCapture(event.pointerId);
+    });
+    agentMini.addEventListener('pointermove', (event) => {
+        const dragState = agentMiniDragState;
+        if (!dragState || dragState.pointerId !== event.pointerId) {
+            return;
+        }
+
+        if (!dragState.dragging) {
+            const distance = Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY);
+            if (distance < AGENT_MINI_DRAG_THRESHOLD) {
+                return;
+            }
+            dragState.dragging = true;
+            agentMini.dataset.askpageDragging = 'true';
+        }
+
+        setAgentMiniPosition(clampAgentMiniPosition(
+            event.clientX - dragState.offsetX,
+            event.clientY - dragState.offsetY,
+            getAgentMiniViewport(),
+            getAgentMiniSize()
+        ));
+        event.preventDefault();
+    });
+    // 按下指示器不搶焦點，鍵盤輸入維持在網頁；鍵盤使用者仍可用 Tab 聚焦後按 Enter 還原。
+    agentMini.addEventListener('mousedown', (event) => event.preventDefault());
+    agentMini.addEventListener('pointerup', endAgentMiniDrag);
+    agentMini.addEventListener('pointercancel', endAgentMiniDrag);
+    agentMini.addEventListener('lostpointercapture', endAgentMiniDrag);
+    agentMini.addEventListener('click', () => {
+        if (didDragAgentMini) {
+            didDragAgentMini = false;
+            return;
+        }
+        restoreMinimizedDialog({ focusInput: true });
+    });
+    // 指示器的指標事件不外傳到網頁，避免觸發網頁自己的點擊或拖曳處理。
+    ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu'].forEach((eventType) => {
+        agentMini.addEventListener(eventType, (event) => event.stopPropagation());
+    });
+
     const messagesScrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
     const handleMessagesUserScrollIntent = () => {
         suspendMessagesAutoScroll(messagesEl);
@@ -8987,6 +9297,7 @@ async function createDialog() {
     });
     dialog.addEventListener('mouseenter', () => {
         isPointerInsideDialog = true;
+        keepDialogOpaqueUntilHover = false;
         setDialogDimmed(false);
     });
     dialog.addEventListener('mouseleave', () => {
@@ -9339,12 +9650,18 @@ async function createDialog() {
         if (!host.isConnected || event.target !== host) {
             return null;
         }
+        // 縮成圓鈕時即使圓鈕有焦點，Esc 與 Ctrl+L 也交還給網頁，不轉送進對話框。
+        if (isDialogMinimized() && (event.key === 'Escape' || isClearShortcutEvent(event))) {
+            return null;
+        }
         return shadowRoot.activeElement || overlay;
     };
     dialogKeyIsolation?.setTargetResolver(resolveDialogKeyTarget);
 
     function closeDialog() {
         stopDialogDrag();
+        endAgentMiniDrag();
+        window.removeEventListener('resize', handleAgentMiniViewportResize);
         hideIntelliBox();
         closeModelMegaMenu();
         clearDialogDimTimer();
@@ -9370,6 +9687,9 @@ async function createDialog() {
     }
     if (activeDialogState && activeDialogState.host === host) {
         activeDialogState.close = closeDialog;
+        activeDialogState.restoreMinimized = () => restoreMinimizedDialog({ focusInput: true });
+        activeDialogState.minimizeForAgentTask = minimizeDialog;
+        activeDialogState.restoreAfterAgentTask = () => restoreMinimizedDialog();
     }
     overlay.addEventListener('click', (e) => {
         if (didDragDialog) {
@@ -9396,7 +9716,8 @@ async function createDialog() {
         }
     });
     const escapeKeyListener = (e) => {
-        if (e.key !== 'Escape') {
+        // 縮成指示器時鍵盤屬於網頁，Esc 不可關閉對話框。
+        if (e.key !== 'Escape' || isDialogMinimized()) {
             return;
         }
 
@@ -9460,7 +9781,7 @@ async function createDialog() {
     }
 
     const clearShortcutListener = (e) => {
-        if (!host.isConnected || e.repeat || !isClearShortcutEvent(e)) {
+        if (!host.isConnected || isDialogMinimized() || e.repeat || !isClearShortcutEvent(e)) {
             return;
         }
 
@@ -10577,6 +10898,10 @@ async function createDialog() {
                     markTodoPanelAdjustingForSteer(runningTask);
                 }
                 resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
+                // 追加指示不會再進入 askAI；代理模式下同樣在送出後縮成執行中指示器。
+                if (runningTask.agentModeEnabled) {
+                    minimizeDialogForAgentTask(runningTask);
+                }
                 return;
             }
 
@@ -19991,6 +20316,11 @@ async function createDialog() {
             taskContext.agentModeEnabled = agentModeEnabled;
         }
         const shouldShowAgentGlow = agentModeEnabled && agentGlowEffectEnabled;
+        // 代理模式送出後，對話框縮成右下角的執行中指示器，讓使用者看得到代理正在操作的網頁。
+        const shouldMinimizeForAgent = agentModeEnabled && Boolean(taskContext);
+        if (shouldMinimizeForAgent) {
+            minimizeDialogForAgentTask(taskContext);
+        }
 
         if (shouldShowAgentGlow) {
             showAgentGlowEffect(agentGlowColor);
@@ -20029,6 +20359,9 @@ async function createDialog() {
             activeLearnTaskId = null;
             if (shouldShowAgentGlow) {
                 hideAgentGlowEffect();
+            }
+            if (shouldMinimizeForAgent) {
+                restoreDialogAfterAgentTask(taskContext);
             }
         }
     }
