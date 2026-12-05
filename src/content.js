@@ -1682,6 +1682,28 @@ function resolveAgentMiniPosition(saved, viewport, size) {
         : { ...getAgentMiniDefaultPosition(viewport, size), isDefault: true };
 }
 
+// 縮小屬於哪個代理任務。放在模組層級而非對話框 closure：任務執行中關閉再重開對話框後，
+// 結束時要還原的是目前的對話框；被取消的舊任務稍晚才結束時，也不可還原新任務縮小的對話框。
+let agentMiniTaskId = null;
+
+function minimizeDialogForAgentTask(task) {
+    // 舊任務可能在等待設定讀取時被取消、新任務已接手；只有仍在執行的作用中任務可以縮小對話框。
+    if (!task || activeAskTask !== task || isAskTaskCancelled(task)) {
+        return;
+    }
+    agentMiniTaskId = task.id;
+    activeDialogState?.minimizeForAgentTask?.();
+}
+
+// 任務結束（完成、出錯或停止）時自動還原，讓使用者直接看到結果；不搶走網頁上的輸入焦點。
+function restoreDialogAfterAgentTask(task) {
+    if (!task || agentMiniTaskId !== task.id) {
+        return;
+    }
+    agentMiniTaskId = null;
+    activeDialogState?.restoreAfterAgentTask?.();
+}
+
 // 拖曳時把指示器限制在視窗內，放開後記憶的位置才能在下次直接沿用。
 function clampAgentMiniPosition(left, top, viewport, size) {
     return {
@@ -9128,23 +9150,6 @@ async function createDialog() {
         });
     }
 
-    // 縮小屬於哪個代理任務：被取消的舊任務稍晚才結束時，不可還原新任務縮小的對話框。
-    let agentMiniTaskId = null;
-
-    function minimizeDialogForAgentTask(task) {
-        agentMiniTaskId = task.id;
-        minimizeDialog();
-    }
-
-    // 任務結束（完成、出錯或停止）時自動還原，讓使用者直接看到結果；不搶走網頁上的輸入焦點。
-    function restoreDialogAfterAgentTask(task) {
-        if (agentMiniTaskId !== task.id) {
-            return;
-        }
-        agentMiniTaskId = null;
-        restoreMinimizedDialog();
-    }
-
     agentMini.addEventListener('pointerdown', (event) => {
         if (event.button !== 0 || !agentMiniPosition) {
             return;
@@ -9654,6 +9659,8 @@ async function createDialog() {
     if (activeDialogState && activeDialogState.host === host) {
         activeDialogState.close = closeDialog;
         activeDialogState.restoreMinimized = () => restoreMinimizedDialog({ focusInput: true });
+        activeDialogState.minimizeForAgentTask = minimizeDialog;
+        activeDialogState.restoreAfterAgentTask = () => restoreMinimizedDialog();
     }
     overlay.addEventListener('click', (e) => {
         if (didDragDialog) {

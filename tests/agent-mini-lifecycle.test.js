@@ -20,21 +20,27 @@ function section(source, start, end) {
 // ---------- 任務擁有權 ----------
 {
     const calls = [];
+    const makeDialog = (name) => ({
+        minimizeForAgentTask() { calls.push(`${name}:minimize`); },
+        restoreAfterAgentTask() { calls.push(`${name}:restore`); }
+    });
     const sandbox = {
-        minimizeDialog() { calls.push('minimize'); },
-        restoreMinimizedDialog(options) { calls.push(['restore', options]); }
+        activeAskTask: null,
+        activeDialogState: makeDialog('d1'),
+        isAskTaskCancelled: (task) => Boolean(task.cancelRequested || sandbox.activeAskTask !== task)
     };
     vm.createContext(sandbox);
-    vm.runInContext(`${section(contentSource, '    let agentMiniTaskId = null;', "    agentMini.addEventListener('pointerdown'")}
+    vm.runInContext(`${section(contentSource, '// 縮小屬於哪個代理任務。', '// 拖曳時把指示器限制在視窗內')}
 globalThis.minimizeDialogForAgentTask = minimizeDialogForAgentTask;
 globalThis.restoreDialogAfterAgentTask = restoreDialogAfterAgentTask;`, sandbox, { filename: 'content.js#agent-mini-lifecycle' });
 
     const taskA = { id: 1 };
     const taskB = { id: 2 };
 
+    sandbox.activeAskTask = taskA;
     sandbox.minimizeDialogForAgentTask(taskA);
     sandbox.restoreDialogAfterAgentTask(taskA);
-    assert.deepStrictEqual(calls, ['minimize', ['restore', undefined]], '任務結束時還原，且不搶走網頁焦點');
+    assert.deepStrictEqual(calls, ['d1:minimize', 'd1:restore'], '任務結束時還原');
 
     calls.length = 0;
     sandbox.restoreDialogAfterAgentTask(taskA);
@@ -43,11 +49,35 @@ globalThis.restoreDialogAfterAgentTask = restoreDialogAfterAgentTask;`, sandbox,
     // 編輯訊息重送：舊任務 A 被取消，新任務 B 縮小後，A 的 finally 才執行
     calls.length = 0;
     sandbox.minimizeDialogForAgentTask(taskA);
+    taskA.cancelRequested = true;
+    sandbox.activeAskTask = taskB;
     sandbox.minimizeDialogForAgentTask(taskB);
     sandbox.restoreDialogAfterAgentTask(taskA);
-    assert.deepStrictEqual(calls, ['minimize', 'minimize'], '舊任務結束不可還原新任務縮小的對話框');
+    assert.deepStrictEqual(calls, ['d1:minimize', 'd1:minimize'], '舊任務結束不可還原新任務縮小的對話框');
+
+    // 舊任務 A 在等待設定讀取時被取消，稍後才執行到縮小：不可搶走 B 的擁有權
+    calls.length = 0;
+    sandbox.minimizeDialogForAgentTask(taskA);
+    assert.deepStrictEqual(calls, [], '已取消或非作用中的任務不可縮小');
+    sandbox.restoreDialogAfterAgentTask(taskA);
+    assert.deepStrictEqual(calls, [], 'A 的 finally 仍不可還原');
     sandbox.restoreDialogAfterAgentTask(taskB);
-    assert.deepStrictEqual(calls.at(-1), ['restore', undefined], '新任務結束時才還原');
+    assert.deepStrictEqual(calls, ['d1:restore'], '新任務結束時才還原');
+
+    // 任務執行中關閉再重開對話框，由新對話框縮小：任務結束時要還原目前的對話框
+    calls.length = 0;
+    const taskC = { id: 3 };
+    sandbox.activeAskTask = taskC;
+    sandbox.minimizeDialogForAgentTask(taskC);
+    sandbox.activeDialogState = makeDialog('d2');
+    sandbox.minimizeDialogForAgentTask(taskC);
+    sandbox.restoreDialogAfterAgentTask(taskC);
+    assert.deepStrictEqual(calls, ['d1:minimize', 'd2:minimize', 'd2:restore'], '還原的是目前的對話框');
+
+    // 對話框已關閉：不出錯
+    sandbox.activeDialogState = null;
+    sandbox.minimizeDialogForAgentTask(taskC);
+    sandbox.restoreDialogAfterAgentTask(taskC);
 }
 
 // ---------- 整合點 ----------
@@ -73,6 +103,8 @@ assert.ok(clearShortcutSource.includes('isDialogMinimized()'), '縮小時 Ctrl+L
 const screenshotSource = section(contentSource, 'async function captureViewportScreenshot(', 'function getVisibleElementRect(');
 assert.ok(screenshotSource.includes('const restoreAgentMini = hideAgentMiniForScreenshot();'));
 assert.match(screenshotSource, /finally \{[\s\S]*restoreAgentMini\(\);/, '截圖後一定恢復指示器');
+
+assert.match(contentSource, /activeDialogState\.minimizeForAgentTask = minimizeDialog;\s*activeDialogState\.restoreAfterAgentTask = \(\) => restoreMinimizedDialog\(\);/, '自動還原不帶 focusInput');
 
 // 自動還原時焦點留在網頁：滑鼠移進對話框之前不可淡化，否則使用者看不到結果
 const restoreSource = section(contentSource, '    function restoreMinimizedDialog(', '    function endAgentMiniDrag(');
