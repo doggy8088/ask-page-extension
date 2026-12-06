@@ -6,6 +6,7 @@
   "default_locale": "zh_TW",
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "activeTab"
   ],
   "host_permissions": [
@@ -49,6 +50,7 @@
         "lib/agent-progress.js",
         "agent-glow.js",
         "lib/debug-logger.js",
+        "lib/conversation-persistence.js",
         "lib/learn-context.js",
         "content.js"
       ]

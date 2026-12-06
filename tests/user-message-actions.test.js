@@ -307,6 +307,8 @@ const sandbox = {
     async setValue(key, val) {
         storageWrites.push({ key, val });
     },
+    scheduleConversationPersist() {},
+    flushConversationPersist() {},
     async askAI(question, selectedText, screenshotDataUrl, inputImageDataUrls, task) {
         askAICalls.push({ question, selectedText, screenshotDataUrl, inputImageDataUrls, task });
         sandbox.appendPersistentMessage('assistant', `AI 針對「${question}」的回答`);

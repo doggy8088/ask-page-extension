@@ -1176,7 +1176,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Export Settings
     exportButton.addEventListener('click', () => {
         chrome.storage.local.get(null, (items) => {
-            const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' });
+            // 各網域保存的對話紀錄（#44）不屬於設定：體積大且含瀏覽內容，不放進設定檔。
+            const settings = Object.fromEntries(Object.entries(items)
+                .filter(([key]) => !globalThis.AskPageConversationPersistence?.isConversationStorageKey(key)));
+            const blob = new Blob([JSON.stringify(settings, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;

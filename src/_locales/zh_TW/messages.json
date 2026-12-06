@@ -577,5 +577,6 @@
     "traceGroupThinking": { "message": "思考中…" },
     "traceGroupToolCount": { "message": "$count$ 次工具呼叫", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "$count$ 段思考", "placeholders": { "count": { "content": "$1" } } },
-    "traceGroupStepCount": { "message": "$count$ 個步驟", "placeholders": { "count": { "content": "$1" } } }
+    "traceGroupStepCount": { "message": "$count$ 個步驟", "placeholders": { "count": { "content": "$1" } } },
+    "conversationSaveFailed": { "message": "對話紀錄無法保存到瀏覽器，重新整理頁面後可能會遺失。" }
 }

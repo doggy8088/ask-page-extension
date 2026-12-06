@@ -214,6 +214,7 @@ const traceSandbox = {
         });
     },
     appendMessage() {},
+    scheduleConversationPersist() {},
     addConversationTurn(role, content, displayContent, options = {}) {
         history.push({ role, content, displayContent, ...options });
     }

@@ -577,5 +577,6 @@
     "traceGroupThinking": { "message": "생각 중…" },
     "traceGroupToolCount": { "message": "도구 호출 $count$회", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "사고 $count$건", "placeholders": { "count": { "content": "$1" } } },
-    "traceGroupStepCount": { "message": "단계 $count$개", "placeholders": { "count": { "content": "$1" } } }
+    "traceGroupStepCount": { "message": "단계 $count$개", "placeholders": { "count": { "content": "$1" } } },
+    "conversationSaveFailed": { "message": "대화 기록을 브라우저에 저장하지 못했습니다. 페이지를 새로 고치면 사라질 수 있습니다." }
 }

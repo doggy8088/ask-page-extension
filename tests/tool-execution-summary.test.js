@@ -111,7 +111,8 @@ const turnSandbox = {
     console,
     conversationHistory: history,
     normalizeInputImageDataUrls: (value) => Array.isArray(value) ? value : [],
-    refreshClearConversationButton() {}
+    refreshClearConversationButton() {},
+    scheduleConversationPersist() {}
 };
 vm.createContext(turnSandbox);
 vm.runInContext(`

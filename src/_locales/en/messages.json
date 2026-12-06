@@ -577,5 +577,6 @@
     "traceGroupThinking": { "message": "Thinking…" },
     "traceGroupToolCount": { "message": "$count$ tool calls", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "$count$ thoughts", "placeholders": { "count": { "content": "$1" } } },
-    "traceGroupStepCount": { "message": "$count$ steps", "placeholders": { "count": { "content": "$1" } } }
+    "traceGroupStepCount": { "message": "$count$ steps", "placeholders": { "count": { "content": "$1" } } },
+    "conversationSaveFailed": { "message": "The conversation couldn't be saved in the browser and may be lost when the page reloads." }
 }
