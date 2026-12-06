@@ -587,5 +587,6 @@
     "conversationImported": { "message": "会話履歴をインポートし、現在の会話と置き換えました。" },
     "conversationImportInvalid": { "message": "インポートに失敗しました：AskPage でエクスポートした会話ファイルではないか、ファイルが破損しています。" },
     "conversationImportUnsupportedVersion": { "message": "インポートに失敗しました：この会話ファイルは新しいバージョンの AskPage で作成されています。先に拡張機能を更新してください。" },
-    "conversationImportBusy": { "message": "現在のタスクが完了してから会話をインポートしてください。" }
+    "conversationImportBusy": { "message": "現在のタスクが完了してから会話をインポートしてください。" },
+    "conversationTaskInterrupted": { "message": "前回のタスクはページの再読み込みまたは移動により中断されました。上記は中断前の履歴です。" }
 }

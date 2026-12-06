@@ -126,13 +126,15 @@
         };
     }
 
-    // 寫入 chrome.storage 的快照；revision 讓同網域的其他分頁判斷紀錄是否被別人改過。
-    function buildStorageSnapshot({ history, compaction, selectedText, host, revision, now }) {
+    // 寫入 chrome.storage 的快照；revision 讓同網域的其他分頁判斷紀錄是否被別人改過；
+    // interrupted 表示保存時任務還在執行，之後的還原代表任務已被重新整理或換頁中斷。
+    function buildStorageSnapshot({ history, compaction, selectedText, host, revision, interrupted = false, now }) {
         return {
             version: FORMAT_VERSION,
             host: String(host || ''),
             revision: String(revision || ''),
             updatedAt: Number.isFinite(now) ? now : Date.now(),
+            interrupted: interrupted === true,
             ...serializeConversation({ history, compaction, selectedText })
         };
     }
@@ -209,7 +211,7 @@
         return turn;
     }
 
-    // 驗證 storage 快照或匯出檔，回傳 { ok, history, compaction, selectedText } 或 { ok: false, reason }。
+    // 驗證 storage 快照或匯出檔，回傳 { ok, history, compaction, selectedText, interrupted } 或 { ok: false, reason }。
     // requireExportFormat 用於匯入：必須是本擴充功能匯出的檔案。
     function normalizeConversation(raw, { sanitizeHtml, requireExportFormat = false } = {}) {
         if (typeof sanitizeHtml !== 'function') {
@@ -247,7 +249,9 @@
             ok: true,
             history,
             compaction: serializeCompaction(raw.compaction, history.length),
-            selectedText: raw.selectedText || ''
+            selectedText: raw.selectedText || '',
+            // 匯入檔不帶任務狀態；只有 storage 快照才會標記中斷。
+            interrupted: !requireExportFormat && raw.interrupted === true
         };
     }
 

@@ -69,6 +69,8 @@ assert.strictEqual(snapshot.version, 1);
 assert.strictEqual(snapshot.host, 'example.com');
 assert.strictEqual(snapshot.revision, 'w1:1');
 assert.strictEqual(snapshot.updatedAt, 1000);
+assert.strictEqual(snapshot.interrupted, false, '預設不是中斷狀態');
+assert.strictEqual(persistence.buildStorageSnapshot({ history: [], interrupted: true }).interrupted, true);
 assert.strictEqual(snapshot.history.length, 3, '只保存 user／assistant turn');
 assert.ok(!('_runtimeOnly' in snapshot.history[0]), '執行期欄位不寫入');
 assert.strictEqual(snapshot.history[0].isSteer, true);
@@ -104,7 +106,16 @@ assert.strictEqual(
     assert.deepStrictEqual(restored.history[2].geminiSteps, fullHistory[2].geminiSteps);
     assert.deepStrictEqual(restored.compaction, snapshot.compaction);
     assert.strictEqual(restored.selectedText, '選取文字');
+    assert.strictEqual(restored.interrupted, false);
     assert.deepStrictEqual(sanitized, [snapshot.history[1].renderedHtml], 'renderedHtml 一律經過消毒函式');
+
+    const interrupted = persistence.normalizeConversation({ ...snapshot, interrupted: true }, { sanitizeHtml: identity });
+    assert.strictEqual(interrupted.interrupted, true, 'storage 快照保留中斷標記');
+    const importedInterrupted = persistence.parseImportText(
+        JSON.stringify({ format: 'askpage-conversation', version: 1, history: [], interrupted: true }),
+        { sanitizeHtml: identity }
+    );
+    assert.strictEqual(importedInterrupted.interrupted, false, '匯入檔不帶任務狀態');
 }
 
 assert.throws(() => persistence.normalizeConversation(snapshot, {}), /sanitizeHtml/, '呼叫端必須提供消毒函式');

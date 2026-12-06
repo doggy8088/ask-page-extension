@@ -94,6 +94,7 @@ const exportSource = section(contentSource, '    function exportConversation() {
         conversationSelectedText: '',
         conversationPersistenceHost: 'example.com',
         getConversationPersistence: () => persistenceLibrary,
+        getPersistableConversationHistory: () => sandbox.conversationHistory,
         Blob: class {
             constructor(parts, options) {
                 this.text = parts.join('');

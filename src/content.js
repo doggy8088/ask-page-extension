@@ -36,7 +36,8 @@ let conversationPersistRevision = 0;
 let conversationStoredRevision = null;
 let conversationPersistErrorNotified = false;
 const conversationPersistWriterId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-let conversationRestorePromise = Promise.resolve();
+// 第一次開啟對話框時才讀取，不在每次載入頁面時都讀取與消毒整份紀錄。
+let conversationRestorePromise = null;
 // 代理執行中指示器最後記憶的位置（left/top，單位 px）；undefined 表示尚未從 storage 載入。
 let agentMiniSavedPosition;
 const MAX_INPUT_VISIBLE_LINES = 5;
@@ -7916,6 +7917,27 @@ function sanitizeRestoredConversationHtml(html) {
     return persistence.settleInterruptedTraceHtml(sanitized);
 }
 
+// 保存與匯出共用：仍在執行的軌跡群組改用「已中斷」版本的 HTML（由 syncGroup 提供）。
+function getPersistableConversationHistory() {
+    return conversationHistory.map((turn) => {
+        const interruptedHtml = typeof turn?.buildInterruptedHtml === 'function' ? turn.buildInterruptedHtml() : '';
+        return interruptedHtml ? { ...turn, renderedHtml: interruptedHtml } : turn;
+    });
+}
+
+// 上次保存時任務還在執行（重新整理、換頁或代理操作導致頁面跳轉）：補一則可見的中斷說明。
+// 最後一則是沒有回覆的提問時，模型看到的內容與使用者終止任務相同，下一輪才知道這一輪沒有答案。
+function appendInterruptedTaskNotice() {
+    // 軌跡群組等不進入模型上下文的 turn 不算回覆，只看模型會看到的最後一則。
+    const lastContextTurn = conversationHistory.filter((turn) => turn.includeInModelContext !== false).pop();
+    const hasPendingUserTurn = lastContextTurn?.role === 'user';
+    const notice = getLocalizedText('conversationTaskInterrupted');
+    addConversationTurn('assistant', hasPendingUserTurn ? getLocalizedText('turnCancelledNotice') : notice, notice, {
+        includeInModelContext: hasPendingUserTurn,
+        suppressCopyButton: true
+    });
+}
+
 function applyRestoredConversation(restored) {
     conversationHistory = restored.history;
     conversationCompactionState = restored.compaction ? { ...restored.compaction } : null;
@@ -7949,6 +7971,13 @@ async function hydratePersistedConversation() {
             if (restored.ok) {
                 applyRestoredConversation(restored);
                 conversationStoredRevision = stored.revision || null;
+                if (restored.interrupted && conversationHistory.length > 0) {
+                    appendInterruptedTaskNotice();
+                    conversationPersistenceReady = true;
+                    // 立即寫回，讓中斷說明與已收尾的狀態成為保存的版本。
+                    flushConversationPersist();
+                    return;
+                }
             } else {
                 console.warn('[AskPage] Ignored an invalid saved conversation:', restored.reason);
             }
@@ -8001,11 +8030,12 @@ async function writePersistedConversation() {
     }
     const revision = `${conversationPersistWriterId}:${++conversationPersistRevision}`;
     const snapshot = persistence.buildStorageSnapshot({
-        history: conversationHistory,
+        history: getPersistableConversationHistory(),
         compaction: conversationCompactionState,
         selectedText: conversationSelectedText,
         host: conversationPersistenceHost,
         revision,
+        interrupted: Boolean(activeAskTask),
         now: Date.now()
     });
     await chrome.storage.local.set({ [key]: snapshot });
@@ -8051,7 +8081,6 @@ function flushConversationPersist() {
     return enqueueConversationPersist();
 }
 
-conversationRestorePromise = hydratePersistedConversation();
 
 function requestOpenOptionsPage(targetTab = '') {
     return chrome.runtime.sendMessage({
@@ -8069,9 +8098,14 @@ async function createDialog() {
     if (typeof AskPageI18n !== 'undefined') {
         await AskPageI18n.ready;
     }
-    // 先等這個網域保存的對話紀錄還原（並同步其他分頁的變動），清除按鈕狀態與訊息重繪才看得到完整紀錄。
-    await conversationRestorePromise;
-    await refreshConversationFromStorage();
+    // 先還原這個網域保存的對話紀錄（之後再開啟時改為同步其他分頁的變動），清除按鈕狀態與訊息重繪才看得到完整紀錄。
+    if (conversationRestorePromise) {
+        await conversationRestorePromise;
+        await refreshConversationFromStorage();
+    } else {
+        conversationRestorePromise = hydratePersistedConversation();
+        await conversationRestorePromise;
+    }
 
     const initialSelection = window.getSelection();
     const initialSelectionRange = initialSelection.rangeCount > 0
@@ -10855,7 +10889,7 @@ async function createDialog() {
             const now = Date.now();
             const host = conversationPersistenceHost || persistence.getConversationHost(window.location);
             const payload = persistence.buildExportPayload({
-                history: conversationHistory,
+                history: getPersistableConversationHistory(),
                 compaction: conversationCompactionState,
                 selectedText: conversationSelectedText,
                 host,
@@ -12458,7 +12492,10 @@ async function createDialog() {
             streamedTurn.extraClassName = finalized ? (historyOptions.extraClassName || '') : 'askpage-streaming-answer';
             streamedTurn.suppressCopyButton = !finalized;
             streamedTurn.includeInModelContext = finalized ? historyOptions.includeInModelContext !== false : false;
-            scheduleConversationPersist();
+            // 串流中的逐字更新不保存（建立時與完成時才排程），避免每秒改寫整份紀錄。
+            if (finalized) {
+                scheduleConversationPersist();
+            }
             return streamedTurn;
         };
 
@@ -13560,7 +13597,7 @@ async function createDialog() {
             return false;
         };
 
-        const syncGroup = (group, { scrollToBottom = false } = {}) => {
+        const syncGroup = (group, { scrollToBottom = false, persist = true } = {}) => {
             if (!group || !group.turn) {
                 return;
             }
@@ -13575,7 +13612,19 @@ async function createDialog() {
                 displayContent: groupPayload.text,
                 renderedHtml: groupPayload.renderedHtml
             });
-            scheduleConversationPersist();
+            // 保存時群組若仍在執行，代表重新整理或換頁會中斷任務：改存「已結束、未完成的工具為已中止」的版本，
+            // 還原後不會顯示成仍在執行。只在保存時才建立，不影響畫面。
+            group.turn.buildInterruptedHtml = group.isRunning
+                ? () => buildTraceGroupHtml(group.id, group.entries.map((entry) => (
+                    entry?.kind === 'tool' && entry.state === 'pending' && entry.toolCall
+                        ? { ...entry, state: 'stopped', renderedHtml: buildToolTraceMessage(entry.id, entry.toolCall, null, 'stopped').renderedHtml }
+                        : entry
+                )), { isRunning: false }).renderedHtml
+                : null;
+            // 串流中的推理每個畫格都會重繪，不逐次保存；結構變動（新工具、結果、群組結束）才排程。
+            if (persist) {
+                scheduleConversationPersist();
+            }
             if (renderTraceGroupMessage(group.id, groupPayload.text, groupPayload.renderedHtml) && scrollToBottom) {
                 scrollActiveMessagesToBottom(messagesEl, { duration: 0 });
             }
@@ -13623,7 +13672,7 @@ async function createDialog() {
 
             streamedReasoningEntry.text = `🧠 ${streamedReasoningText}`;
             streamedReasoningEntry.renderedHtml = buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText);
-            syncGroup(streamedReasoningGroup, { scrollToBottom: true });
+            syncGroup(streamedReasoningGroup, { scrollToBottom: true, persist: false });
         };
         const scheduleStreamedReasoningRender = () => {
             if (streamedReasoningRenderFrame) {
@@ -13749,6 +13798,7 @@ async function createDialog() {
                         id: traceId,
                         kind: 'tool',
                         state: 'pending',
+                        toolCall,
                         toolName: formatToolDisplayName(toolCall.name),
                         text: toolTrace.text,
                         renderedHtml: toolTrace.renderedHtml

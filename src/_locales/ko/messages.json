@@ -587,5 +587,6 @@
     "conversationImported": { "message": "대화 기록을 가져와 현재 대화를 대체했습니다." },
     "conversationImportInvalid": { "message": "가져오기 실패: AskPage에서 내보낸 대화 파일이 아니거나 파일이 손상되었습니다." },
     "conversationImportUnsupportedVersion": { "message": "가져오기 실패: 이 대화 파일은 더 새로운 버전의 AskPage에서 만들어졌습니다. 먼저 확장 프로그램을 업데이트하세요." },
-    "conversationImportBusy": { "message": "현재 작업이 끝난 후 대화를 가져오세요." }
+    "conversationImportBusy": { "message": "현재 작업이 끝난 후 대화를 가져오세요." },
+    "conversationTaskInterrupted": { "message": "지난 작업은 페이지를 새로 고치거나 이동하면서 중단되었습니다. 위 내용은 중단 전까지의 기록입니다." }
 }

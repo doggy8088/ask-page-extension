@@ -587,5 +587,6 @@
     "conversationImported": { "message": "已匯入對話紀錄，並取代原本的對話。" },
     "conversationImportInvalid": { "message": "匯入失敗：這不是頁問匯出的對話檔，或檔案內容已損毀。" },
     "conversationImportUnsupportedVersion": { "message": "匯入失敗：這個對話檔來自較新版本的頁問，請先更新擴充功能。" },
-    "conversationImportBusy": { "message": "請等目前任務結束後再匯入對話。" }
+    "conversationImportBusy": { "message": "請等目前任務結束後再匯入對話。" },
+    "conversationTaskInterrupted": { "message": "上次的任務在頁面重新整理或換頁時中斷，以上是中斷前的紀錄。" }
 }
