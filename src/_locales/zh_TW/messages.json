@@ -578,5 +578,14 @@
     "traceGroupToolCount": { "message": "$count$ 次工具呼叫", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "$count$ 段思考", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupStepCount": { "message": "$count$ 個步驟", "placeholders": { "count": { "content": "$1" } } },
-    "conversationSaveFailed": { "message": "對話紀錄無法保存到瀏覽器，重新整理頁面後可能會遺失。" }
+    "conversationSaveFailed": { "message": "對話紀錄無法保存到瀏覽器，重新整理頁面後可能會遺失。" },
+    "conversationMenuLabel": { "message": "對話選項" },
+    "exportConversation": { "message": "匯出對話" },
+    "importConversation": { "message": "匯入對話" },
+    "conversationExported": { "message": "已匯出這個網域的對話紀錄。" },
+    "conversationExportFailed": { "message": "匯出對話失敗：$error$", "placeholders": { "error": { "content": "$1"}} },
+    "conversationImported": { "message": "已匯入對話紀錄，並取代原本的對話。" },
+    "conversationImportInvalid": { "message": "匯入失敗：這不是頁問匯出的對話檔，或檔案內容已損毀。" },
+    "conversationImportUnsupportedVersion": { "message": "匯入失敗：這個對話檔來自較新版本的頁問，請先更新擴充功能。" },
+    "conversationImportBusy": { "message": "請等目前任務結束後再匯入對話。" }
 }

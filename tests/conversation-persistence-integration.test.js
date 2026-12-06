@@ -52,7 +52,7 @@ function section(source, start, end) {
     assert.ok(refreshIndex < createSource.indexOf("clearConversationBtn.id = 'askpage-clear-conversation-btn';"), '清除按鈕建立前就已還原');
     {
         const createStart = contentSource.indexOf('async function createDialog() {');
-        const renderIndex = contentSource.indexOf('    if (conversationHistory.length > 0) {\n        messagesEl.innerHTML', createStart);
+        const renderIndex = contentSource.indexOf('    if (conversationHistory.length > 0) {\n        renderConversationHistoryMessages();', createStart);
         assert.ok(renderIndex > createStart + refreshIndex, '重繪紀錄前就已還原');
     }
     assert.ok(

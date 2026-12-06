@@ -312,6 +312,7 @@ globalThis.megaMenu = { modelMegaMenu, isModelMegaMenuOpen, openModelMegaMenu, c
             intelliActive: false,
             isDialogMinimized: () => false,
             isModelMegaMenuOpen: () => menuOpen,
+            isConversationMenuOpen: () => false,
             isScreenshotMenuOpen: () => false,
             finishModelMegaMenu() { escCalls.push('finishModelMegaMenu'); menuOpen = false; },
             hideIntelliBox() { escCalls.push('hideIntelliBox'); },

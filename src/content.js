@@ -878,7 +878,8 @@ function refreshActiveAskTaskButton() {
 function refreshClearConversationButton() {
     const clearButton = getActiveDialogElementById('askpage-clear-conversation-btn');
     if (clearButton) {
-        clearButton.disabled = Boolean(activeAskTask) || conversationHistory.length === 0;
+        // aria-disabled：停用時仍要收得到右鍵事件，才能開啟匯出／匯入選單。
+        clearButton.setAttribute('aria-disabled', String(Boolean(activeAskTask) || conversationHistory.length === 0));
     }
 }
 
@@ -8631,7 +8632,9 @@ async function createDialog() {
     clearConversationBtn.style.cssText = modeToggleButtonBaseStyle;
     clearConversationBtn.title = getLocalizedText('clearConversationTitle');
     clearConversationBtn.setAttribute('aria-label', getLocalizedText('clearConversationTitle'));
-    clearConversationBtn.disabled = Boolean(activeAskTask) || conversationHistory.length === 0;
+    // 用 aria-disabled 而不是 disabled：停用的按鈕收不到右鍵事件，沒有對話時就叫不出「匯入對話」。
+    clearConversationBtn.setAttribute('aria-haspopup', 'menu');
+    clearConversationBtn.setAttribute('aria-disabled', String(Boolean(activeAskTask) || conversationHistory.length === 0));
     clearConversationBtnIcon.setAttribute('aria-hidden', 'true');
     clearConversationBtnIcon.textContent = '🧹';
     clearConversationBtnIcon.style.cssText = `
@@ -8644,6 +8647,40 @@ async function createDialog() {
     clearConversationBtn.appendChild(clearConversationBtnIcon);
     clearConversationBtn.appendChild(clearConversationBtnText);
 
+    // 清除按鈕的右鍵選單：匯出／匯入對話紀錄（#44）。
+    const conversationMenu = document.createElement('div');
+    conversationMenu.className = 'askpage-screenshot-menu askpage-conversation-menu';
+    conversationMenu.setAttribute('role', 'menu');
+    conversationMenu.setAttribute('data-askpage-nondraggable', 'true');
+    conversationMenu.tabIndex = -1;
+    conversationMenu.hidden = true;
+    const conversationMenuItems = [
+        { action: 'export', icon: '📤', labelKey: 'exportConversation' },
+        { action: 'import', icon: '📥', labelKey: 'importConversation' }
+    ].map((item) => {
+        const menuItem = document.createElement('button');
+        menuItem.type = 'button';
+        menuItem.className = 'askpage-screenshot-menu-item';
+        menuItem.setAttribute('role', 'menuitem');
+        menuItem.dataset.action = item.action;
+        menuItem.dataset.labelKey = item.labelKey;
+        menuItem.dataset.icon = item.icon;
+        conversationMenu.appendChild(menuItem);
+        return menuItem;
+    });
+    const conversationImportInput = document.createElement('input');
+    conversationImportInput.type = 'file';
+    conversationImportInput.accept = '.json,application/json';
+    conversationImportInput.hidden = true;
+
+    function applyConversationMenuLabels() {
+        conversationMenu.setAttribute('aria-label', getLocalizedText('conversationMenuLabel'));
+        conversationMenuItems.forEach((menuItem) => {
+            menuItem.textContent = `${menuItem.dataset.icon} ${getLocalizedText(menuItem.dataset.labelKey)}`;
+        });
+    }
+    applyConversationMenuLabels();
+
     providerActions.appendChild(htmlModeBtn);
     providerActions.appendChild(clearConversationBtn);
     providerActions.appendChild(optionsBtn);
@@ -8654,6 +8691,8 @@ async function createDialog() {
     providerHeader.appendChild(providerInfo);
     providerHeader.appendChild(providerActions);
     providerHeader.appendChild(modelMegaMenu);
+    providerHeader.appendChild(conversationMenu);
+    providerHeader.appendChild(conversationImportInput);
 
     const inputArea = document.createElement('div');
     inputArea.id = 'gemini-qna-input-area';
@@ -9032,6 +9071,7 @@ async function createDialog() {
             clearConversationBtnText.textContent = getLocalizedText('clearConversation');
             input.placeholder = getLocalizedText('inputPlaceholder');
             applyComposerLabels();
+            applyConversationMenuLabels();
             refreshActiveAskTaskButton();
             updateModeToggleButtons();
             updateProviderDisplay();
@@ -9810,7 +9850,8 @@ async function createDialog() {
         });
     }
 
-    if (conversationHistory.length > 0) {
+    // 重新開啟對話框與匯入對話共用：依 conversationHistory 重繪整個訊息區。
+    function renderConversationHistoryMessages() {
         messagesEl.innerHTML = '';
         conversationHistory.forEach((turn) => {
             if (turn.hiddenFromUi) {
@@ -9828,6 +9869,10 @@ async function createDialog() {
             });
         });
         resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
+    }
+
+    if (conversationHistory.length > 0) {
+        renderConversationHistoryMessages();
     } else {
         await appendUsagePromptMessage();
     }
@@ -9934,6 +9979,10 @@ async function createDialog() {
             closeScreenshotMenu({ restoreFocus: false });
         }
 
+        if (isConversationMenuOpen() && !clickPath.includes(conversationMenu)) {
+            closeConversationMenu({ restoreFocus: false });
+        }
+
         if (!intelliBox.contains(e.target) && !input.contains(e.target)) {
             hideIntelliBox();
         }
@@ -9941,6 +9990,14 @@ async function createDialog() {
     const escapeKeyListener = (e) => {
         // 縮成指示器時鍵盤屬於網頁，Esc 不可關閉對話框。
         if (e.key !== 'Escape' || isDialogMinimized()) {
+            return;
+        }
+
+        // 清除按鈕的右鍵選單開著時，Esc 只關閉選單並把焦點還給清除按鈕。
+        if (isConversationMenuOpen()) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeConversationMenu();
             return;
         }
 
@@ -10746,6 +10803,179 @@ async function createDialog() {
         clearInputContextImages();
         input.focus();
     }
+
+    // ---------- 清除按鈕的右鍵選單：匯出／匯入對話（#44） ----------
+
+    function isConversationMenuOpen() {
+        return !conversationMenu.hidden;
+    }
+
+    function getEnabledConversationMenuItems() {
+        return conversationMenuItems.filter((menuItem) => !menuItem.disabled);
+    }
+
+    function openConversationMenu() {
+        closeScreenshotMenu({ restoreFocus: false });
+        if (isModelMegaMenuOpen()) {
+            closeModelMegaMenu();
+        }
+        conversationMenuItems.forEach((menuItem) => {
+            // 匯出需要有對話；匯入會取代整段對話，任務執行中不可匯入。
+            menuItem.disabled = menuItem.dataset.action === 'export'
+                ? conversationHistory.length === 0
+                : Boolean(activeAskTask);
+        });
+        // 選單放在標題列內，右緣對齊清除按鈕。
+        const headerRect = providerHeader.getBoundingClientRect();
+        const buttonRect = clearConversationBtn.getBoundingClientRect();
+        conversationMenu.style.top = `${Math.round(buttonRect.bottom - headerRect.top + 6)}px`;
+        conversationMenu.style.right = `${Math.max(0, Math.round(headerRect.right - buttonRect.right))}px`;
+        conversationMenu.hidden = false;
+        clearConversationBtn.setAttribute('aria-expanded', 'true');
+        (getEnabledConversationMenuItems()[0] || conversationMenu).focus();
+    }
+
+    function closeConversationMenu(options = {}) {
+        if (!isConversationMenuOpen()) {
+            return;
+        }
+        conversationMenu.hidden = true;
+        clearConversationBtn.setAttribute('aria-expanded', 'false');
+        if (options.restoreFocus !== false) {
+            clearConversationBtn.focus();
+        }
+    }
+
+    function exportConversation() {
+        const persistence = getConversationPersistence();
+        if (!persistence || !conversationHistory.length) {
+            return;
+        }
+        try {
+            const now = Date.now();
+            const host = conversationPersistenceHost || persistence.getConversationHost(window.location);
+            const payload = persistence.buildExportPayload({
+                history: conversationHistory,
+                compaction: conversationCompactionState,
+                selectedText: conversationSelectedText,
+                host,
+                now
+            });
+            const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+            // 不掛進 DOM：網頁的全域點擊攔截（例如 SPA 路由）碰不到這個連結。
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = persistence.buildExportFileName(host, now);
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setLocalizedInputImageNotice('conversationExported');
+        } catch (error) {
+            console.error('[AskPage] Failed to export the conversation:', error);
+            setLocalizedInputImageNotice('conversationExportFailed', { error: error.message }, 'error');
+        }
+    }
+
+    // 匯入的檔案不可信任：parseImportText 驗證每個欄位，renderedHtml 經過與還原相同的消毒。
+    async function importConversationFromFile(file) {
+        const persistence = getConversationPersistence();
+        if (!file || !persistence) {
+            return;
+        }
+        if (activeAskTask) {
+            setLocalizedInputImageNotice('conversationImportBusy', undefined, 'warning');
+            return;
+        }
+        let result;
+        try {
+            result = persistence.parseImportText(await file.text(), { sanitizeHtml: sanitizeRestoredConversationHtml });
+        } catch (error) {
+            console.error('[AskPage] Failed to read the conversation file:', error);
+            result = { ok: false, reason: 'read-failed' };
+        }
+        if (!result.ok) {
+            setLocalizedInputImageNotice(
+                result.reason === 'unsupported-version' ? 'conversationImportUnsupportedVersion' : 'conversationImportInvalid',
+                undefined,
+                'error'
+            );
+            return;
+        }
+        // 讀檔期間使用者可能已送出新的提問。
+        if (activeAskTask) {
+            setLocalizedInputImageNotice('conversationImportBusy', undefined, 'warning');
+            return;
+        }
+
+        // 與清除對話相同的重置，再換上匯入的紀錄；保存為目前網域的紀錄。
+        resetConversationState();
+        applyRestoredConversation(result);
+        capturedSelectedText = '';
+        if (conversationHistory.length > 0) {
+            renderConversationHistoryMessages();
+        } else {
+            messagesEl.innerHTML = '';
+            await appendUsagePromptMessage({ showUsageTipOnly: true });
+        }
+        flushConversationPersist();
+        setLocalizedInputImageNotice('conversationImported');
+        input.focus();
+    }
+
+    async function handleConversationMenuAction(action) {
+        closeConversationMenu({ restoreFocus: action === 'export' });
+        if (action === 'export') {
+            exportConversation();
+        } else if (action === 'import') {
+            if (activeAskTask) {
+                setLocalizedInputImageNotice('conversationImportBusy', undefined, 'warning');
+                return;
+            }
+            conversationImportInput.click();
+        }
+    }
+
+    clearConversationBtn.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (isConversationMenuOpen()) {
+            closeConversationMenu();
+        } else {
+            openConversationMenu();
+        }
+    });
+    conversationMenu.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+    });
+    conversationMenuItems.forEach((menuItem) => {
+        menuItem.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            await handleConversationMenuAction(menuItem.dataset.action);
+        });
+    });
+    conversationMenu.addEventListener('keydown', (event) => {
+        const enabledItems = getEnabledConversationMenuItems();
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!enabledItems.length) {
+                return;
+            }
+            const currentIndex = enabledItems.indexOf(shadowRoot.activeElement);
+            const offset = event.key === 'ArrowDown' ? 1 : -1;
+            const nextIndex = currentIndex === -1
+                ? 0
+                : (currentIndex + offset + enabledItems.length) % enabledItems.length;
+            enabledItems[nextIndex].focus();
+        } else if (event.key === 'Tab') {
+            closeConversationMenu({ restoreFocus: false });
+        }
+    });
+    conversationImportInput.addEventListener('change', async () => {
+        const [file] = conversationImportInput.files || [];
+        conversationImportInput.value = '';
+        await importConversationFromFile(file);
+    });
 
     // ---------- /learn 的技能草稿卡 ----------
 

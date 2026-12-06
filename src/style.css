@@ -1442,7 +1442,9 @@
 }
 
 .askpage-toolbar-btn:disabled,
-.askpage-toolbar-btn:disabled:hover {
+.askpage-toolbar-btn:disabled:hover,
+.askpage-toolbar-btn[aria-disabled="true"],
+.askpage-toolbar-btn[aria-disabled="true"]:hover {
   cursor: not-allowed;
   opacity: 0.42;
   transform: none;
@@ -2789,6 +2791,22 @@
   background: linear-gradient(90deg, rgba(51, 164, 255, 0.24), rgba(117, 216, 255, 0.12));
   color: #ffffff;
   outline: none;
+}
+
+/* 清除按鈕的右鍵選單：放在標題列內，top／right 由開啟時依按鈕位置計算。 */
+.askpage-conversation-menu {
+  top: 0;
+  right: 0;
+  bottom: auto;
+  left: auto;
+  white-space: nowrap;
+}
+
+.askpage-screenshot-menu-item:disabled,
+.askpage-screenshot-menu-item:disabled:hover {
+  background: transparent;
+  color: rgba(219, 238, 255, 0.38);
+  cursor: not-allowed;
 }
 
 .askpage-input-image-count {

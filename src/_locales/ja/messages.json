@@ -578,5 +578,14 @@
     "traceGroupToolCount": { "message": "ツール呼び出し $count$ 回", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "思考 $count$ 件", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupStepCount": { "message": "ステップ $count$ 件", "placeholders": { "count": { "content": "$1" } } },
-    "conversationSaveFailed": { "message": "会話履歴をブラウザに保存できませんでした。ページを再読み込みすると失われる可能性があります。" }
+    "conversationSaveFailed": { "message": "会話履歴をブラウザに保存できませんでした。ページを再読み込みすると失われる可能性があります。" },
+    "conversationMenuLabel": { "message": "会話のオプション" },
+    "exportConversation": { "message": "会話をエクスポート" },
+    "importConversation": { "message": "会話をインポート" },
+    "conversationExported": { "message": "このサイトの会話履歴をエクスポートしました。" },
+    "conversationExportFailed": { "message": "会話をエクスポートできませんでした：$error$", "placeholders": { "error": { "content": "$1"}} },
+    "conversationImported": { "message": "会話履歴をインポートし、現在の会話と置き換えました。" },
+    "conversationImportInvalid": { "message": "インポートに失敗しました：AskPage でエクスポートした会話ファイルではないか、ファイルが破損しています。" },
+    "conversationImportUnsupportedVersion": { "message": "インポートに失敗しました：この会話ファイルは新しいバージョンの AskPage で作成されています。先に拡張機能を更新してください。" },
+    "conversationImportBusy": { "message": "現在のタスクが完了してから会話をインポートしてください。" }
 }

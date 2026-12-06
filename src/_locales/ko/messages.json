@@ -578,5 +578,14 @@
     "traceGroupToolCount": { "message": "도구 호출 $count$회", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "사고 $count$건", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupStepCount": { "message": "단계 $count$개", "placeholders": { "count": { "content": "$1" } } },
-    "conversationSaveFailed": { "message": "대화 기록을 브라우저에 저장하지 못했습니다. 페이지를 새로 고치면 사라질 수 있습니다." }
+    "conversationSaveFailed": { "message": "대화 기록을 브라우저에 저장하지 못했습니다. 페이지를 새로 고치면 사라질 수 있습니다." },
+    "conversationMenuLabel": { "message": "대화 옵션" },
+    "exportConversation": { "message": "대화 내보내기" },
+    "importConversation": { "message": "대화 가져오기" },
+    "conversationExported": { "message": "이 사이트의 대화 기록을 내보냈습니다." },
+    "conversationExportFailed": { "message": "대화를 내보내지 못했습니다: $error$", "placeholders": { "error": { "content": "$1"}} },
+    "conversationImported": { "message": "대화 기록을 가져와 현재 대화를 대체했습니다." },
+    "conversationImportInvalid": { "message": "가져오기 실패: AskPage에서 내보낸 대화 파일이 아니거나 파일이 손상되었습니다." },
+    "conversationImportUnsupportedVersion": { "message": "가져오기 실패: 이 대화 파일은 더 새로운 버전의 AskPage에서 만들어졌습니다. 먼저 확장 프로그램을 업데이트하세요." },
+    "conversationImportBusy": { "message": "현재 작업이 끝난 후 대화를 가져오세요." }
 }

@@ -578,5 +578,14 @@
     "traceGroupToolCount": { "message": "$count$ tool calls", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "$count$ thoughts", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupStepCount": { "message": "$count$ steps", "placeholders": { "count": { "content": "$1" } } },
-    "conversationSaveFailed": { "message": "The conversation couldn't be saved in the browser and may be lost when the page reloads." }
+    "conversationSaveFailed": { "message": "The conversation couldn't be saved in the browser and may be lost when the page reloads." },
+    "conversationMenuLabel": { "message": "Conversation options" },
+    "exportConversation": { "message": "Export conversation" },
+    "importConversation": { "message": "Import conversation" },
+    "conversationExported": { "message": "Exported this site's conversation." },
+    "conversationExportFailed": { "message": "Couldn't export the conversation: $error$", "placeholders": { "error": { "content": "$1"}} },
+    "conversationImported": { "message": "Imported the conversation and replaced the current one." },
+    "conversationImportInvalid": { "message": "Import failed: this isn't a conversation file exported by AskPage, or the file is damaged." },
+    "conversationImportUnsupportedVersion": { "message": "Import failed: this conversation file comes from a newer version of AskPage. Update the extension first." },
+    "conversationImportBusy": { "message": "Wait for the current task to finish before importing a conversation." }
 }
