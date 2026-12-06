@@ -14,6 +14,8 @@ assert.strictEqual(persistence.getConversationHost({ hostname: 'a.example.com', 
 assert.strictEqual(persistence.getConversationHost({ hostname: '', protocol: 'file:' }), 'file:', 'file:// 頁面共用一份');
 assert.strictEqual(persistence.getStorageKey('example.com'), 'ASKPAGE_CONVERSATION:example.com');
 assert.strictEqual(persistence.isConversationStorageKey('ASKPAGE_CONVERSATION:example.com'), true);
+assert.strictEqual(persistence.getMetaKey('example.com'), 'ASKPAGE_CONVERSATION_META:example.com');
+assert.strictEqual(persistence.isConversationStorageKey('ASKPAGE_CONVERSATION_META:example.com'), true, '設定匯出也要排除 meta');
 assert.strictEqual(persistence.isConversationStorageKey('ASKPAGE_PROMPT_HISTORY'), false);
 assert.strictEqual(persistence.isConversationStorageKey(undefined), false);
 
@@ -71,9 +73,24 @@ assert.strictEqual(snapshot.revision, 'w1:1');
 assert.strictEqual(snapshot.updatedAt, 1000);
 assert.strictEqual(snapshot.interrupted, false, '預設不是中斷狀態');
 assert.strictEqual(persistence.buildStorageSnapshot({ history: [], interrupted: true }).interrupted, true);
-assert.strictEqual(snapshot.taskTabId, null);
-assert.strictEqual(persistence.buildStorageSnapshot({ history: [], interrupted: true, taskTabId: 7 }).taskTabId, 7, '中斷時記下執行任務的分頁');
-assert.strictEqual(persistence.buildStorageSnapshot({ history: [], interrupted: false, taskTabId: 7 }).taskTabId, null, '沒有任務時不記分頁');
+
+// meta：寫入前比對 revision、判斷誰在執行任務
+{
+    const meta = persistence.buildStorageMeta({ revision: 'w1:1', writerId: 'w1', tabId: 7, running: true, now: 5 });
+    assert.deepStrictEqual(meta, { revision: 'w1:1', writerId: 'w1', tabId: 7, running: true, updatedAt: 5 });
+    assert.deepStrictEqual(persistence.normalizeStorageMeta(meta), meta);
+    assert.deepStrictEqual(
+        persistence.buildStorageMeta({ revision: 'w1:2', writerId: 'w1', tabId: 'x', running: 'yes', now: 6 }),
+        { revision: 'w1:2', writerId: 'w1', tabId: null, running: false, updatedAt: 6 }
+    );
+    for (const bad of [null, 'w1:1', [], {}, { revision: '' }, { revision: 3 }]) {
+        assert.strictEqual(persistence.normalizeStorageMeta(bad), null, JSON.stringify(bad));
+    }
+    assert.deepStrictEqual(
+        persistence.normalizeStorageMeta({ revision: 'w2:1', writerId: 1, tabId: 1.5, running: 1 }),
+        { revision: 'w2:1', writerId: '', tabId: null, running: false, updatedAt: 0 }
+    );
+}
 assert.strictEqual(snapshot.history.length, 3, '只保存 user／assistant turn');
 assert.ok(!('_runtimeOnly' in snapshot.history[0]), '執行期欄位不寫入');
 assert.strictEqual(snapshot.history[0].isSteer, true);
@@ -114,7 +131,6 @@ assert.strictEqual(
 
     const interrupted = persistence.normalizeConversation({ ...snapshot, interrupted: true }, { sanitizeHtml: identity });
     assert.strictEqual(interrupted.interrupted, true, 'storage 快照保留中斷標記');
-    assert.strictEqual(persistence.normalizeConversation({ ...snapshot, interrupted: true, taskTabId: 9 }, { sanitizeHtml: identity }).taskTabId, 9);
     const importedInterrupted = persistence.parseImportText(
         JSON.stringify({ format: 'askpage-conversation', version: 1, history: [], interrupted: true }),
         { sanitizeHtml: identity }

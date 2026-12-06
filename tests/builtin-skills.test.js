@@ -83,6 +83,7 @@ Object.assign(sandbox, {
     applyCustomCommandExecutionMode: async (command) => { modeCalls.push(command); },
     askAI: async (question) => { askCalls.push(question); },
     beginAskTask: () => ({ id: 1, signal: null }),
+    prepareConversationMutation: async () => ({ ok: true, changed: false }),
     finishAskTask() {},
     canUpdateAskTaskUi: () => true
 });

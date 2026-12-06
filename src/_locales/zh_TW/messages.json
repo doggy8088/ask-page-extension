@@ -588,5 +588,10 @@
     "conversationImportInvalid": { "message": "匯入失敗：這不是頁問匯出的對話檔，或檔案內容已損毀。" },
     "conversationImportUnsupportedVersion": { "message": "匯入失敗：這個對話檔來自較新版本的頁問，請先更新擴充功能。" },
     "conversationImportBusy": { "message": "請等目前任務結束後再匯入對話。" },
-    "conversationTaskInterrupted": { "message": "上次的任務在頁面重新整理、換頁或關閉分頁時中斷，以上是中斷前的紀錄。" }
+    "conversationTaskInterrupted": { "message": "上次的任務在頁面重新整理、換頁或關閉分頁時中斷，以上是中斷前的紀錄。" },
+    "conversationOtherTabBusy": { "message": "這個網域的另一個分頁正在執行任務，對話紀錄由它使用中。請等它完成後再試，或在此分頁提問但不保存紀錄。" },
+    "conversationAskWithoutSaving": { "message": "在此分頁提問但不保存" },
+    "conversationUnsavedMode": { "message": "此分頁為不保存模式：對話只留在這個分頁，重新整理或關閉後就會消失；需要保留請先匯出。" },
+    "conversationSaveConflict": { "message": "同網域的另一個分頁已更新對話紀錄，此分頁改為不保存模式，以免覆蓋。重新整理頁面可載入最新紀錄；需要保留目前內容請先匯出。" },
+    "conversationSyncedFromOtherTab": { "message": "已載入同網域其他分頁的最新對話，請確認後再操作一次。" }
 }

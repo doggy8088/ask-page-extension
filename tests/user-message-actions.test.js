@@ -309,6 +309,7 @@ const sandbox = {
     },
     scheduleConversationPersist() {},
     flushConversationPersist() {},
+    prepareConversationMutation: async () => ({ ok: true, changed: false }),
     async askAI(question, selectedText, screenshotDataUrl, inputImageDataUrls, task) {
         askAICalls.push({ question, selectedText, screenshotDataUrl, inputImageDataUrls, task });
         sandbox.appendPersistentMessage('assistant', `AI 針對「${question}」的回答`);

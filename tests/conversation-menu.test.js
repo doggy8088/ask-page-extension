@@ -158,8 +158,13 @@ function createImportHarness() {
             calls.push('apply');
             sandbox.conversationHistory = restored.history;
         },
-        renderConversationHistoryMessages: () => calls.push('render'),
-        appendUsagePromptMessage: async () => calls.push('usage'),
+        prepareResult: { ok: true, changed: false },
+        prepareConversationMutation: async (retry) => {
+            calls.push('prepare');
+            sandbox.lastRetry = retry;
+            return sandbox.prepareResult;
+        },
+        renderCurrentConversation: async () => calls.push(sandbox.conversationHistory.length ? 'render' : 'usage'),
         flushConversationPersist: () => calls.push('flush'),
         setLocalizedInputImageNotice: (key, substitutions, level) => calls.push(`notice:${key}:${level || 'info'}`)
     };
@@ -183,7 +188,7 @@ const fileOf = (value) => ({ text: async () => (typeof value === 'string' ? valu
                 { role: 'assistant', content: '工具', renderedHtml: '<b>ok</b><script>alert(1)</script>' }
             ]
         }));
-        assert.deepStrictEqual(calls, ['reset', 'apply', 'render', 'flush', 'notice:conversationImported:info', 'focus']);
+        assert.deepStrictEqual(calls, ['prepare', 'reset', 'apply', 'render', 'flush', 'notice:conversationImported:info', 'focus']);
         assert.deepStrictEqual([...sandbox.conversationHistory].map((turn) => turn.content), ['匯入的問題', '工具']);
         assert.strictEqual(sandbox.conversationHistory[1].renderedHtml, '<b>ok</b>', '匯入的 HTML 經過消毒');
         assert.strictEqual(sandbox.capturedSelectedText, '', '匯入後不沿用這次開啟時的選取文字');
@@ -193,8 +198,7 @@ const fileOf = (value) => ({ text: async () => (typeof value === 'string' ? valu
     {
         const { sandbox, calls } = createImportHarness();
         await sandbox.importConversationFromFile(fileOf({ format: 'askpage-conversation', version: 1, history: [] }));
-        assert.deepStrictEqual(calls, ['reset', 'apply', 'usage', 'flush', 'notice:conversationImported:info', 'focus']);
-        assert.strictEqual(sandbox.messagesEl.innerHTML, '');
+        assert.deepStrictEqual(calls, ['prepare', 'reset', 'apply', 'usage', 'flush', 'notice:conversationImported:info', 'focus']);
     }
 
     // 格式錯誤、較新版本：只提示，不動目前的對話
@@ -208,6 +212,19 @@ const fileOf = (value) => ({ text: async () => (typeof value === 'string' ? valu
         await sandbox.importConversationFromFile(fileOf(content));
         assert.deepStrictEqual(calls, [`notice:${key}:error`]);
         assert.deepStrictEqual([...sandbox.conversationHistory].map((turn) => turn.content), ['舊對話']);
+    }
+
+    // 同網域另一個分頁正在執行任務：不匯入；選擇不保存模式時以 retry 重新匯入同一個檔案
+    {
+        const { sandbox, calls } = createImportHarness();
+        sandbox.prepareResult = { ok: false, changed: false };
+        const file = fileOf({ format: 'askpage-conversation', version: 1, history: [{ role: 'user', content: '匯入的問題' }] });
+        await sandbox.importConversationFromFile(file);
+        assert.deepStrictEqual(calls, ['prepare']);
+        assert.deepStrictEqual([...sandbox.conversationHistory].map((turn) => turn.content), ['舊對話']);
+        sandbox.prepareResult = { ok: true, changed: false };
+        await sandbox.lastRetry();
+        assert.deepStrictEqual([...sandbox.conversationHistory].map((turn) => turn.content), ['匯入的問題']);
     }
 
     // 讀檔失敗

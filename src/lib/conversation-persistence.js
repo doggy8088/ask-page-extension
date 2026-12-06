@@ -8,6 +8,9 @@
 (function initAskPageConversationPersistence(root) {
 
     const STORAGE_KEY_PREFIX = 'ASKPAGE_CONVERSATION:';
+    // 每個網域另存一份很小的 meta（revision、寫入者、是否有任務在跑），寫入前比對、判斷誰在執行任務時
+    // 都只讀這一份，不用讀可能數 MB 的對話本體。
+    const META_KEY_PREFIX = 'ASKPAGE_CONVERSATION_META:';
     const EXPORT_FORMAT = 'askpage-conversation';
     const FORMAT_VERSION = 1;
     const MAX_INPUT_IMAGES = 4;
@@ -36,8 +39,12 @@
         return `${STORAGE_KEY_PREFIX}${host}`;
     }
 
+    function getMetaKey(host) {
+        return `${META_KEY_PREFIX}${host}`;
+    }
+
     function isConversationStorageKey(key) {
-        return typeof key === 'string' && key.startsWith(STORAGE_KEY_PREFIX);
+        return typeof key === 'string' && (key.startsWith(STORAGE_KEY_PREFIX) || key.startsWith(META_KEY_PREFIX));
     }
 
     function isPlainObject(value) {
@@ -129,18 +136,41 @@
         };
     }
 
-    // 寫入 chrome.storage 的快照；revision 讓同網域的其他分頁判斷紀錄是否被別人改過；
-    // interrupted 表示保存時任務還在執行；taskTabId 是執行任務的分頁，用來判斷任務是否真的已中斷
-    // （同一分頁重新載入或該分頁已關閉），而不是另一個分頁仍在執行。
-    function buildStorageSnapshot({ history, compaction, selectedText, host, revision, interrupted = false, taskTabId = null, now }) {
+    // 寫入 chrome.storage 的快照；revision 與 meta 相同；interrupted 表示保存時任務還在執行。
+    function buildStorageSnapshot({ history, compaction, selectedText, host, revision, interrupted = false, now }) {
         return {
             version: FORMAT_VERSION,
             host: String(host || ''),
             revision: String(revision || ''),
             updatedAt: Number.isFinite(now) ? now : Date.now(),
             interrupted: interrupted === true,
-            taskTabId: interrupted === true && Number.isInteger(taskTabId) ? taskTabId : null,
             ...serializeConversation({ history, compaction, selectedText })
+        };
+    }
+
+    // 與快照一起寫入的 meta：writerId 是寫入的內容腳本實例，tabId 是它所在的分頁，
+    // running 表示寫入時它有任務在跑；其他分頁據此詢問該實例是否仍在執行。
+    function buildStorageMeta({ revision, writerId, tabId = null, running = false, now }) {
+        return {
+            revision: String(revision || ''),
+            writerId: String(writerId || ''),
+            tabId: Number.isInteger(tabId) ? tabId : null,
+            running: running === true,
+            updatedAt: Number.isFinite(now) ? now : Date.now()
+        };
+    }
+
+    // 讀回 meta：格式不符視為沒有 meta（revision 為 null）。
+    function normalizeStorageMeta(raw) {
+        if (!isPlainObject(raw) || typeof raw.revision !== 'string' || !raw.revision) {
+            return null;
+        }
+        return {
+            revision: raw.revision,
+            writerId: typeof raw.writerId === 'string' ? raw.writerId : '',
+            tabId: Number.isInteger(raw.tabId) ? raw.tabId : null,
+            running: raw.running === true,
+            updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0
         };
     }
 
@@ -264,8 +294,7 @@
             compaction: serializeCompaction(raw.compaction, history.length),
             selectedText: raw.selectedText || '',
             // 匯入檔不帶任務狀態；只有 storage 快照才會標記中斷。
-            interrupted: !requireExportFormat && raw.interrupted === true,
-            taskTabId: !requireExportFormat && Number.isInteger(raw.taskTabId) ? raw.taskTabId : null
+            interrupted: !requireExportFormat && raw.interrupted === true
         };
     }
 
@@ -289,14 +318,18 @@
 
     const AskPageConversationPersistence = Object.freeze({
         STORAGE_KEY_PREFIX,
+        META_KEY_PREFIX,
         EXPORT_FORMAT,
         FORMAT_VERSION,
         FORBIDDEN_HTML_ATTRIBUTES,
         getConversationHost,
         getStorageKey,
+        getMetaKey,
         isConversationStorageKey,
         serializeConversation,
         buildStorageSnapshot,
+        buildStorageMeta,
+        normalizeStorageMeta,
         buildExportPayload,
         buildExportFileName,
         normalizeConversation,

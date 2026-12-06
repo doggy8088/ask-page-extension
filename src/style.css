@@ -2802,6 +2802,33 @@
   white-space: nowrap;
 }
 
+/* 同網域另一個分頁在執行任務時的提示（不寫進對話紀錄）。 */
+#gemini-qna-messages .askpage-conversation-busy p {
+  margin: 0 0 8px;
+}
+
+.askpage-conversation-busy-btn {
+  padding: 6px 14px;
+  background: rgba(27, 59, 99, 0.72);
+  border: 1px solid rgba(117, 216, 255, 0.26);
+  border-radius: 8px;
+  color: #dbeeff;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.askpage-conversation-busy-btn:hover {
+  background: rgba(22, 135, 255, 0.3);
+  border-color: rgba(117, 216, 255, 0.5);
+}
+
+.askpage-conversation-busy-btn:focus-visible {
+  outline: 2px solid var(--askpage-blue-2);
+  outline-offset: 2px;
+}
+
 .askpage-screenshot-menu-item:disabled,
 .askpage-screenshot-menu-item:disabled:hover {
   background: transparent;

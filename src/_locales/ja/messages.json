@@ -588,5 +588,10 @@
     "conversationImportInvalid": { "message": "インポートに失敗しました：AskPage でエクスポートした会話ファイルではないか、ファイルが破損しています。" },
     "conversationImportUnsupportedVersion": { "message": "インポートに失敗しました：この会話ファイルは新しいバージョンの AskPage で作成されています。先に拡張機能を更新してください。" },
     "conversationImportBusy": { "message": "現在のタスクが完了してから会話をインポートしてください。" },
-    "conversationTaskInterrupted": { "message": "前回のタスクはページの再読み込み、移動、またはタブを閉じたことにより中断されました。上記は中断前の履歴です。" }
+    "conversationTaskInterrupted": { "message": "前回のタスクはページの再読み込み、移動、またはタブを閉じたことにより中断されました。上記は中断前の履歴です。" },
+    "conversationOtherTabBusy": { "message": "このサイトの別のタブでタスクを実行中のため、会話履歴はそのタブが使用しています。完了してから再試行するか、このタブで保存せずに質問してください。" },
+    "conversationAskWithoutSaving": { "message": "このタブで保存せずに質問" },
+    "conversationUnsavedMode": { "message": "このタブは保存しないモードです。会話はこのタブにのみ残り、再読み込みや閉じると消えます。残したい場合は先にエクスポートしてください。" },
+    "conversationSaveConflict": { "message": "同じサイトの別のタブが会話履歴を更新したため、上書きしないようこのタブは保存しないモードになりました。ページを再読み込みすると最新の履歴を読み込めます。今の内容を残したい場合は先にエクスポートしてください。" },
+    "conversationSyncedFromOtherTab": { "message": "同じサイトの別のタブから最新の会話を読み込みました。確認してからもう一度操作してください。" }
 }
