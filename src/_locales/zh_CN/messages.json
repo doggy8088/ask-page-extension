@@ -170,6 +170,7 @@
     "loading": { "message": "加载中" },
     "askPage": { "message": "页问" },
     "dragTitleBar": { "message": "拖动标题栏移动对话框" },
+    "agentMiniLabel": { "message": "页问代理运行中：点击展开对话框，按住可拖动移动" },
     "openPreferences": { "message": "打开选项" },
     "clearConversation": { "message": "清除" },
     "clearConversationTitle": { "message": "清除当前对话（保留提问记录）" },

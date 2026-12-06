@@ -170,6 +170,7 @@
     "loading": { "message": "로드 중" },
     "askPage": { "message": "페이지问" },
     "dragTitleBar": { "message": "제목 표시줄을 드래그하여 대화 상자 이동" },
+    "agentMiniLabel": { "message": "AskPage 에이전트 실행 중: 클릭하면 대화 상자를 열고, 드래그하여 이동" },
     "openPreferences": { "message": "옵션 열기" },
     "clearConversation": { "message": "지우기" },
     "clearConversationTitle": { "message": "현재 대화 지우기(질문 기록은 유지)" },

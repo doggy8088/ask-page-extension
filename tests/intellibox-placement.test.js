@@ -72,6 +72,8 @@ assert.ok(!showSource.includes('.scrollIntoView('), '只捲動提示框本身，
     const calls = [];
     const escSandbox = {
         intelliActive: false,
+        minimized: false,
+        isDialogMinimized: () => escSandbox.minimized,
         isModelMegaMenuOpen: () => false,
         screenshotMenuOpen: false,
         isScreenshotMenuOpen: () => escSandbox.screenshotMenuOpen,
@@ -120,6 +122,14 @@ globalThis.escapeKeyListener = escapeKeyListener;`, escSandbox, { filename: 'con
     event = press();
     assert.deepStrictEqual(calls, ['closeScreenshotMenu'], '截圖選單開著：Esc 只關閉選單');
     assert.ok(event.defaultPrevented && event.stopped, '攔下事件，不關閉對話框');
+
+    // 對話框縮成代理執行中指示器時，鍵盤屬於網頁：Esc 不關閉對話框，也不攔下事件。
+    calls.length = 0;
+    escSandbox.screenshotMenuOpen = false;
+    escSandbox.minimized = true;
+    event = press();
+    assert.deepStrictEqual(calls, [], '縮小狀態：Esc 不做任何事');
+    assert.ok(!event.defaultPrevented && !event.stopped, '縮小狀態：Esc 照常交給網頁');
 }
 
 console.log('intellibox-placement: ok');

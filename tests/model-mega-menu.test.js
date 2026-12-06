@@ -310,6 +310,7 @@ globalThis.megaMenu = { modelMegaMenu, isModelMegaMenuOpen, openModelMegaMenu, c
         let menuOpen = true;
         const escSandbox = {
             intelliActive: false,
+            isDialogMinimized: () => false,
             isModelMegaMenuOpen: () => menuOpen,
             isScreenshotMenuOpen: () => false,
             finishModelMegaMenu() { escCalls.push('finishModelMegaMenu'); menuOpen = false; },

@@ -170,6 +170,7 @@
     "loading": { "message": "読み込み中" },
     "askPage": { "message": "頁問" },
     "dragTitleBar": { "message": "タイトルバーをドラッグしてダイアログを移動" },
+    "agentMiniLabel": { "message": "AskPage エージェント実行中：クリックでダイアログを表示、ドラッグで移動" },
     "openPreferences": { "message": "設定を開く" },
     "clearConversation": { "message": "クリア" },
     "clearConversationTitle": { "message": "現在の会話をクリア（質問履歴は保持）" },
