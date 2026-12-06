@@ -40,6 +40,15 @@ assert.match(
     '重新開啟時還原草稿並聚焦輸入框'
 );
 
+// 清除回呼要在還原草稿之前註冊，中間不可有 await：否則舊送出流程在初始化等待期間完成時，通知會落空，
+// 新輸入框留著已送出的文字，再次關閉又會存回草稿。
+{
+    const registerIndex = createSource.indexOf('activeDialogState.discardRestoredInputDraft = (consumedVersion) => {');
+    const restoreAt = createSource.indexOf('setInputValue(pendingInputDraft.text);');
+    assert.ok(registerIndex >= 0 && registerIndex < restoreAt, '先註冊清除回呼，再還原草稿');
+    assert.ok(!/\bawait\b/.test(createSource.slice(registerIndex, restoreAt)), '註冊與還原之間不可有 await');
+}
+
 // setInputValue 依賴的 let 變數必須在還原草稿之前宣告，否則會落入 TDZ 而拋錯
 const restoreIndex = createSource.indexOf('setInputValue(pendingInputDraft.text);');
 for (const name of ['skillArgumentHintState', 'snippetState', 'restoredInputDraft']) {
@@ -53,7 +62,7 @@ const moduleSource = `let activeDialogState = null;
 let pendingInputDraft = { text: '', owner: null, version: 0 };
 ${section(contentSource, 'function saveInputDraft(text, owner) {', '// 代理執行中指示器的位置')}
 const setInputValueSource = ${JSON.stringify(section(contentSource, '    function setInputValue(value, options = {}) {', '    function setInputImageNotice('))};
-const discardRestoredSource = ${JSON.stringify(section(contentSource, '        activeDialogState.discardRestoredInputDraft = (consumedVersion) => {', '        };') + '        };')};
+const discardRestoredSource = ${JSON.stringify(section(createSource, '        activeDialogState.discardRestoredInputDraft = (consumedVersion) => {', '        };') + '        };')};
 const closeDraftSource = ${JSON.stringify(closeSource.match(/saveInputDraft\([^\n]*\);/)[0])};
 
 function createFakeDialog() {

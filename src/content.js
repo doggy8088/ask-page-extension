@@ -9360,6 +9360,17 @@ async function createDialog() {
         updateModeToggleButtons()
     ]);
 
+    // 草稿被送出時要通知這個對話框清掉還原的內容；在還原的同一處註冊，兩者之間沒有 await，舊流程完成的通知不會落空。
+    if (activeDialogState && activeDialogState.host === host) {
+        activeDialogState.discardRestoredInputDraft = (consumedVersion) => {
+            const restored = restoredInputDraft;
+            if (!restored || restored.version !== consumedVersion || snippetState || input.value !== restored.text) {
+                return;
+            }
+            restoredInputDraft = null;
+            setInputValue('', { resetToSingleLine: true });
+        };
+    }
     if (pendingInputDraft.text) {
         restoredInputDraft = { text: pendingInputDraft.text, version: pendingInputDraft.version };
         setInputValue(pendingInputDraft.text);
@@ -9718,14 +9729,6 @@ async function createDialog() {
     if (activeDialogState && activeDialogState.host === host) {
         activeDialogState.close = closeDialog;
         activeDialogState.restoreMinimized = () => restoreMinimizedDialog({ focusInput: true });
-        activeDialogState.discardRestoredInputDraft = (consumedVersion) => {
-            const restored = restoredInputDraft;
-            if (!restored || restored.version !== consumedVersion || snippetState || input.value !== restored.text) {
-                return;
-            }
-            restoredInputDraft = null;
-            setInputValue('', { resetToSingleLine: true });
-        };
         activeDialogState.minimizeForAgentTask = minimizeDialog;
         activeDialogState.restoreAfterAgentTask = () => restoreMinimizedDialog();
     }
