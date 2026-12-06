@@ -390,6 +390,37 @@ const storedSnapshot = persistenceLibrary.buildStorageSnapshot({
         assert.deepStrictEqual([...api.state().history].map((turn) => turn.content), ['本分頁']);
     }
 
+    // 7b. 同步讀取 storage 期間本地有新的寫入（例如任務結束或匯入後 flush）：不採用讀到的舊快照
+    {
+        const { api, storage, sandbox } = createHarness({ stored: { [KEY]: storedSnapshot } });
+        await api.hydrate();
+        storage[KEY] = { ...storedSnapshot, revision: 'other-tab:20', history: [{ role: 'user', content: '另一個分頁的舊版本' }] };
+        const originalGet = sandbox.chrome.storage.local.get;
+        sandbox.chrome.storage.local.get = async (keys) => {
+            const result = await originalGet(keys);
+            // 讀取還沒回來時，本分頁匯入了新對話並立即寫入
+            sandbox.chrome.storage.local.get = originalGet;
+            api.clear();
+            api.addTurn({ role: 'user', content: '剛匯入' });
+            api.flush();
+            return result;
+        };
+        await api.refresh();
+        assert.deepStrictEqual([...api.state().history].map((turn) => turn.content), ['剛匯入']);
+        await api.flush();
+        assert.deepStrictEqual(storage[KEY].history.map((turn) => turn.content), ['剛匯入']);
+    }
+    {
+        // 開始同步時還有寫入在進行：等它完成後才讀取，讀到的是自己剛寫入的版本，不重設
+        const { api, sandbox } = createHarness();
+        await api.hydrate();
+        api.addTurn({ role: 'user', content: '本分頁' });
+        api.flush();
+        await api.refresh();
+        assert.strictEqual(sandbox.resetCount, 0);
+        assert.deepStrictEqual([...api.state().history].map((turn) => turn.content), ['本分頁']);
+    }
+
     // 8. 任務執行中保存：用已中斷版本的 HTML、標記 interrupted；任務結束後的保存不帶標記
     {
         const { api, storage } = createHarness();

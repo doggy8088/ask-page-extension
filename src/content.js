@@ -8058,12 +8058,23 @@ async function refreshConversationFromStorage() {
     if (!conversationPersistenceReady) {
         return;
     }
-    const isLocalNewer = () => Boolean(activeAskTask) || Boolean(conversationPersistTimer);
+    let chainAtStart = null;
+    // 期間有新的本地寫入（任務結束、匯入等 flush 會換掉寫入鏈），讀到的快照就比記憶體舊，放棄這次同步。
+    const isLocalNewer = () => Boolean(activeAskTask)
+        || Boolean(conversationPersistTimer)
+        || (chainAtStart !== null && conversationPersistChain !== chainAtStart);
     if (isLocalNewer()) {
         return;
     }
     try {
-        await conversationPersistChain;
+        // 等到沒有進行中的寫入，再以當下的寫入鏈為基準。
+        do {
+            chainAtStart = conversationPersistChain;
+            await chainAtStart;
+        } while (chainAtStart !== conversationPersistChain);
+        if (isLocalNewer()) {
+            return;
+        }
         const stored = await readStoredConversation();
         const storedRevision = stored?.revision || null;
         if (isLocalNewer()) {
