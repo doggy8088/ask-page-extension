@@ -211,7 +211,11 @@
                 if (!Array.isArray(cloned)) {
                     return null;
                 }
-                turn[field] = cloned;
+                // 送給模型的回合資料：每個元素都必須是帶字串 type 的物件，否則追問時組裝請求會拋出例外。
+                // 不合格時只捨棄這個欄位（追問時改用 content 文字），不讓整段對話無法還原。
+                if (cloned.every((item) => isPlainObject(item) && typeof item.type === 'string')) {
+                    turn[field] = cloned;
+                }
             }
         }
         if (raw.toolSummary) {

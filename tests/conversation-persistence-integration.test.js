@@ -55,9 +55,16 @@ function section(source, start, end) {
     // 送出新提問前補上終止標記；執行工具前先寫入（工具可能讓頁面跳轉）
     assert.match(contentSource, /closeDanglingUserTurn\(\);\s*const userTurn = addConversationTurn\('user', question,/);
     assert.match(
-        section(contentSource, '    async function executeToolCalls(', '        const results = [];'),
-        /await flushConversationPersist\(\);/
+        section(contentSource, '    async function executeToolCalls(', '            const toolResult = await executeToolCall('),
+        /for \(const \[index, toolCall\] of toolCalls\.entries\(\)\) \{[\s\S]*await flushConversationPersist\(\);\s*throwIfAskTaskCancelled/,
+        '每個工具執行前都寫入，包含同批前面工具的結果'
     );
+    // 任務執行中保存這一輪的選取文字（回答成功後才寫入 conversationSelectedText）
+    assert.match(
+        section(contentSource, '    async function askAI(question', '        await ensureSkillsRuntime();'),
+        /if \(taskContext\) \{[\s\S]*taskContext\.selectedText = capturedSelectedText;/
+    );
+    assert.match(writeSource, /selectedText: typeof activeAskTask\?\.selectedText === 'string' \? activeAskTask\.selectedText : conversationSelectedText,/);
 
     // 匯入的訊息不綁定斜線指令等互動屬性，連同 Markdown 轉出的 HTML 一起移除
     assert.match(section(contentSource, '    function renderConversationHistoryMessages() {', '        resumeActiveMessagesAutoScroll(messagesEl'), /disableInteractiveCommands: turn\.imported === true,/);
@@ -404,6 +411,19 @@ const storedSnapshot = persistenceLibrary.buildStorageSnapshot({
         assert.strictEqual(storage[KEY].taskTabId, null);
     }
 
+    // 8b. 任務執行中保存這一輪的選取文字；任務結束後用 conversationSelectedText
+    {
+        const { api, storage } = createHarness();
+        await api.hydrate();
+        api.addTurn({ role: 'user', content: '這段是什麼意思' });
+        api.setActiveTask({ id: 4, selectedText: '本輪選取' });
+        await api.flush();
+        assert.strictEqual(storage[KEY].selectedText, '本輪選取');
+        api.setActiveTask(null);
+        await api.flush();
+        assert.strictEqual(storage[KEY].selectedText, '', '這個 harness 沒有成功回答，沿用 conversationSelectedText');
+    }
+
     // 9. 還原中斷的任務：只有同一分頁重新載入或執行任務的分頁已關閉才算中斷
     const interruptedSnapshot = (taskTabId) => persistenceLibrary.buildStorageSnapshot({
         history: [
@@ -461,6 +481,23 @@ const storedSnapshot = persistenceLibrary.buildStorageSnapshot({
         storage[KEY] = { ...interruptedSnapshot(3), revision: 'closed-tab:2' };
         await api.refresh();
         assert.deepStrictEqual([...api.state().history].map((turn) => turn.content), ['問題', '執行過程', 'conversationTaskInterrupted']);
+    }
+
+    {
+        // 採用時另一分頁仍在執行；之後那個分頁關閉而沒有再寫入（revision 不變），再開啟對話框時補上說明
+        const liveTabs = [3, 9];
+        const { api, storage } = createHarness({ stored: { [KEY]: interruptedSnapshot(3) }, tabId: 9, liveTabs });
+        await api.hydrate();
+        assert.strictEqual(api.state().history.length, 2);
+        await api.refresh();
+        assert.strictEqual(api.state().history.length, 2, '任務分頁還在：不補');
+        liveTabs.splice(0, 1);
+        await api.refresh();
+        assert.deepStrictEqual([...api.state().history].map((turn) => turn.content), ['問題', '執行過程', 'conversationTaskInterrupted']);
+        await api.flush();
+        assert.strictEqual(storage[KEY].interrupted, false);
+        await api.refresh();
+        assert.strictEqual(api.state().history.length, 3, '寫回後不再重複補');
     }
 
     // 10. 送出新提問前：模型看到的最後一則是沒有回覆的提問時補上隱藏的終止標記

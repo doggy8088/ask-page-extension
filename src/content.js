@@ -8060,7 +8060,17 @@ async function refreshConversationFromStorage() {
         await conversationPersistChain;
         const stored = await readStoredConversation();
         const storedRevision = stored?.revision || null;
-        if (isLocalNewer() || storedRevision === conversationStoredRevision) {
+        if (isLocalNewer()) {
+            return;
+        }
+        if (storedRevision === conversationStoredRevision) {
+            // 內容沒變，但上次採用時另一個分頁的任務還在執行：那個分頁之後關閉不會再寫入，
+            // 所以每次開啟對話框都重新確認，確定中斷時補上說明（寫回後不再標記中斷）。
+            if (stored?.interrupted === true && conversationHistory.length > 0
+                && await isRestoredTaskInterrupted({ interrupted: true, taskTabId: Number.isInteger(stored.taskTabId) ? stored.taskTabId : null })
+                && !isLocalNewer() && storedRevision === conversationStoredRevision) {
+                appendInterruptedTaskNotice();
+            }
             return;
         }
         const restored = stored ? normalizeStoredConversation(stored) : null;
@@ -8097,7 +8107,7 @@ async function writePersistedConversation() {
     const snapshot = persistence.buildStorageSnapshot({
         history,
         compaction: conversationCompactionState,
-        selectedText: conversationSelectedText,
+        selectedText: typeof activeAskTask?.selectedText === 'string' ? activeAskTask.selectedText : conversationSelectedText,
         host: conversationPersistenceHost,
         revision,
         interrupted: Boolean(activeAskTask),
@@ -17139,11 +17149,12 @@ async function createDialog() {
     // 每個工具完成就透過 onToolResult 回報，中途取消時已完成的工具才不會被當成未執行。
     // 若使用者中途送出 Steer 引導，已開始的單一工具照常完成，尚未開始的同批次工具直接跳過。
     async function executeToolCalls(toolCalls, onToolStatus = () => {}, toolContext = {}, onToolResult = () => {}) {
-        // 點擊、輸入或 run_js 可能讓頁面跳轉，內容腳本隨之消失：執行工具前先把目前的紀錄寫入。
-        await flushConversationPersist();
         const results = [];
         const cancellationContext = toolContext.task || toolContext.signal;
         for (const [index, toolCall] of toolCalls.entries()) {
+            // 點擊、輸入或 run_js 可能讓頁面跳轉，內容腳本隨之消失：每個工具執行前都先把目前的紀錄
+            // （包含同批前面工具的結果）寫入，不依賴節流排程或卸載時的非同步寫入。
+            await flushConversationPersist();
             throwIfAskTaskCancelled(cancellationContext);
             if (toolContext.task?.steerBuffer?.hasPending()) {
                 const skippedToolResult = globalThis.AskPageAgentProgress?.buildSkippedBySteerToolResult
@@ -20906,6 +20917,11 @@ async function createDialog() {
 
     async function askAI(question, capturedSelectedText = '', screenshotDataUrl = null, inputImageDataUrls = [], taskContext = null) {
         throwIfAskTaskCancelled(taskContext);
+        if (taskContext) {
+            // 回答成功後才會寫入 conversationSelectedText；任務執行中保存時改用這一輪的選取文字，
+            // 回答前重新整理或換頁，還原後追問仍保有這一輪的選取內容。
+            taskContext.selectedText = capturedSelectedText;
+        }
         // 各 provider 以同步的 hasAutoSkills() 決定是否開啟工具，必須先載入技能才不會漏送 load_skill。
         await ensureSkillsRuntime();
         const activeConfig = await getActiveProviderConfig();

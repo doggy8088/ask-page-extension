@@ -192,6 +192,22 @@ for (const badTurn of [
     assert.deepStrictEqual(result, { ok: false, reason: 'invalid-turn' }, JSON.stringify(badTurn));
 }
 
+// 工具回合資料的元素不合格：只捨棄該欄位（追問時改用 content 文字），其餘照常匯入
+for (const badBlocks of [[null], ['text'], [{ text: 'no type' }], [{ type: 1 }], [[{ type: 'text' }]]]) {
+    const result = persistence.parseImportText(JSON.stringify({
+        format: 'askpage-conversation',
+        version: 1,
+        history: [
+            { role: 'user', content: 'ok' },
+            { role: 'assistant', content: '回答', anthropicBlocks: badBlocks, geminiSteps: badBlocks }
+        ]
+    }), { sanitizeHtml: identity });
+    assert.strictEqual(result.ok, true, JSON.stringify(badBlocks));
+    assert.strictEqual(result.history[1].content, '回答');
+    assert.ok(!('anthropicBlocks' in result.history[1]), JSON.stringify(badBlocks));
+    assert.ok(!('geminiSteps' in result.history[1]), JSON.stringify(badBlocks));
+}
+
 // ---------- 匯入值的清理 ----------
 {
     const result = persistence.parseImportText(JSON.stringify({
