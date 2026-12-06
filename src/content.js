@@ -13257,6 +13257,11 @@ async function createDialog() {
             notifyConversationSyncedFromOtherTab();
             return;
         }
+        // 等待同步期間對話可能已被清除（清除與編輯重送同時等同一次同步）：訊息已不在對話框裡就停止，
+        // 否則找不到舊 turn 時會重新新增提問，把剛清除的問題又送給模型並保存。
+        if (!messageElement.isConnected) {
+            return;
+        }
 
         const task = beginAskTask();
         if (!task) {
