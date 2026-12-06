@@ -20,6 +20,9 @@ let activeAskTask = null;
 let askTaskSequence = 0;
 let dialogStylesTextPromise = null;
 let lastDialogPosition = null;
+// 關閉對話框時輸入框裡還沒送出的文字；重新開啟時放回輸入框，使用者回網頁查資料後可以接著打。
+// 只存在這個分頁的記憶體中，重新整理頁面後就清空。
+let pendingInputDraft = '';
 // 代理執行中指示器最後記憶的位置（left/top，單位 px）；undefined 表示尚未從 storage 載入。
 let agentMiniSavedPosition;
 const MAX_INPUT_VISIBLE_LINES = 5;
@@ -9337,7 +9340,11 @@ async function createDialog() {
         updateModeToggleButtons()
     ]);
 
-    resizeQuestionInput({ resetToSingleLine: true });
+    if (pendingInputDraft) {
+        setInputValue(pendingInputDraft);
+    } else {
+        resizeQuestionInput({ resetToSingleLine: true });
+    }
     input.focus();
 
     function createInlineSlashCommandMarkup(command) {
@@ -9659,6 +9666,7 @@ async function createDialog() {
     dialogKeyIsolation?.setTargetResolver(resolveDialogKeyTarget);
 
     function closeDialog() {
+        pendingInputDraft = input.value;
         stopDialogDrag();
         endAgentMiniDrag();
         window.removeEventListener('resize', handleAgentMiniViewportResize);
