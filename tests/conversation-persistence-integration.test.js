@@ -31,7 +31,7 @@ function section(source, start, end) {
     assert.match(compactionSource, /scheduleConversationPersist\(\);/, '套用壓縮摘要後排程保存');
 
     const finishSource = section(contentSource, 'function finishAskTask(task) {', 'function canUpdateAskTaskUi(');
-    assert.match(finishSource, /flushConversationPersist\(\);/, '任務結束時立即保存');
+    assert.match(finishSource, /activeAskTask = null;[\s\S]*releaseConversationWriter\(\);/, '任務結束時立即保存，寫入完成前仍持有寫入者狀態');
 
     const clearSource = section(contentSource, 'function clearConversationHistory() {', 'function resetConversationState() {');
     assert.match(clearSource, /resetConversationState\(\);\s*(?:\/\/[^\n]*\n\s*)*flushConversationPersist\(\);/, '清除對話後立即移除保存的紀錄');
@@ -298,6 +298,7 @@ function createHarness({ world = createWorld(), failGet = false, hostname = 'exa
             closeDanglingUserTurn,
             persistableHistory: getPersistableConversationHistory,
             enterUnsaved: enterUnsavedConversationMode,
+            release: releaseConversationWriter,
             ping: getConversationWriterPingResponse,
             writerId: () => conversationPersistWriterId,
             setActiveTask(task) { activeAskTask = task; },
@@ -664,6 +665,31 @@ async function startRunningTask(world, tabId, question = '慢慢來') {
         assert.deepStrictEqual({ ...(await b.api.sync()) }, { changed: false, busy: false });
         assert.deepStrictEqual({ ...(await b.api.sync()) }, { changed: false, busy: false });
         assert.strictEqual(b.api.state().history.length, 3, '不重複補說明');
+    }
+
+    {
+        // 任務剛結束、最終快照還在寫入：仍回報執行中，另一個分頁不會把上一份快照當成中斷而寫回
+        const world = createWorld();
+        const a = await startRunningTask(world, 3);
+        const b = createHarness({ world, tabId: 9 });
+        await b.api.hydrate();
+        let release;
+        world.beforeSet = () => new Promise((resolve) => { release = resolve; });
+        a.api.addTurn({ role: 'assistant', content: 'A 的最終回答' });
+        a.api.setActiveTask(null);
+        const finalWrite = a.api.release();
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.strictEqual(a.api.ping({ writerId: a.api.writerId() }).running, true, '最終快照寫入前仍回報執行中');
+        const during = await b.api.sync();
+        assert.deepStrictEqual({ ...during }, { changed: false, busy: true }, '不補中斷說明、不寫回');
+        world.beforeSet = null;
+        release();
+        await finalWrite;
+        assert.strictEqual(a.api.ping({ writerId: a.api.writerId() }).running, false);
+        assert.strictEqual(a.api.state().unsaved, false, 'A 的最終寫入沒有衝突');
+        const after = await b.api.sync();
+        assert.deepStrictEqual({ ...after }, { changed: true, busy: false });
+        assert.deepStrictEqual(contents(b.api.state().history), ['慢慢來', '執行過程', 'A 的最終回答']);
     }
 
     // 10. 送出新提問前：模型看到的最後一則是沒有回覆的提問時補上隱藏的終止標記

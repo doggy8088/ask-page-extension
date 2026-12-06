@@ -44,6 +44,8 @@ let conversationUnsaved = false;
 let conversationUnsavedReason = '';
 // 已補過中斷說明的 revision：寫回失敗時 meta 仍標記執行中，同一個 revision 不重複補（否則每次變更前都會回報 changed 而卡住）。
 let conversationInterruptNoticeRevision = null;
+// 任務結束後、最終快照寫入完成前的數量：這段期間仍向其他分頁回報執行中，避免被誤判為中斷。
+let conversationReleasePending = 0;
 const conversationPersistWriterId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 // 第一次開啟對話框時才讀取，不在每次載入頁面時都讀取與消毒整份紀錄。
 let conversationRestorePromise = null;
@@ -1042,8 +1044,8 @@ function finishAskTask(task) {
     activeAskTask = null;
     finalizeAgentTodoStateForTask(task, outcome);
     refreshActiveAskTaskButton();
-    // 任務結束時立即保存最終狀態，不等節流計時器。
-    flushConversationPersist();
+    // 任務結束時立即保存最終狀態，不等節流計時器；寫入完成前仍向其他分頁回報執行中。
+    releaseConversationWriter();
 }
 
 function canUpdateAskTaskUi(task) {
@@ -7987,14 +7989,23 @@ function isOtherConversationWriterRunning(meta) {
 }
 
 // 背景頁詢問寫入者時由這裡回覆；改為不保存模式後不再擁有紀錄，回覆沒有在執行，不擋其他分頁。
+// 任務剛結束、最終快照還在寫入時仍回覆執行中：否則其他分頁會把上一份快照當成中斷而寫回，蓋掉最終回答。
 function getConversationWriterPingResponse(request) {
     if (request?.writerId !== conversationPersistWriterId) {
         return null;
     }
     return {
         writerId: conversationPersistWriterId,
-        running: Boolean(activeAskTask) && !conversationUnsaved
+        running: (Boolean(activeAskTask) || conversationReleasePending > 0) && !conversationUnsaved
     };
+}
+
+// 任務結束：寫入最終快照（meta 改為沒有在執行），寫入完成後才釋放寫入者狀態。
+function releaseConversationWriter() {
+    conversationReleasePending++;
+    return Promise.resolve(flushConversationPersist()).finally(() => {
+        conversationReleasePending--;
+    });
 }
 
 // 確定上次的任務已中斷：補一則只給使用者看的中斷說明，並立即寫回，保存的版本不再標記執行中。

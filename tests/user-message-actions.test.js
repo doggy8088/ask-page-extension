@@ -309,6 +309,7 @@ const sandbox = {
     },
     scheduleConversationPersist() {},
     flushConversationPersist() {},
+    releaseConversationWriter() {},
     prepareConversationMutation: async () => ({ ok: true, changed: false }),
     async askAI(question, selectedText, screenshotDataUrl, inputImageDataUrls, task) {
         askAICalls.push({ question, selectedText, screenshotDataUrl, inputImageDataUrls, task });
