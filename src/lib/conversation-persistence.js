@@ -85,6 +85,9 @@
         if (turn.isSteer === true) {
             serialized.isSteer = true;
         }
+        if (turn.imported === true) {
+            serialized.imported = true;
+        }
         for (const field of ['geminiSteps', 'anthropicBlocks']) {
             if (Array.isArray(turn[field])) {
                 const cloned = cloneJson(turn[field]);
@@ -127,14 +130,16 @@
     }
 
     // 寫入 chrome.storage 的快照；revision 讓同網域的其他分頁判斷紀錄是否被別人改過；
-    // interrupted 表示保存時任務還在執行，之後的還原代表任務已被重新整理或換頁中斷。
-    function buildStorageSnapshot({ history, compaction, selectedText, host, revision, interrupted = false, now }) {
+    // interrupted 表示保存時任務還在執行；taskTabId 是執行任務的分頁，用來判斷任務是否真的已中斷
+    // （同一分頁重新載入或該分頁已關閉），而不是另一個分頁仍在執行。
+    function buildStorageSnapshot({ history, compaction, selectedText, host, revision, interrupted = false, taskTabId = null, now }) {
         return {
             version: FORMAT_VERSION,
             host: String(host || ''),
             revision: String(revision || ''),
             updatedAt: Number.isFinite(now) ? now : Date.now(),
             interrupted: interrupted === true,
+            taskTabId: interrupted === true && Number.isInteger(taskTabId) ? taskTabId : null,
             ...serializeConversation({ history, compaction, selectedText })
         };
     }
@@ -160,7 +165,7 @@
     }
 
     // 驗證一筆 turn 並轉成可直接放回 conversationHistory 的物件；任何欄位型別不符就回傳 null。
-    function normalizeTurn(raw, sanitizeHtml) {
+    function normalizeTurn(raw, sanitizeHtml, markImported = false) {
         if (!isPlainObject(raw) || (raw.role !== 'user' && raw.role !== 'assistant')) {
             return null;
         }
@@ -171,7 +176,7 @@
         if (optionalStrings.some((field) => raw[field] !== undefined && typeof raw[field] !== 'string')) {
             return null;
         }
-        const optionalBooleans = ['includeInModelContext', 'hiddenFromUi', 'suppressCopyButton', 'isSteer'];
+        const optionalBooleans = ['includeInModelContext', 'hiddenFromUi', 'suppressCopyButton', 'isSteer', 'imported'];
         if (optionalBooleans.some((field) => raw[field] !== undefined && typeof raw[field] !== 'boolean')) {
             return null;
         }
@@ -195,6 +200,10 @@
         };
         if (raw.isSteer === true) {
             turn.isSteer = true;
+        }
+        // 匯入的訊息即使存回 storage 也維持標記：重繪時不綁定斜線指令等互動元素。
+        if (raw.imported === true || markImported) {
+            turn.imported = true;
         }
         for (const field of ['geminiSteps', 'anthropicBlocks']) {
             if (raw[field]) {
@@ -238,7 +247,7 @@
 
         const history = [];
         for (const rawTurn of raw.history) {
-            const turn = normalizeTurn(rawTurn, sanitizeHtml);
+            const turn = normalizeTurn(rawTurn, sanitizeHtml, requireExportFormat);
             if (!turn) {
                 return { ok: false, reason: 'invalid-turn' };
             }
@@ -251,7 +260,8 @@
             compaction: serializeCompaction(raw.compaction, history.length),
             selectedText: raw.selectedText || '',
             // 匯入檔不帶任務狀態；只有 storage 快照才會標記中斷。
-            interrupted: !requireExportFormat && raw.interrupted === true
+            interrupted: !requireExportFormat && raw.interrupted === true,
+            taskTabId: !requireExportFormat && Number.isInteger(raw.taskTabId) ? raw.taskTabId : null
         };
     }
 

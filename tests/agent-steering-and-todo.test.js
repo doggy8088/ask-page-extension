@@ -340,6 +340,7 @@ function getLocalizedText(key, substitutions = {}) {
             isLikelyToolUnsupportedError: () => false,
             sendRequestWithPromptCacheKeyFallback: async (sendFn, body) => await sendFn(body),
             createToolResult: (success, message, data = {}) => ({ success, message, data }),
+            flushConversationPersist: async () => {},
             executeToolCall: async (toolCall) => {
                 executedCalls.push(toolCall.name);
                 if (toolCall.name === 'read_page') {

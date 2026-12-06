@@ -35,6 +35,10 @@ let conversationPersistRevision = 0;
 // 最後一次成功讀到或寫入的 revision；與 storage 不同代表同網域的其他分頁改過紀錄。
 let conversationStoredRevision = null;
 let conversationPersistErrorNotified = false;
+// 第一次還原時讀取 storage 失敗：之後的保存會提示無法保存，下次開啟對話框時重試。
+let conversationHydrateFailed = false;
+// 這個分頁的 ID（由背景頁回報），保存執行中的任務時一併記下，用來判斷任務是否真的被中斷。
+let conversationTabId = null;
 const conversationPersistWriterId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 // 第一次開啟對話框時才讀取，不在每次載入頁面時都讀取與消毒整份紀錄。
 let conversationRestorePromise = null;
@@ -7919,23 +7923,70 @@ function sanitizeRestoredConversationHtml(html) {
 
 // 保存與匯出共用：仍在執行的軌跡群組改用「已中斷」版本的 HTML（由 syncGroup 提供）。
 function getPersistableConversationHistory() {
-    return conversationHistory.map((turn) => {
-        const interruptedHtml = typeof turn?.buildInterruptedHtml === 'function' ? turn.buildInterruptedHtml() : '';
-        return interruptedHtml ? { ...turn, renderedHtml: interruptedHtml } : turn;
+    return conversationHistory
+        // 仍在串流的回答是半成品，而且不在模型上下文中；存下來還原後會像一般回答，模型卻看不到，因此不保存。
+        .filter((turn) => !String(turn?.extraClassName || '').split(/\s+/).includes('askpage-streaming-answer'))
+        .map((turn) => {
+            const interruptedHtml = typeof turn?.buildInterruptedHtml === 'function' ? turn.buildInterruptedHtml() : '';
+            return interruptedHtml ? { ...turn, renderedHtml: interruptedHtml } : turn;
+        });
+}
+
+// 送出新提問前，模型會看到的最後一則若是沒有回覆的提問（上次任務被重新整理、換頁或關閉分頁中斷），
+// 補一則與使用者終止任務相同的隱藏回合，模型才知道那一輪沒有答案。軌跡群組等不進入上下文的 turn 不算回覆。
+function closeDanglingUserTurn() {
+    const lastContextTurn = conversationHistory.filter((turn) => turn.includeInModelContext !== false).pop();
+    if (lastContextTurn?.role !== 'user') {
+        return null;
+    }
+    const notice = getLocalizedText('turnCancelledNotice');
+    return addConversationTurn('assistant', notice, notice, {
+        includeInModelContext: true,
+        suppressCopyButton: true,
+        hiddenFromUi: true
     });
 }
 
-// 上次保存時任務還在執行（重新整理、換頁或代理操作導致頁面跳轉）：補一則可見的中斷說明。
-// 最後一則是沒有回覆的提問時，模型看到的內容與使用者終止任務相同，下一輪才知道這一輪沒有答案。
+// 向背景頁查詢這個分頁的 ID，以及保存時執行任務的分頁是否還在。
+async function getConversationTabStatus(taskTabId = null) {
+    try {
+        const response = await chrome.runtime.sendMessage({ action: 'get-conversation-tab-status', taskTabId });
+        return {
+            tabId: Number.isInteger(response?.tabId) ? response.tabId : null,
+            taskTabExists: response?.taskTabExists === true
+        };
+    } catch (error) {
+        console.warn('[AskPage] Failed to query the conversation tab status:', error);
+        return { tabId: null, taskTabExists: true };
+    }
+}
+
+// 保存時任務還在執行，只有在「同一分頁重新載入／換頁」或「執行任務的分頁已關閉」時才算中斷；
+// 另一個分頁仍在執行時不算，避免替還在跑的任務寫入錯誤的中斷說明。查不到時保守視為仍在執行。
+// 第一次呼叫時也順便取得這個分頁的 ID，之後保存執行中的任務時記在快照裡。
+async function isRestoredTaskInterrupted(restored) {
+    const taskTabId = restored?.interrupted ? restored.taskTabId : null;
+    if (taskTabId === null && conversationTabId !== null) {
+        return false;
+    }
+    const status = await getConversationTabStatus(taskTabId);
+    if (status.tabId !== null) {
+        conversationTabId = status.tabId;
+    }
+    if (taskTabId === null) {
+        return false;
+    }
+    return taskTabId === conversationTabId || !status.taskTabExists;
+}
+
+// 確定上次的任務已中斷：補一則只給使用者看的中斷說明，並立即寫回，保存的版本不再標記中斷。
 function appendInterruptedTaskNotice() {
-    // 軌跡群組等不進入模型上下文的 turn 不算回覆，只看模型會看到的最後一則。
-    const lastContextTurn = conversationHistory.filter((turn) => turn.includeInModelContext !== false).pop();
-    const hasPendingUserTurn = lastContextTurn?.role === 'user';
     const notice = getLocalizedText('conversationTaskInterrupted');
-    addConversationTurn('assistant', hasPendingUserTurn ? getLocalizedText('turnCancelledNotice') : notice, notice, {
-        includeInModelContext: hasPendingUserTurn,
+    addConversationTurn('assistant', notice, notice, {
+        includeInModelContext: false,
         suppressCopyButton: true
     });
+    flushConversationPersist();
 }
 
 function applyRestoredConversation(restored) {
@@ -7966,26 +8017,32 @@ async function hydratePersistedConversation() {
     try {
         conversationPersistenceHost = persistence.getConversationHost(window.location);
         const stored = await readStoredConversation();
-        if (stored) {
-            const restored = normalizeStoredConversation(stored);
-            if (restored.ok) {
-                applyRestoredConversation(restored);
-                conversationStoredRevision = stored.revision || null;
-                if (restored.interrupted && conversationHistory.length > 0) {
-                    appendInterruptedTaskNotice();
-                    conversationPersistenceReady = true;
-                    // 立即寫回，讓中斷說明與已收尾的狀態成為保存的版本。
-                    flushConversationPersist();
-                    return;
-                }
-            } else {
-                console.warn('[AskPage] Ignored an invalid saved conversation:', restored.reason);
-            }
+        const restored = stored ? normalizeStoredConversation(stored) : null;
+        if (restored && !restored.ok) {
+            console.warn('[AskPage] Ignored an invalid saved conversation:', restored.reason);
+        }
+        const interrupted = await isRestoredTaskInterrupted(restored?.ok ? restored : null);
+        if (conversationHistory.length > 0) {
+            // 先前讀取失敗期間已有新的對話：以這個分頁的記憶體為準，接著寫回。
+            conversationPersistenceReady = true;
+            conversationHydrateFailed = false;
+            scheduleConversationPersist();
+            return;
+        }
+        if (restored?.ok) {
+            applyRestoredConversation(restored);
+            conversationStoredRevision = stored.revision || null;
         }
         conversationPersistenceReady = true;
+        conversationHydrateFailed = false;
+        if (interrupted && conversationHistory.length > 0) {
+            appendInterruptedTaskNotice();
+        }
     } catch (error) {
-        // 讀不到就不寫：避免把讀取失敗當成「沒有紀錄」而覆蓋掉已存的資料。
+        // 讀不到就不寫：避免把讀取失敗當成「沒有紀錄」而覆蓋掉已存的資料。下次開啟對話框時重試。
         console.warn('[AskPage] Failed to restore the saved conversation:', error);
+        conversationHydrateFailed = true;
+        conversationRestorePromise = null;
     }
 }
 
@@ -8010,11 +8067,18 @@ async function refreshConversationFromStorage() {
         if (restored && !restored.ok) {
             return;
         }
+        const interrupted = restored ? await isRestoredTaskInterrupted(restored) : false;
+        if (isLocalNewer()) {
+            return;
+        }
         resetConversationState();
         if (restored) {
             applyRestoredConversation(restored);
         }
         conversationStoredRevision = storedRevision;
+        if (interrupted && conversationHistory.length > 0) {
+            appendInterruptedTaskNotice();
+        }
     } catch (error) {
         console.warn('[AskPage] Failed to reload the saved conversation:', error);
     }
@@ -8023,19 +8087,21 @@ async function refreshConversationFromStorage() {
 async function writePersistedConversation() {
     const persistence = getConversationPersistence();
     const key = persistence.getStorageKey(conversationPersistenceHost);
-    if (!conversationHistory.length) {
+    const history = getPersistableConversationHistory();
+    if (!history.length) {
         await chrome.storage.local.remove(key);
         conversationStoredRevision = null;
         return;
     }
     const revision = `${conversationPersistWriterId}:${++conversationPersistRevision}`;
     const snapshot = persistence.buildStorageSnapshot({
-        history: getPersistableConversationHistory(),
+        history,
         compaction: conversationCompactionState,
         selectedText: conversationSelectedText,
         host: conversationPersistenceHost,
         revision,
         interrupted: Boolean(activeAskTask),
+        taskTabId: conversationTabId,
         now: Date.now()
     });
     await chrome.storage.local.set({ [key]: snapshot });
@@ -8043,12 +8109,16 @@ async function writePersistedConversation() {
     conversationPersistErrorNotified = false;
 }
 
-function handleConversationPersistError(error) {
-    console.warn('[AskPage] Failed to save the conversation:', error);
+function notifyConversationPersistFailure() {
     if (!conversationPersistErrorNotified) {
         conversationPersistErrorNotified = true;
         activeDialogState?.notifyConversationPersistError?.();
     }
+}
+
+function handleConversationPersistError(error) {
+    console.warn('[AskPage] Failed to save the conversation:', error);
+    notifyConversationPersistFailure();
 }
 
 // 依序寫入：快照在輪到時才建立，永遠反映當下的記憶體狀態。
@@ -8059,9 +8129,16 @@ function enqueueConversationPersist() {
     return conversationPersistChain;
 }
 
-// 串流與工具結果會頻繁就地改寫 turn，節流成每秒最多寫一次。
+// 新增訊息與工具結果時排程保存，節流成每秒最多寫一次。
 function scheduleConversationPersist() {
-    if (!conversationPersistenceReady || conversationPersistTimer) {
+    if (!conversationPersistenceReady) {
+        // 還原失敗時不寫入（避免覆蓋讀不到的紀錄），但要讓使用者知道這段對話不會被保存。
+        if (conversationHydrateFailed) {
+            notifyConversationPersistFailure();
+        }
+        return;
+    }
+    if (conversationPersistTimer) {
         return;
     }
     conversationPersistTimer = setTimeout(() => {
@@ -8081,6 +8158,14 @@ function flushConversationPersist() {
     return enqueueConversationPersist();
 }
 
+// 頁面卸載前盡力寫入尚未執行的排程；非同步寫入不保證完成，執行工具前另有寫入作為主要保障。
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', () => {
+        if (conversationPersistTimer) {
+            flushConversationPersist();
+        }
+    });
+}
 
 function requestOpenOptionsPage(targetTab = '') {
     return chrome.runtime.sendMessage({
@@ -9779,6 +9864,13 @@ async function createDialog() {
         await handleAsk();
     }
 
+    function stripInteractiveCommandAttributes(container) {
+        const attributes = getConversationPersistence()?.FORBIDDEN_HTML_ATTRIBUTES || [];
+        attributes.forEach((attribute) => {
+            container.querySelectorAll(`[${attribute}]`).forEach((element) => element.removeAttribute(attribute));
+        });
+    }
+
     function bindInteractiveCommandElements(container) {
         container.querySelectorAll('[data-askpage-command]').forEach((element) => {
             const command = element.getAttribute('data-askpage-command');
@@ -9898,6 +9990,7 @@ async function createDialog() {
                 screenshotDataUrl: turn.screenshotDataUrl || '',
                 inputImageDataUrls: turn.inputImageDataUrls || [],
                 isSteer: turn.isSteer === true,
+                disableInteractiveCommands: turn.imported === true,
                 autoScrollMode: 'none',
                 turn
             });
@@ -11442,6 +11535,7 @@ async function createDialog() {
                 task.learnSession = { draft: null };
             }
             const activeSelectedText = getActiveSelectedText(capturedSelectedText);
+            closeDanglingUserTurn();
             const userTurn = addConversationTurn('user', question, displayedQuestion, { screenshotDataUrl, inputImageDataUrls });
             learnUserTurn = userTurn;
             appendMessage('user', displayedQuestion, {
@@ -12265,7 +12359,13 @@ async function createDialog() {
             renderLatexInElement(element);
         }
         enhanceCodeBlocks(element);
-        bindInteractiveCommandElements(element);
+        if (options.disableInteractiveCommands || element._askpageTurn?.imported === true) {
+            // 匯入的訊息不可信任：Markdown 轉出的 HTML 也可能夾帶斜線指令等屬性，移除後不綁定任何動作。
+            // 也檢查元素上的 turn，任何重新渲染的路徑都不會漏掉。
+            stripInteractiveCommandAttributes(element);
+        } else {
+            bindInteractiveCommandElements(element);
+        }
 
         if (!options.suppressCopyButton && !isRawHtmlResponse) {
             const copyBtn = document.createElement('button');
@@ -17039,6 +17139,8 @@ async function createDialog() {
     // 每個工具完成就透過 onToolResult 回報，中途取消時已完成的工具才不會被當成未執行。
     // 若使用者中途送出 Steer 引導，已開始的單一工具照常完成，尚未開始的同批次工具直接跳過。
     async function executeToolCalls(toolCalls, onToolStatus = () => {}, toolContext = {}, onToolResult = () => {}) {
+        // 點擊、輸入或 run_js 可能讓頁面跳轉，內容腳本隨之消失：執行工具前先把目前的紀錄寫入。
+        await flushConversationPersist();
         const results = [];
         const cancellationContext = toolContext.task || toolContext.signal;
         for (const [index, toolCall] of toolCalls.entries()) {

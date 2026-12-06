@@ -588,5 +588,5 @@
     "conversationImportInvalid": { "message": "导入失败：这不是页问导出的对话文件，或文件内容已损坏。" },
     "conversationImportUnsupportedVersion": { "message": "导入失败：这个对话文件来自较新版本的页问，请先更新扩展程序。" },
     "conversationImportBusy": { "message": "请等当前任务结束后再导入对话。" },
-    "conversationTaskInterrupted": { "message": "上次的任务在页面刷新或跳转时中断，以上是中断前的记录。" }
+    "conversationTaskInterrupted": { "message": "上次的任务在页面刷新、跳转或关闭标签页时中断，以上是中断前的记录。" }
 }

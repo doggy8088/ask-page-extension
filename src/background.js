@@ -901,6 +901,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         return true;
     }
 
+    // 依網域保存對話（#44）：回報呼叫端分頁 ID，以及保存時執行任務的分頁是否還在，
+    // 讓內容腳本判斷「任務被重新整理／關閉中斷」與「另一個分頁仍在執行」。
+    if (request.action === 'get-conversation-tab-status') {
+        const tabId = Number.isInteger(sender.tab?.id) ? sender.tab.id : null;
+        const taskTabId = Number.isInteger(request.taskTabId) ? request.taskTabId : null;
+        if (taskTabId === null || taskTabId === tabId) {
+            sendResponse({ tabId, taskTabExists: taskTabId !== null });
+            return false;
+        }
+        chrome.tabs.get(taskTabId).then(
+            () => sendResponse({ tabId, taskTabExists: true }),
+            () => sendResponse({ tabId, taskTabExists: false })
+        );
+        return true;
+    }
+
     if (request.action === 'open-options-page') {
         Promise.all([
             rememberOptionsSourceTab(sender.tab),

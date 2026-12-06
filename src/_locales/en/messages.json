@@ -588,5 +588,5 @@
     "conversationImportInvalid": { "message": "Import failed: this isn't a conversation file exported by AskPage, or the file is damaged." },
     "conversationImportUnsupportedVersion": { "message": "Import failed: this conversation file comes from a newer version of AskPage. Update the extension first." },
     "conversationImportBusy": { "message": "Wait for the current task to finish before importing a conversation." },
-    "conversationTaskInterrupted": { "message": "The last task was interrupted when the page reloaded or navigated away. The history above is what was saved before that." }
+    "conversationTaskInterrupted": { "message": "The last task was interrupted when the page reloaded, navigated away, or the tab was closed. The history above is what was saved before that." }
 }

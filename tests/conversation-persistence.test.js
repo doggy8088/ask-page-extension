@@ -71,6 +71,9 @@ assert.strictEqual(snapshot.revision, 'w1:1');
 assert.strictEqual(snapshot.updatedAt, 1000);
 assert.strictEqual(snapshot.interrupted, false, '預設不是中斷狀態');
 assert.strictEqual(persistence.buildStorageSnapshot({ history: [], interrupted: true }).interrupted, true);
+assert.strictEqual(snapshot.taskTabId, null);
+assert.strictEqual(persistence.buildStorageSnapshot({ history: [], interrupted: true, taskTabId: 7 }).taskTabId, 7, '中斷時記下執行任務的分頁');
+assert.strictEqual(persistence.buildStorageSnapshot({ history: [], interrupted: false, taskTabId: 7 }).taskTabId, null, '沒有任務時不記分頁');
 assert.strictEqual(snapshot.history.length, 3, '只保存 user／assistant turn');
 assert.ok(!('_runtimeOnly' in snapshot.history[0]), '執行期欄位不寫入');
 assert.strictEqual(snapshot.history[0].isSteer, true);
@@ -111,6 +114,7 @@ assert.strictEqual(
 
     const interrupted = persistence.normalizeConversation({ ...snapshot, interrupted: true }, { sanitizeHtml: identity });
     assert.strictEqual(interrupted.interrupted, true, 'storage 快照保留中斷標記');
+    assert.strictEqual(persistence.normalizeConversation({ ...snapshot, interrupted: true, taskTabId: 9 }, { sanitizeHtml: identity }).taskTabId, 9);
     const importedInterrupted = persistence.parseImportText(
         JSON.stringify({ format: 'askpage-conversation', version: 1, history: [], interrupted: true }),
         { sanitizeHtml: identity }
@@ -137,7 +141,15 @@ assert.throws(() => persistence.normalizeConversation(snapshot, {}), /sanitizeHt
 
     const imported = persistence.parseImportText(JSON.stringify(payload), { sanitizeHtml: identity });
     assert.strictEqual(imported.ok, true);
-    assert.deepStrictEqual(imported.history, persistence.normalizeConversation(payload, { sanitizeHtml: identity }).history);
+    const storedShape = persistence.normalizeConversation(payload, { sanitizeHtml: identity }).history;
+    assert.ok(storedShape.every((turn) => !('imported' in turn)), 'storage 快照的 turn 不會被標成匯入');
+    assert.ok(imported.history.every((turn) => turn.imported === true), '匯入的 turn 一律標記 imported');
+    assert.deepStrictEqual(imported.history.map(({ imported: _flag, ...turn }) => turn), storedShape);
+
+    // 匯入標記會跟著保存，重新整理後仍在
+    const resaved = persistence.buildStorageSnapshot({ history: imported.history, host: 'example.com' });
+    assert.ok(resaved.history.every((turn) => turn.imported === true));
+    assert.ok(persistence.normalizeConversation(resaved, { sanitizeHtml: identity }).history.every((turn) => turn.imported === true));
 
     assert.strictEqual(
         persistence.buildExportFileName('example.com', Date.UTC(2026, 11, 6, 8, 0, 0)),

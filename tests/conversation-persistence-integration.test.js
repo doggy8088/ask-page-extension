@@ -48,8 +48,23 @@ function section(source, start, end) {
 
     // 保存與匯出都用已中斷版本的 HTML，並記錄保存時是否有任務在跑
     const writeSource = section(contentSource, 'async function writePersistedConversation() {', 'function handleConversationPersistError(');
-    assert.match(writeSource, /history: getPersistableConversationHistory\(\),/);
+    assert.match(writeSource, /const history = getPersistableConversationHistory\(\);/);
     assert.match(writeSource, /interrupted: Boolean\(activeAskTask\),/);
+    assert.match(writeSource, /taskTabId: conversationTabId,/, '記下執行任務的分頁，用來判斷是否真的中斷');
+
+    // 送出新提問前補上終止標記；執行工具前先寫入（工具可能讓頁面跳轉）
+    assert.match(contentSource, /closeDanglingUserTurn\(\);\s*const userTurn = addConversationTurn\('user', question,/);
+    assert.match(
+        section(contentSource, '    async function executeToolCalls(', '        const results = [];'),
+        /await flushConversationPersist\(\);/
+    );
+
+    // 匯入的訊息不綁定斜線指令等互動屬性，連同 Markdown 轉出的 HTML 一起移除
+    assert.match(section(contentSource, '    function renderConversationHistoryMessages() {', '        resumeActiveMessagesAutoScroll(messagesEl'), /disableInteractiveCommands: turn\.imported === true,/);
+    assert.match(
+        section(contentSource, '    function renderAssistantMessageElement(', '        if (!options.suppressCopyButton && !isRawHtmlResponse)'),
+        /if \(options\.disableInteractiveCommands \|\| element\._askpageTurn\?\.imported === true\) \{[\s\S]*stripInteractiveCommandAttributes\(element\);\s*\} else \{\s*bindInteractiveCommandElements\(element\);/
+    );
     assert.match(section(contentSource, '    function exportConversation() {', '    // 匯入的檔案不可信任'), /history: getPersistableConversationHistory\(\),/);
 
     // 不在載入頁面時還原：第一次開啟對話框才讀取，之後開啟改為同步其他分頁
@@ -102,9 +117,11 @@ function section(source, start, end) {
 const stateDeclarations = section(contentSource, 'const CONVERSATION_PERSIST_DELAY_MS', '// 代理執行中指示器最後記憶的位置');
 const persistenceFunctions = section(contentSource, 'function getConversationPersistence() {', 'function requestOpenOptionsPage(');
 
-function createHarness({ stored = {}, failGet = false, hostname = 'example.com' } = {}) {
+function createHarness({ stored = {}, failGet = false, hostname = 'example.com', tabId = 7, liveTabs = [7], failTabStatus = false } = {}) {
     const storage = { ...stored };
-    const calls = { set: [], remove: [], sanitize: [] };
+    const calls = { set: [], remove: [], sanitize: [], tabStatus: [] };
+    const windowListeners = {};
+    let getFailures = failGet === true ? Infinity : Number(failGet) || 0;
     const timers = new Map();
     let timerId = 0;
     const sandbox = {
@@ -118,7 +135,12 @@ function createHarness({ stored = {}, failGet = false, hostname = 'example.com' 
         Array,
         Object,
         Boolean,
-        window: { location: { hostname, protocol: 'https:' } },
+        window: {
+            location: { hostname, protocol: 'https:' },
+            addEventListener(type, listener) {
+                (windowListeners[type] ||= []).push(listener);
+            }
+        },
         globalThis: null,
         AskPageConversationPersistence: persistenceLibrary,
         DOMPurify: {
@@ -128,10 +150,21 @@ function createHarness({ stored = {}, failGet = false, hostname = 'example.com' 
             }
         },
         chrome: {
+            runtime: {
+                async sendMessage(message) {
+                    calls.tabStatus.push(message);
+                    if (failTabStatus) {
+                        throw new Error('Extension context invalidated');
+                    }
+                    const taskTabId = message.taskTabId;
+                    return { tabId, taskTabExists: taskTabId !== null && liveTabs.includes(taskTabId) };
+                }
+            },
             storage: {
                 local: {
                     async get(keys) {
-                        if (failGet) {
+                        if (getFailures > 0) {
+                            getFailures--;
                             throw new Error('storage unavailable');
                         }
                         return Object.fromEntries(keys.filter((key) => key in storage).map((key) => [key, JSON.parse(JSON.stringify(storage[key]))]));
@@ -190,14 +223,20 @@ function createHarness({ stored = {}, failGet = false, hostname = 'example.com' 
                 return flushConversationPersist();
             },
             addTurn(turn) { conversationHistory.push(turn); },
+            closeDanglingUserTurn,
+            persistableHistory: getPersistableConversationHistory,
             setActiveTask(task) { activeAskTask = task; },
+            setRestorePromise(promise) { conversationRestorePromise = promise; },
             state: () => ({
                 history: conversationHistory,
                 compaction: conversationCompactionState,
                 selectedText: conversationSelectedText,
                 ready: conversationPersistenceReady,
                 revision: conversationStoredRevision,
-                hasTimer: Boolean(conversationPersistTimer)
+                hasTimer: Boolean(conversationPersistTimer),
+                hydrateFailed: conversationHydrateFailed,
+                restorePromise: conversationRestorePromise,
+                tabId: conversationTabId
             })
         };
     `, sandbox);
@@ -206,7 +245,7 @@ function createHarness({ stored = {}, failGet = false, hostname = 'example.com' 
         timers.clear();
         callbacks.forEach((callback) => callback());
     };
-    return { sandbox, api: sandbox.api, storage, calls, runTimers };
+    return { sandbox, api: sandbox.api, storage, calls, runTimers, windowListeners };
 }
 
 const KEY = 'ASKPAGE_CONVERSATION:example.com';
@@ -356,45 +395,148 @@ const storedSnapshot = persistenceLibrary.buildStorageSnapshot({
         api.setActiveTask({ id: 3 });
         await api.flush();
         assert.strictEqual(storage[KEY].interrupted, true);
+        assert.strictEqual(storage[KEY].taskTabId, 7, '記下執行任務的分頁');
         assert.strictEqual(storage[KEY].history[1].renderedHtml, '<details class="askpage-trace-group" data-state="done">stopped</details>');
         assert.strictEqual(api.state().history[1].renderedHtml, '<details class="askpage-trace-group" data-state="running"></details>', '畫面上的 turn 不受影響');
         api.setActiveTask(null);
         await api.flush();
         assert.strictEqual(storage[KEY].interrupted, false);
+        assert.strictEqual(storage[KEY].taskTabId, null);
     }
 
-    // 9. 還原中斷的任務：補一則可見的中斷說明；最後是沒有回覆的提問時，模型看到終止標記；並立即寫回
+    // 9. 還原中斷的任務：只有同一分頁重新載入或執行任務的分頁已關閉才算中斷
+    const interruptedSnapshot = (taskTabId) => persistenceLibrary.buildStorageSnapshot({
+        history: [
+            { role: 'user', content: '問題' },
+            { role: 'assistant', content: '執行過程', includeInModelContext: false, suppressCopyButton: true }
+        ],
+        host: 'example.com',
+        revision: 'old:1',
+        interrupted: true,
+        taskTabId,
+        now: 1
+    });
     {
-        // 中斷時最後一則是軌跡群組（不進入模型上下文），仍算沒有回覆
-        const interruptedSnapshot = persistenceLibrary.buildStorageSnapshot({
-            history: [
-                { role: 'user', content: '問題' },
-                { role: 'assistant', content: '執行過程', includeInModelContext: false, suppressCopyButton: true }
-            ],
-            host: 'example.com',
-            revision: 'old:1',
-            interrupted: true,
-            now: 1
-        });
-        const { api, storage } = createHarness({ stored: { [KEY]: interruptedSnapshot } });
+        // 同一分頁重新載入：補一則只給使用者看的中斷說明，並立即寫回
+        const { api, storage, calls } = createHarness({ stored: { [KEY]: interruptedSnapshot(7) } });
         await api.hydrate();
         await api.flush();
-        const [, , notice] = api.state().history;
+        assert.deepStrictEqual(JSON.parse(JSON.stringify(calls.tabStatus)), [{ action: 'get-conversation-tab-status', taskTabId: 7 }]);
+        const notice = api.state().history[2];
         assert.strictEqual(notice.role, 'assistant');
-        assert.strictEqual(notice.content, 'turnCancelledNotice');
-        assert.strictEqual(notice.displayContent, 'conversationTaskInterrupted');
-        assert.strictEqual(notice.includeInModelContext, true);
-        assert.strictEqual(api.state().ready, true);
+        assert.strictEqual(notice.content, 'conversationTaskInterrupted');
+        assert.strictEqual(notice.includeInModelContext, false, '說明不進入模型上下文；終止標記在送出新提問時才補');
+        assert.strictEqual(api.state().tabId, 7);
         assert.strictEqual(storage[KEY].interrupted, false, '寫回後不再標記中斷');
         assert.strictEqual(storage[KEY].history.length, 3);
+    }
+    {
+        // 執行任務的分頁已關閉
+        const { api } = createHarness({ stored: { [KEY]: interruptedSnapshot(3) }, tabId: 9, liveTabs: [9] });
+        await api.hydrate();
+        assert.strictEqual(api.state().history.length, 3);
+        assert.strictEqual(api.state().history[2].content, 'conversationTaskInterrupted');
+    }
+    {
+        // 另一個分頁仍在執行：不補說明、不寫回
+        const { api, calls } = createHarness({ stored: { [KEY]: interruptedSnapshot(3) }, tabId: 9, liveTabs: [3, 9] });
+        await api.hydrate();
+        await api.flush();
+        assert.strictEqual(api.state().history.length, 2);
+        assert.strictEqual(api.state().tabId, 9);
+        assert.strictEqual(calls.set.at(-1)[KEY].interrupted, false, '這個分頁沒有任務，寫入時不標記中斷');
+    }
+    {
+        // 查不到分頁狀態：保守視為仍在執行
+        const { api } = createHarness({ stored: { [KEY]: interruptedSnapshot(7) }, failTabStatus: true });
+        await api.hydrate();
+        assert.strictEqual(api.state().history.length, 2);
+        assert.strictEqual(api.state().ready, true);
+        assert.strictEqual(api.state().tabId, null);
+    }
+    {
+        // 開啟對話框時採用其他分頁寫入、且該分頁已關閉的中斷紀錄
+        const { api, storage } = createHarness({ tabId: 9, liveTabs: [9] });
+        await api.hydrate();
+        storage[KEY] = { ...interruptedSnapshot(3), revision: 'closed-tab:2' };
+        await api.refresh();
+        assert.deepStrictEqual([...api.state().history].map((turn) => turn.content), ['問題', '執行過程', 'conversationTaskInterrupted']);
+    }
 
-        // 中斷時最後一則已經有回覆：說明只給使用者看，不進入模型上下文
-        const answeredSnapshot = { ...interruptedSnapshot, history: [{ role: 'user', content: '問題' }, { role: 'assistant', content: '部分回答' }] };
-        const second = createHarness({ stored: { [KEY]: answeredSnapshot } });
-        await second.api.hydrate();
-        const lastTurn = second.api.state().history[2];
-        assert.strictEqual(lastTurn.content, 'conversationTaskInterrupted');
-        assert.strictEqual(lastTurn.includeInModelContext, false);
+    // 10. 送出新提問前：模型看到的最後一則是沒有回覆的提問時補上隱藏的終止標記
+    {
+        const { api } = createHarness();
+        api.addTurn({ role: 'user', content: '問題' });
+        api.addTurn({ role: 'assistant', content: '執行過程', includeInModelContext: false });
+        api.addTurn({ role: 'assistant', content: 'conversationTaskInterrupted', includeInModelContext: false });
+        const marker = api.closeDanglingUserTurn();
+        assert.strictEqual(marker.content, 'turnCancelledNotice');
+        assert.strictEqual(marker.includeInModelContext, true);
+        assert.strictEqual(marker.hiddenFromUi, true);
+        assert.strictEqual(api.state().history.length, 4);
+        // 已補過或最後一則已有回覆：不再補
+        assert.strictEqual(api.closeDanglingUserTurn(), null);
+        assert.strictEqual(api.state().history.length, 4);
+    }
+    {
+        const { api } = createHarness();
+        assert.strictEqual(api.closeDanglingUserTurn(), null, '空對話不補');
+    }
+
+    // 11. 讀取失敗：之後的保存提示無法保存；下次開啟對話框重試，讀到時以記憶體中的新對話為準
+    {
+        const { api, sandbox, storage } = createHarness({ stored: { [KEY]: storedSnapshot }, failGet: 1 });
+        api.setRestorePromise(Promise.resolve());
+        await api.hydrate();
+        assert.strictEqual(api.state().hydrateFailed, true);
+        assert.strictEqual(api.state().restorePromise, null, '清掉 promise，下次開啟對話框會重試');
+        api.addTurn({ role: 'user', content: '讀取失敗期間的提問' });
+        api.schedule();
+        api.schedule();
+        assert.strictEqual(sandbox.notifyCount, 1, '只提示一次');
+
+        await api.hydrate();
+        assert.strictEqual(api.state().ready, true);
+        assert.strictEqual(api.state().hydrateFailed, false);
+        await api.flush();
+        assert.deepStrictEqual(storage[KEY].history.map((turn) => turn.content), ['讀取失敗期間的提問']);
+    }
+    {
+        // 重試時記憶體是空的：照常還原
+        const { api } = createHarness({ stored: { [KEY]: storedSnapshot }, failGet: 1 });
+        await api.hydrate();
+        await api.hydrate();
+        assert.strictEqual(api.state().history.length, 3);
+        assert.strictEqual(api.state().hydrateFailed, false);
+    }
+
+    // 12. 仍在串流的回答不保存
+    {
+        const { api, storage } = createHarness();
+        await api.hydrate();
+        api.addTurn({ role: 'user', content: '問題' });
+        api.addTurn({ role: 'assistant', content: '寫到一半', extraClassName: 'askpage-streaming-answer' });
+        await api.flush();
+        assert.deepStrictEqual(storage[KEY].history.map((turn) => turn.content), ['問題']);
+        assert.strictEqual(api.state().history.length, 2, '畫面上的 turn 不受影響');
+        api.state().history[1].extraClassName = '';
+        assert.strictEqual(api.persistableHistory().length, 2, '串流結束後就保存');
+    }
+
+    // 13. 頁面卸載前寫入尚未執行的排程
+    {
+        const { api, calls, windowListeners } = createHarness();
+        await api.hydrate();
+        assert.strictEqual(windowListeners.pagehide.length, 1);
+        windowListeners.pagehide[0]();
+        await api.flush();
+        assert.strictEqual(calls.set.length + calls.remove.length, 1, '沒有排程時不寫入');
+        api.addTurn({ role: 'user', content: '問題' });
+        api.schedule();
+        windowListeners.pagehide[0]();
+        assert.strictEqual(api.state().hasTimer, false);
+        await api.flush();
+        assert.strictEqual(calls.set.length, 2);
     }
 
     console.log('conversation-persistence-integration tests passed');
