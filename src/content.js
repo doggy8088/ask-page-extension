@@ -7988,6 +7988,30 @@ function isOtherConversationWriterRunning(meta) {
     return meta?.running === true && meta.writerId !== conversationPersistWriterId;
 }
 
+// 詢問 meta 記錄的寫入者狀態。寫入者可能在回覆前剛寫完最終快照（回覆已結束），手上的卻還是執行中的舊快照：
+// 判定已結束後再讀一次 meta，revision 變了就重讀紀錄再問，避免把舊快照當成中斷而補說明、寫回時衝突。
+// record 為 { stored, meta }；stored 為 null 表示沒有讀本體（重讀時會一併讀取）。queryWhenIdle：沒有其他寫入者時仍詢問（取得分頁 ID）。
+async function readConversationWriterState(record, { queryWhenIdle = false } = {}) {
+    let { stored, meta } = record;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const otherRunning = isOtherConversationWriterRunning(meta);
+        const status = otherRunning || queryWhenIdle
+            ? await getConversationWriterStatus(otherRunning ? meta : null)
+            : { alive: null };
+        if (!otherRunning || status.alive !== false) {
+            return { stored, meta, otherRunning, status };
+        }
+        const latestMeta = await readStoredConversationMeta();
+        if ((latestMeta?.revision ?? null) === (meta?.revision ?? null)) {
+            return { stored, meta, otherRunning, status };
+        }
+        ({ stored, meta } = await readStoredConversationRecord());
+        queryWhenIdle = false;
+    }
+    // 一直在變動：不據此判定中斷
+    return { stored, meta, otherRunning: isOtherConversationWriterRunning(meta), status: { alive: null } };
+}
+
 // 背景頁詢問寫入者時由這裡回覆；改為不保存模式後不再擁有紀錄，回覆沒有在執行，不擋其他分頁。
 // 任務剛結束、最終快照還在寫入時仍回覆執行中：否則其他分頁會把上一份快照當成中斷而寫回，蓋掉最終回答。
 function getConversationWriterPingResponse(request) {
@@ -8091,13 +8115,14 @@ async function hydratePersistedConversation() {
     }
     try {
         conversationPersistenceHost = persistence.getConversationHost(window.location);
-        const { stored, meta } = await readStoredConversationRecord();
+        const { stored, meta, otherRunning, status } = await readConversationWriterState(
+            await readStoredConversationRecord(),
+            { queryWhenIdle: true }
+        );
         const restored = stored ? normalizeStoredConversation(stored) : null;
         if (restored && !restored.ok) {
             console.warn('[AskPage] Ignored an invalid saved conversation:', restored.reason);
         }
-        const otherRunning = isOtherConversationWriterRunning(meta);
-        const status = await getConversationWriterStatus(otherRunning ? meta : null);
         conversationStoredRevision = meta?.revision ?? null;
         if (conversationHistory.length > 0) {
             // 先前讀取失敗期間已有新的對話：以這個分頁的記憶體為準，接著寫回。
@@ -8155,13 +8180,11 @@ async function syncConversationWithStorage() {
             return result;
         }
         // 先只讀 meta；revision 不同時才讀可能數 MB 的對話本體。
-        let meta = await readStoredConversationMeta();
-        let stored = null;
-        if ((meta?.revision ?? null) !== conversationStoredRevision) {
-            ({ stored, meta } = await readStoredConversationRecord());
+        let record = { stored: null, meta: await readStoredConversationMeta() };
+        if ((record.meta?.revision ?? null) !== conversationStoredRevision) {
+            record = await readStoredConversationRecord();
         }
-        const otherRunning = isOtherConversationWriterRunning(meta);
-        const status = otherRunning ? await getConversationWriterStatus(meta) : { alive: null };
+        const { stored, meta, otherRunning, status } = await readConversationWriterState(record);
         if (isLocalNewer()) {
             return result;
         }
@@ -8203,6 +8226,11 @@ async function writePersistedConversation() {
     const persistence = getConversationPersistence();
     const key = persistence.getStorageKey(conversationPersistenceHost);
     const metaKey = persistence.getMetaKey(conversationPersistenceHost);
+    if (activeAskTask && conversationTabId === null) {
+        // 還原時查不到分頁 ID：寫入執行中的快照前補查一次，其他分頁才能詢問這個任務是否仍在執行。
+        // 在比對 revision 之前查，不拉長比對到寫入之間的空窗。
+        await getConversationWriterStatus(null);
+    }
     const currentMeta = await readStoredConversationMeta();
     if (conversationUnsaved) {
         return;
@@ -8217,9 +8245,9 @@ async function writePersistedConversation() {
         conversationStoredRevision = null;
         return;
     }
+    const running = Boolean(activeAskTask);
     const revision = `${conversationPersistWriterId}:${++conversationPersistRevision}`;
     const now = Date.now();
-    const running = Boolean(activeAskTask);
     const snapshot = persistence.buildStorageSnapshot({
         history,
         compaction: conversationCompactionState,

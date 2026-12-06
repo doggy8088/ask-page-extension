@@ -927,13 +927,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 
     // 依網域保存對話（#44）：回報呼叫端分頁 ID，並詢問 meta 記錄的寫入者（分頁＋內容腳本實例）是否仍在執行任務。
-    // 只有該實例明確回覆「仍在執行」才算活著；分頁已關閉、重新載入（實例不同）、換到別的網域或逾時都算已結束。
+    // 只有該實例明確回覆「仍在執行」才算活著；分頁已關閉、重新載入（實例不同）或換到別的網域算已結束，逾時回報 null（不確定）。
+    // 寫入者沒記下分頁 ID（當時查不到）時無從詢問，也回報 null，不把可能仍在執行的任務判成中斷。
     if (request.action === 'get-conversation-writer-status') {
         const tabId = Number.isInteger(sender.tab?.id) ? sender.tab.id : null;
         const writerTabId = Number.isInteger(request.writerTabId) ? request.writerTabId : null;
         const writerId = typeof request.writerId === 'string' ? request.writerId : '';
-        if (writerTabId === null || !writerId) {
+        if (!writerId) {
             sendResponse({ tabId, alive: false });
+            return false;
+        }
+        if (writerTabId === null) {
+            sendResponse({ tabId, alive: null });
             return false;
         }
         pingConversationWriter(writerTabId, writerId).then((alive) => sendResponse({ tabId, alive }));

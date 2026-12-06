@@ -90,6 +90,11 @@ function section(source, start, end) {
     assert.match(backgroundSource, /request\.action === 'get-conversation-writer-status'/);
     const pingSource = section(backgroundSource, 'async function pingConversationWriter(', '\n}\n');
     assert.match(pingSource, /if \(response === CONVERSATION_WRITER_PING_TIMEOUT\) \{\s*return null;\s*\}/, '逾時不算已結束');
+    assert.match(
+        section(backgroundSource, "if (request.action === 'get-conversation-writer-status') {", "if (request.action === 'open-options-page') {"),
+        /if \(writerTabId === null\) \{\s*sendResponse\(\{ tabId, alive: null \}\);/,
+        '沒有分頁 ID 時回報不確定'
+    );
     assert.match(pingSource, /return response\?\.writerId === writerId && response\.running === true;[\s\S]*catch \{\s*return false;/);
     assert.ok(!backgroundSource.includes('get-conversation-tab-status'), '舊的分頁存在檢查已移除');
 
@@ -170,7 +175,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 // 一個 world 代表同一個瀏覽器：分頁共用 chrome.storage.local；背景頁依分頁 ID 找到該分頁目前的內容腳本實例詢問。
 // 關閉分頁：instances.delete(tabId)；重新載入：以相同 tabId 建立新的 harness（取代舊實例）。
 function createWorld(initial = {}) {
-    return { storage: clone(initial), instances: new Map(), failStatus: false, beforeSet: null };
+    return { storage: clone(initial), instances: new Map(), failStatus: false, beforeSet: null, beforePingReply: null };
 }
 
 function createHarness({ world = createWorld(), failGet = false, hostname = 'example.com', tabId = 7, incognito = false } = {}) {
@@ -213,12 +218,19 @@ function createHarness({ world = createWorld(), failGet = false, hostname = 'exa
                     if (world.failStatus) {
                         throw new Error('Extension context invalidated');
                     }
-                    const writer = message.writerTabId !== null ? world.instances.get(message.writerTabId) : null;
+                    // 與 background.js 相同：沒有寫入者 → false；有寫入者但沒記下分頁 ID → null（無從詢問）
+                    if (!message.writerId) {
+                        return { tabId, alive: false };
+                    }
+                    if (message.writerTabId === null) {
+                        return { tabId, alive: null };
+                    }
+                    if (world.beforePingReply) {
+                        await world.beforePingReply();
+                    }
+                    const writer = world.instances.get(message.writerTabId);
                     const response = writer?.ping({ action: 'conversation-writer-ping', writerId: message.writerId });
-                    return {
-                        tabId,
-                        alive: Boolean(message.writerId) && response?.writerId === message.writerId && response.running === true
-                    };
+                    return { tabId, alive: response?.writerId === message.writerId && response.running === true };
                 }
             },
             storage: {
@@ -690,6 +702,61 @@ async function startRunningTask(world, tabId, question = '慢慢來') {
         const after = await b.api.sync();
         assert.deepStrictEqual({ ...after }, { changed: true, busy: false });
         assert.deepStrictEqual(contents(b.api.state().history), ['慢慢來', '執行過程', 'A 的最終回答']);
+    }
+
+    {
+        // 寫入者在 ping 回覆前寫完最終快照（回覆已結束）：不把手上的執行中舊快照當成中斷，改讀最新紀錄
+        for (const path of ['hydrate', 'sync']) {
+            const world = createWorld();
+            const a = await startRunningTask(world, 3);
+            const b = createHarness({ world, tabId: 9 });
+            if (path === 'sync') {
+                world.instances.set(3, { ping: () => ({ writerId: a.api.writerId(), running: true }) });
+                await b.api.hydrate();
+                world.instances.set(3, a.api);
+            }
+            world.beforePingReply = async () => {
+                world.beforePingReply = null;
+                a.api.addTurn({ role: 'assistant', content: 'A 的最終回答' });
+                a.api.setActiveTask(null);
+                await a.api.release();
+            };
+            const result = path === 'hydrate' ? await b.api.hydrate() : await b.api.sync();
+            assert.deepStrictEqual(contents(b.api.state().history), ['慢慢來', '執行過程', 'A 的最終回答'], `${path}：採用最終快照、沒有中斷說明`);
+            if (path === 'sync') {
+                assert.deepStrictEqual({ ...result }, { changed: true, busy: false });
+            }
+            assert.strictEqual(b.api.state().revision, world.storage[META_KEY].revision);
+            await b.api.flush();
+            assert.strictEqual(b.api.state().unsaved, false, `${path}：沒有寫入衝突`);
+            assert.strictEqual(a.api.state().unsaved, false);
+        }
+    }
+
+    {
+        // 寫入者還原時查不到分頁 ID（背景頁暫時失聯）：其他分頁回報不確定，不判定中斷、不寫回
+        const world = createWorld();
+        world.failStatus = true;
+        const a = createHarness({ world, tabId: 3 });
+        await a.api.hydrate();
+        assert.strictEqual(a.api.state().tabId, null);
+        a.api.addTurn({ role: 'user', content: '慢慢來' });
+        a.api.setActiveTask({ id: 1 });
+        await a.api.flush();
+        assert.strictEqual(world.storage[META_KEY].tabId, null, '背景頁仍失聯，查不到分頁 ID');
+        world.failStatus = false;
+        const b = createHarness({ world, tabId: 9 });
+        await b.api.hydrate();
+        assert.deepStrictEqual(contents(b.api.state().history), ['慢慢來'], '不補中斷說明');
+        assert.deepStrictEqual({ ...(await b.api.sync()) }, { changed: false, busy: false });
+        assert.strictEqual(b.calls.set.length, 0, '不寫回');
+
+        // 背景頁恢復後，寫入者下一次寫入執行中快照前補查分頁 ID，其他分頁就能確認仍在執行
+        a.api.addTurn({ role: 'assistant', content: '執行過程', includeInModelContext: false, suppressCopyButton: true });
+        await a.api.flush();
+        assert.strictEqual(a.api.state().unsaved, false);
+        assert.strictEqual(world.storage[META_KEY].tabId, 3);
+        assert.deepStrictEqual({ ...(await b.api.sync()) }, { changed: true, busy: true });
     }
 
     // 10. 送出新提問前：模型看到的最後一則是沒有回覆的提問時補上隱藏的終止標記
