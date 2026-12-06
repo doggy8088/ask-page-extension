@@ -49,6 +49,8 @@ let conversationReleasePending = 0;
 const conversationPersistWriterId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 // 第一次開啟對話框時才讀取，不在每次載入頁面時都讀取與消毒整份紀錄。
 let conversationRestorePromise = null;
+// 進行中的同步：重疊的呼叫共用同一次結果，避免較早的讀取延遲返回時蓋掉較新的紀錄。
+let conversationSyncPromise = null;
 // 代理執行中指示器最後記憶的位置（left/top，單位 px）；undefined 表示尚未從 storage 載入。
 let agentMiniSavedPosition;
 const MAX_INPUT_VISIBLE_LINES = 5;
@@ -8156,7 +8158,18 @@ async function hydratePersistedConversation() {
 // 其他分頁的任務已經結束卻仍標記執行中時補上中斷說明。開啟對話框與每次變更對話前都會呼叫。
 // 回傳 changed（記憶體被換掉或補了說明，需要重繪）與 busy（同網域另一個分頁正在執行任務）。
 // 這個分頁有任務在跑、處於不保存模式，或同步期間有新的本地寫入時不動記憶體。
-async function syncConversationWithStorage() {
+// 同一時間只跑一次：連續送出或清除時，後到的呼叫等同一次同步並拿到相同的 changed／busy，
+// 不會有兩次讀取交錯、讓舊版本蓋掉新版本（revision 倒退、已清除的對話又出現）。
+function syncConversationWithStorage() {
+    if (!conversationSyncPromise) {
+        conversationSyncPromise = runConversationSync().finally(() => {
+            conversationSyncPromise = null;
+        });
+    }
+    return conversationSyncPromise;
+}
+
+async function runConversationSync() {
     const result = { changed: false, busy: false };
     if (!conversationPersistenceReady || conversationUnsaved || activeAskTask) {
         return result;

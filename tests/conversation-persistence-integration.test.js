@@ -175,7 +175,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 // 一個 world 代表同一個瀏覽器：分頁共用 chrome.storage.local；背景頁依分頁 ID 找到該分頁目前的內容腳本實例詢問。
 // 關閉分頁：instances.delete(tabId)；重新載入：以相同 tabId 建立新的 harness（取代舊實例）。
 function createWorld(initial = {}) {
-    return { storage: clone(initial), instances: new Map(), failStatus: false, beforeSet: null, beforePingReply: null };
+    return { storage: clone(initial), instances: new Map(), failStatus: false, beforeSet: null, beforePingReply: null, afterGet: null };
 }
 
 function createHarness({ world = createWorld(), failGet = false, hostname = 'example.com', tabId = 7, incognito = false } = {}) {
@@ -241,7 +241,12 @@ function createHarness({ world = createWorld(), failGet = false, hostname = 'exa
                             getFailures--;
                             throw new Error('storage unavailable');
                         }
-                        return Object.fromEntries(keys.filter((key) => key in storage).map((key) => [key, clone(storage[key])]));
+                        const result = Object.fromEntries(keys.filter((key) => key in storage).map((key) => [key, clone(storage[key])]));
+                        if (world.afterGet) {
+                            // 讀到的是當下的資料，延遲之後才交回（模擬較慢的讀取）
+                            await world.afterGet(keys);
+                        }
+                        return result;
                     },
                     async set(items) {
                         const copy = clone(items);
@@ -757,6 +762,54 @@ async function startRunningTask(world, tabId, question = '慢慢來') {
         assert.strictEqual(a.api.state().unsaved, false);
         assert.strictEqual(world.storage[META_KEY].tabId, 3);
         assert.deepStrictEqual({ ...(await b.api.sync()) }, { changed: true, busy: true });
+    }
+
+    {
+        // 同步重疊（連續送出、清除）：較早那次讀到的舊紀錄延遲返回，不可蓋掉後一次採用的版本
+        const world = createWorld();
+        const a = createHarness({ world, tabId: 3 });
+        await a.api.hydrate();
+        a.api.addTurn({ role: 'user', content: '第一題' });
+        await a.api.flush();
+        const b = createHarness({ world, tabId: 9 });
+        await b.api.hydrate();
+        a.api.addTurn({ role: 'assistant', content: '回答' });
+        await a.api.flush();
+        let releaseRead;
+        let readHeld;
+        const held = new Promise((resolve) => { readHeld = resolve; });
+        world.afterGet = (keys) => {
+            if (keys.length !== 2) {
+                return null;
+            }
+            world.afterGet = null;
+            readHeld();
+            return new Promise((resolve) => { releaseRead = resolve; });
+        };
+        const first = b.api.sync();
+        await held;
+        await a.api.clear();
+        assert.strictEqual(world.storage[META_KEY], undefined, 'A 已清除');
+        let atSecondResult = null;
+        const second = b.api.sync().then((result) => {
+            atSecondResult = { result: { ...result }, history: contents(b.api.state().history), revision: b.api.state().revision };
+            return result;
+        });
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+        releaseRead();
+        await Promise.all([first, second]);
+        assert.deepStrictEqual(
+            { history: contents(b.api.state().history), revision: b.api.state().revision },
+            { history: atSecondResult.history, revision: atSecondResult.revision },
+            '後到的同步拿到結果之後，記憶體不會再被較早的讀取改掉'
+        );
+        assert.deepStrictEqual(atSecondResult.result, { ...(await first) }, '重疊的呼叫拿到同一份結果');
+        const caughtUp = await b.api.sync();
+        assert.deepStrictEqual({ ...caughtUp }, { changed: true, busy: false });
+        assert.deepStrictEqual(contents(b.api.state().history), [], '下一次同步跟上清除');
+        assert.strictEqual(b.api.state().revision, null);
     }
 
     // 10. 送出新提問前：模型看到的最後一則是沒有回覆的提問時補上隱藏的終止標記
