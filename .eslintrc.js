@@ -89,7 +89,7 @@ module.exports = {
     },
     {
       // 治理層同時在瀏覽器（content script）與 Node（測試）中使用
-      files: ['src/lib/tool-policy.js', 'src/lib/tool-governance.js', 'src/lib/anthropic-tools.js', 'src/lib/context-compaction.js', 'src/lib/skill-schema.js', 'src/lib/agent-progress.js', 'src/lib/learn-context.js'],
+      files: ['src/lib/tool-policy.js', 'src/lib/tool-governance.js', 'src/lib/anthropic-tools.js', 'src/lib/context-compaction.js', 'src/lib/skill-schema.js', 'src/lib/agent-progress.js', 'src/lib/learn-context.js', 'src/lib/conversation-persistence.js'],
       env: {
         browser: true,
         node: true
