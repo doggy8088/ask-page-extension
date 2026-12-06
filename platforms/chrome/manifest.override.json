@@ -1,6 +1,7 @@
 {
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "activeTab",
     "userScripts"
   ],

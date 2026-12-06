@@ -1442,7 +1442,9 @@
 }
 
 .askpage-toolbar-btn:disabled,
-.askpage-toolbar-btn:disabled:hover {
+.askpage-toolbar-btn:disabled:hover,
+.askpage-toolbar-btn[aria-disabled="true"],
+.askpage-toolbar-btn[aria-disabled="true"]:hover {
   cursor: not-allowed;
   opacity: 0.42;
   transform: none;
@@ -2789,6 +2791,49 @@
   background: linear-gradient(90deg, rgba(51, 164, 255, 0.24), rgba(117, 216, 255, 0.12));
   color: #ffffff;
   outline: none;
+}
+
+/* 清除按鈕的右鍵選單：放在標題列內，top／right 由開啟時依按鈕位置計算。 */
+.askpage-conversation-menu {
+  top: 0;
+  right: 0;
+  bottom: auto;
+  left: auto;
+  white-space: nowrap;
+}
+
+/* 同網域另一個分頁在執行任務時的提示（不寫進對話紀錄）。 */
+#gemini-qna-messages .askpage-conversation-busy p {
+  margin: 0 0 8px;
+}
+
+.askpage-conversation-busy-btn {
+  padding: 6px 14px;
+  background: rgba(27, 59, 99, 0.72);
+  border: 1px solid rgba(117, 216, 255, 0.26);
+  border-radius: 8px;
+  color: #dbeeff;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.askpage-conversation-busy-btn:hover {
+  background: rgba(22, 135, 255, 0.3);
+  border-color: rgba(117, 216, 255, 0.5);
+}
+
+.askpage-conversation-busy-btn:focus-visible {
+  outline: 2px solid var(--askpage-blue-2);
+  outline-offset: 2px;
+}
+
+.askpage-screenshot-menu-item:disabled,
+.askpage-screenshot-menu-item:disabled:hover {
+  background: transparent;
+  color: rgba(219, 238, 255, 0.38);
+  cursor: not-allowed;
 }
 
 .askpage-input-image-count {

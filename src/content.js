@@ -24,6 +24,33 @@ let lastDialogPosition = null;
 // 只存在這個分頁的記憶體中，重新整理頁面後就清空。
 // owner 是存下草稿的對話框的 Symbol（不保留 host，避免已移除的整個對話框留在記憶體）；version 每次存草稿遞增。
 let pendingInputDraft = { text: '', owner: null, version: 0 };
+// 依網域保存的對話紀錄（#44）：內容腳本載入時從 chrome.storage 還原，對話有變動就節流寫回，清除對話時移除。
+const CONVERSATION_PERSIST_DELAY_MS = 1000;
+let conversationPersistenceHost = '';
+// 還原完成前不可寫入，否則空的記憶體狀態會蓋掉已存的紀錄。
+let conversationPersistenceReady = false;
+let conversationPersistTimer = 0;
+let conversationPersistChain = Promise.resolve();
+let conversationPersistRevision = 0;
+// 最後一次成功讀到或寫入的 revision；與 storage 不同代表同網域的其他分頁改過紀錄。
+let conversationStoredRevision = null;
+let conversationPersistErrorNotified = false;
+// 第一次還原時讀取 storage 失敗：之後的保存會提示無法保存，下次開啟對話框時重試。
+let conversationHydrateFailed = false;
+// 這個分頁的 ID（由背景頁回報），寫入 meta 時一併記下，其他分頁據此詢問寫入者是否仍在執行任務。
+let conversationTabId = null;
+// 不保存模式（無痕視窗、使用者選擇、寫入衝突）：之後不再讀寫這個網域的紀錄，直到重新載入頁面。
+let conversationUnsaved = false;
+let conversationUnsavedReason = '';
+// 已補過中斷說明的 revision：寫回失敗時 meta 仍標記執行中，同一個 revision 不重複補（否則每次變更前都會回報 changed 而卡住）。
+let conversationInterruptNoticeRevision = null;
+// 任務結束後、最終快照寫入完成前的數量：這段期間仍向其他分頁回報執行中，避免被誤判為中斷。
+let conversationReleasePending = 0;
+const conversationPersistWriterId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+// 第一次開啟對話框時才讀取，不在每次載入頁面時都讀取與消毒整份紀錄。
+let conversationRestorePromise = null;
+// 進行中的同步：重疊的呼叫共用同一次結果，避免較早的讀取延遲返回時蓋掉較新的紀錄。
+let conversationSyncPromise = null;
 // 代理執行中指示器最後記憶的位置（left/top，單位 px）；undefined 表示尚未從 storage 載入。
 let agentMiniSavedPosition;
 const MAX_INPUT_VISIBLE_LINES = 5;
@@ -865,7 +892,8 @@ function refreshActiveAskTaskButton() {
 function refreshClearConversationButton() {
     const clearButton = getActiveDialogElementById('askpage-clear-conversation-btn');
     if (clearButton) {
-        clearButton.disabled = Boolean(activeAskTask) || conversationHistory.length === 0;
+        // aria-disabled：停用時仍要收得到右鍵事件，才能開啟匯出／匯入選單。
+        clearButton.setAttribute('aria-disabled', String(Boolean(activeAskTask) || conversationHistory.length === 0));
     }
 }
 
@@ -1018,6 +1046,8 @@ function finishAskTask(task) {
     activeAskTask = null;
     finalizeAgentTodoStateForTask(task, outcome);
     refreshActiveAskTaskButton();
+    // 任務結束時立即保存最終狀態，不等節流計時器；寫入完成前仍向其他分頁回報執行中。
+    releaseConversationWriter();
 }
 
 function canUpdateAskTaskUi(task) {
@@ -1756,6 +1786,16 @@ function closeActiveDialog() {
 
 // Listen for the message from the background script
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    // 依網域保存對話（#44）：背景頁代其他分頁詢問這個內容腳本實例是否仍在執行任務。
+    // 每個框架都會收到；只有被詢問的實例回覆，其餘不回應，全部沒回應時背景頁視為已結束。
+    if (request?.action === 'conversation-writer-ping') {
+        const response = getConversationWriterPingResponse(request);
+        if (response) {
+            sendResponse(response);
+        }
+        return false;
+    }
+
     console.log('[AskPage] ===== CONTENT SCRIPT MESSAGE RECEIVED =====');
     console.log('[AskPage] Content script received message:', request);
     console.log('[AskPage] From sender:', sender);
@@ -3482,6 +3522,7 @@ function applyConversationCompactionState(summaryText = '', compactedTurnCount =
         compactedTurnCount: Math.min(validCount, conversationHistory.length),
         updatedAt: Date.now()
     };
+    scheduleConversationPersist();
 }
 
 async function loadAutoCompactionSettings() {
@@ -7825,6 +7866,7 @@ function addConversationTurn(role, content, displayContent = content, options = 
     };
     conversationHistory.push(turn);
     refreshClearConversationButton();
+    scheduleConversationPersist();
     return turn;
 }
 
@@ -7837,6 +7879,7 @@ function truncateConversationFromTurn(turn, newContent, newDisplayContent = newC
         if (typeof conversationCompactionState !== 'undefined' && conversationCompactionState && turnIndex < conversationCompactionState.compactedTurnCount) {
             conversationCompactionState = null;
         }
+        scheduleConversationPersist();
         return turn;
     }
 
@@ -7861,6 +7904,12 @@ const SUBMIT_QUESTION_ICON_SVG = '<svg class="askpage-submit-icon" viewBox="0 0 
 const USER_MESSAGE_EDIT_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/><path d="m15 5 4 4"/></svg>';
 
 function clearConversationHistory() {
+    resetConversationState();
+    // 使用者清除對話：一併移除這個網域保存的紀錄。
+    flushConversationPersist();
+}
+
+function resetConversationState() {
     conversationHistory = [];
     conversationCompactionState = null;
     conversationSelectedText = '';
@@ -7872,6 +7921,426 @@ function clearConversationHistory() {
     // 清除對話等於結束這次頁面工作階段，/learn 的軌跡與草稿一起丟掉。
     resetLearnTraceStore();
     refreshClearConversationButton();
+}
+
+/* --------------------------------------------------
+    依網域保存對話紀錄（#44）
+-------------------------------------------------- */
+function getConversationPersistence() {
+    return globalThis.AskPageConversationPersistence || null;
+}
+
+// 還原與匯入共用：renderedHtml 會直接寫進 innerHTML，先以 DOMPurify 消毒並移除可觸發動作的屬性，
+// 再把中斷任務留下的 pending／running 狀態收尾。沒有 DOMPurify 時捨棄 HTML，改由 content 重新渲染。
+function sanitizeRestoredConversationHtml(html) {
+    const persistence = getConversationPersistence();
+    const sanitized = typeof DOMPurify !== 'undefined' && DOMPurify
+        ? DOMPurify.sanitize(String(html || ''), { FORBID_ATTR: [...persistence.FORBIDDEN_HTML_ATTRIBUTES] })
+        : '';
+    return persistence.settleInterruptedTraceHtml(sanitized);
+}
+
+// 保存與匯出共用：仍在執行的軌跡群組改用「已中斷」版本的 HTML（由 syncGroup 提供）。
+function getPersistableConversationHistory() {
+    return conversationHistory
+        // 仍在串流的回答是半成品，而且不在模型上下文中；存下來還原後會像一般回答，模型卻看不到，因此不保存。
+        .filter((turn) => !String(turn?.extraClassName || '').split(/\s+/).includes('askpage-streaming-answer'))
+        .map((turn) => {
+            const interruptedHtml = typeof turn?.buildInterruptedHtml === 'function' ? turn.buildInterruptedHtml() : '';
+            return interruptedHtml ? { ...turn, renderedHtml: interruptedHtml } : turn;
+        });
+}
+
+// 送出新提問前，模型會看到的最後一則若是沒有回覆的提問（上次任務被重新整理、換頁或關閉分頁中斷），
+// 補一則與使用者終止任務相同的隱藏回合，模型才知道那一輪沒有答案。軌跡群組等不進入上下文的 turn 不算回覆。
+function closeDanglingUserTurn() {
+    const lastContextTurn = conversationHistory.filter((turn) => turn.includeInModelContext !== false).pop();
+    if (lastContextTurn?.role !== 'user') {
+        return null;
+    }
+    const notice = getLocalizedText('turnCancelledNotice');
+    return addConversationTurn('assistant', notice, notice, {
+        includeInModelContext: true,
+        suppressCopyButton: true,
+        hiddenFromUi: true
+    });
+}
+
+// 向背景頁詢問 meta 記錄的寫入者是否仍在執行任務，並順便取得這個分頁的 ID（寫入 meta 時記下）。
+// alive：true 表示該實例明確回覆仍在執行；false 表示已結束；null 表示查詢失敗（不據此擋下或判定中斷）。
+async function getConversationWriterStatus(meta = null) {
+    try {
+        const response = await chrome.runtime.sendMessage({
+            action: 'get-conversation-writer-status',
+            writerTabId: meta?.tabId ?? null,
+            writerId: meta?.writerId || ''
+        });
+        if (Number.isInteger(response?.tabId)) {
+            conversationTabId = response.tabId;
+        }
+        return { alive: typeof response?.alive === 'boolean' ? response.alive : null };
+    } catch (error) {
+        console.warn('[AskPage] Failed to query the conversation writer status:', error);
+        return { alive: null };
+    }
+}
+
+// meta 記錄有任務在跑、而且不是這個內容腳本實例。
+function isOtherConversationWriterRunning(meta) {
+    return meta?.running === true && meta.writerId !== conversationPersistWriterId;
+}
+
+// 詢問 meta 記錄的寫入者狀態。寫入者可能在回覆前剛寫完最終快照（回覆已結束），手上的卻還是執行中的舊快照：
+// 判定已結束後再讀一次 meta，revision 變了就重讀紀錄再問，避免把舊快照當成中斷而補說明、寫回時衝突。
+// record 為 { stored, meta }；stored 為 null 表示沒有讀本體（重讀時會一併讀取）。queryWhenIdle：沒有其他寫入者時仍詢問（取得分頁 ID）。
+async function readConversationWriterState(record, { queryWhenIdle = false } = {}) {
+    let { stored, meta } = record;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const otherRunning = isOtherConversationWriterRunning(meta);
+        const status = otherRunning || queryWhenIdle
+            ? await getConversationWriterStatus(otherRunning ? meta : null)
+            : { alive: null };
+        if (!otherRunning || status.alive !== false) {
+            return { stored, meta, otherRunning, status };
+        }
+        const latestMeta = await readStoredConversationMeta();
+        if ((latestMeta?.revision ?? null) === (meta?.revision ?? null)) {
+            return { stored, meta, otherRunning, status };
+        }
+        ({ stored, meta } = await readStoredConversationRecord());
+        queryWhenIdle = false;
+    }
+    // 一直在變動：不據此判定中斷
+    return { stored, meta, otherRunning: isOtherConversationWriterRunning(meta), status: { alive: null } };
+}
+
+// 背景頁詢問寫入者時由這裡回覆；改為不保存模式後不再擁有紀錄，回覆沒有在執行，不擋其他分頁。
+// 任務剛結束、最終快照還在寫入時仍回覆執行中：否則其他分頁會把上一份快照當成中斷而寫回，蓋掉最終回答。
+function getConversationWriterPingResponse(request) {
+    if (request?.writerId !== conversationPersistWriterId) {
+        return null;
+    }
+    return {
+        writerId: conversationPersistWriterId,
+        running: (Boolean(activeAskTask) || conversationReleasePending > 0) && !conversationUnsaved
+    };
+}
+
+// 任務結束：寫入最終快照（meta 改為沒有在執行），寫入完成後才釋放寫入者狀態。
+function releaseConversationWriter() {
+    conversationReleasePending++;
+    return Promise.resolve(flushConversationPersist()).finally(() => {
+        conversationReleasePending--;
+    });
+}
+
+// 確定上次的任務已中斷：補一則只給使用者看的中斷說明，並立即寫回，保存的版本不再標記執行中。
+// 每個 revision 只補一次；回傳是否有補。
+function appendInterruptedTaskNotice(revision) {
+    if (revision === conversationInterruptNoticeRevision) {
+        return false;
+    }
+    conversationInterruptNoticeRevision = revision;
+    const notice = getLocalizedText('conversationTaskInterrupted');
+    addConversationTurn('assistant', notice, notice, {
+        includeInModelContext: false,
+        suppressCopyButton: true
+    });
+    flushConversationPersist();
+    return true;
+}
+
+function applyRestoredConversation(restored) {
+    conversationHistory = restored.history;
+    conversationCompactionState = restored.compaction ? { ...restored.compaction } : null;
+    conversationSelectedText = restored.selectedText || '';
+    refreshClearConversationButton();
+}
+
+// 對話本體與 meta 一起讀取；meta 的 revision 是比對的依據。
+async function readStoredConversationRecord() {
+    const persistence = getConversationPersistence();
+    const key = persistence.getStorageKey(conversationPersistenceHost);
+    const metaKey = persistence.getMetaKey(conversationPersistenceHost);
+    const result = await chrome.storage.local.get([key, metaKey]);
+    return {
+        stored: result?.[key] ?? null,
+        meta: persistence.normalizeStorageMeta(result?.[metaKey])
+    };
+}
+
+async function readStoredConversationMeta() {
+    const persistence = getConversationPersistence();
+    const metaKey = persistence.getMetaKey(conversationPersistenceHost);
+    const result = await chrome.storage.local.get([metaKey]);
+    return persistence.normalizeStorageMeta(result?.[metaKey]);
+}
+
+function normalizeStoredConversation(stored) {
+    return getConversationPersistence().normalizeConversation(stored, {
+        sanitizeHtml: sanitizeRestoredConversationHtml
+    });
+}
+
+// 無痕視窗與一般視窗共用 chrome.storage.local（manifest 預設 incognito: spanning）：
+// 無痕的對話不寫入、也不讀取一般視窗的紀錄，只留在這個分頁的記憶體中。
+function isIncognitoConversationContext() {
+    return typeof chrome !== 'undefined' && chrome.extension?.inIncognitoContext === true;
+}
+
+// 不保存模式：這個分頁的對話只留在記憶體，不再讀寫該網域的紀錄，直到重新載入頁面。
+// reason：incognito（無痕視窗）、user（同網域另一個分頁在執行任務時，使用者選擇在此分頁提問但不保存）、
+// conflict（寫入前發現紀錄已被其他分頁改過，為了不覆蓋別人的紀錄而停止保存）。
+function enterUnsavedConversationMode(reason) {
+    if (conversationUnsaved) {
+        return;
+    }
+    conversationUnsaved = true;
+    conversationUnsavedReason = reason;
+    if (conversationPersistTimer) {
+        clearTimeout(conversationPersistTimer);
+        conversationPersistTimer = 0;
+    }
+    if (reason !== 'incognito') {
+        activeDialogState?.notifyConversationUnsaved?.(reason);
+    }
+}
+
+async function hydratePersistedConversation() {
+    const persistence = getConversationPersistence();
+    if (!persistence || typeof chrome === 'undefined' || !chrome.storage?.local) {
+        return;
+    }
+    if (isIncognitoConversationContext()) {
+        enterUnsavedConversationMode('incognito');
+        return;
+    }
+    try {
+        conversationPersistenceHost = persistence.getConversationHost(window.location);
+        const { stored, meta, otherRunning, status } = await readConversationWriterState(
+            await readStoredConversationRecord(),
+            { queryWhenIdle: true }
+        );
+        const restored = stored ? normalizeStoredConversation(stored) : null;
+        if (restored && !restored.ok) {
+            console.warn('[AskPage] Ignored an invalid saved conversation:', restored.reason);
+        }
+        conversationStoredRevision = meta?.revision ?? null;
+        if (conversationHistory.length > 0) {
+            // 先前讀取失敗期間已有新的對話：以這個分頁的記憶體為準，接著寫回。
+            conversationPersistenceReady = true;
+            conversationHydrateFailed = false;
+            if (otherRunning && status.alive !== false) {
+                // 另一個分頁的任務可能仍在使用紀錄：保留這個分頁的對話，但不覆寫，改為不保存模式。
+                enterUnsavedConversationMode('conflict');
+                return;
+            }
+            scheduleConversationPersist();
+            return;
+        }
+        if (restored?.ok) {
+            applyRestoredConversation(restored);
+        }
+        conversationPersistenceReady = true;
+        conversationHydrateFailed = false;
+        if (otherRunning && status.alive === false && conversationHistory.length > 0) {
+            appendInterruptedTaskNotice(conversationStoredRevision);
+        }
+    } catch (error) {
+        // 讀不到就不寫：避免把讀取失敗當成「沒有紀錄」而覆蓋掉已存的資料。下次開啟對話框時重試。
+        console.warn('[AskPage] Failed to restore the saved conversation:', error);
+        conversationHydrateFailed = true;
+        conversationRestorePromise = null;
+    }
+}
+
+// 讓記憶體跟上 storage：同網域其他分頁寫入或清除了紀錄時改用 storage 的版本；
+// 其他分頁的任務已經結束卻仍標記執行中時補上中斷說明。開啟對話框與每次變更對話前都會呼叫。
+// 回傳 changed（記憶體被換掉或補了說明，需要重繪）與 busy（同網域另一個分頁正在執行任務）。
+// 這個分頁有任務在跑、處於不保存模式，或同步期間有新的本地寫入時不動記憶體。
+// 同一時間只跑一次：連續送出或清除時，後到的呼叫等同一次同步並拿到相同的 changed／busy，
+// 不會有兩次讀取交錯、讓舊版本蓋掉新版本（revision 倒退、已清除的對話又出現）。
+function syncConversationWithStorage() {
+    if (!conversationSyncPromise) {
+        conversationSyncPromise = runConversationSync().finally(() => {
+            conversationSyncPromise = null;
+        });
+    }
+    return conversationSyncPromise;
+}
+
+async function runConversationSync() {
+    const result = { changed: false, busy: false };
+    if (!conversationPersistenceReady || conversationUnsaved || activeAskTask) {
+        return result;
+    }
+    try {
+        // 先寫入尚未執行的排程；若紀錄已被別人改過，寫入會改為不保存模式。
+        if (conversationPersistTimer) {
+            await flushConversationPersist();
+        }
+        let chainAtStart = null;
+        const isLocalNewer = () => Boolean(activeAskTask)
+            || conversationUnsaved
+            || Boolean(conversationPersistTimer)
+            || (chainAtStart !== null && conversationPersistChain !== chainAtStart);
+        // 等到沒有進行中的寫入，再以當下的寫入鏈為基準；期間有新的本地寫入就放棄這次同步。
+        do {
+            chainAtStart = conversationPersistChain;
+            await chainAtStart;
+        } while (chainAtStart !== conversationPersistChain);
+        if (isLocalNewer()) {
+            return result;
+        }
+        // 先只讀 meta；revision 不同時才讀可能數 MB 的對話本體。
+        let record = { stored: null, meta: await readStoredConversationMeta() };
+        if ((record.meta?.revision ?? null) !== conversationStoredRevision) {
+            record = await readStoredConversationRecord();
+        }
+        const { stored, meta, otherRunning, status } = await readConversationWriterState(record);
+        if (isLocalNewer()) {
+            return result;
+        }
+        const revision = meta?.revision ?? null;
+        if (revision !== conversationStoredRevision) {
+            const restored = stored ? normalizeStoredConversation(stored) : null;
+            if (restored && !restored.ok) {
+                return result;
+            }
+            resetConversationState();
+            if (restored) {
+                applyRestoredConversation(restored);
+            }
+            conversationStoredRevision = revision;
+            result.changed = true;
+        }
+        result.busy = otherRunning && status.alive === true;
+        if (otherRunning && status.alive === false && conversationHistory.length > 0
+            && appendInterruptedTaskNotice(revision)) {
+            result.changed = true;
+        }
+    } catch (error) {
+        console.warn('[AskPage] Failed to reload the saved conversation:', error);
+    }
+    return result;
+}
+
+// 開啟對話框前同步其他分頁的變動；同網域另一個分頁在執行任務時仍可檢視。
+async function refreshConversationFromStorage() {
+    await syncConversationWithStorage();
+}
+
+// 寫入前比對 meta 的 revision：與這個分頁最後讀到或寫入的不同，代表其他分頁改過或清除了紀錄，
+// 不覆蓋，改為不保存模式。對話本體與 meta 在同一次 set 寫入。
+async function writePersistedConversation() {
+    if (conversationUnsaved) {
+        return;
+    }
+    const persistence = getConversationPersistence();
+    const key = persistence.getStorageKey(conversationPersistenceHost);
+    const metaKey = persistence.getMetaKey(conversationPersistenceHost);
+    if (activeAskTask && conversationTabId === null) {
+        // 還原時查不到分頁 ID：寫入執行中的快照前補查一次，其他分頁才能詢問這個任務是否仍在執行。
+        // 在比對 revision 之前查，不拉長比對到寫入之間的空窗。
+        await getConversationWriterStatus(null);
+    }
+    const currentMeta = await readStoredConversationMeta();
+    if (conversationUnsaved) {
+        return;
+    }
+    if ((currentMeta?.revision ?? null) !== conversationStoredRevision) {
+        enterUnsavedConversationMode('conflict');
+        return;
+    }
+    const history = getPersistableConversationHistory();
+    if (!history.length) {
+        await chrome.storage.local.remove([key, metaKey]);
+        conversationStoredRevision = null;
+        return;
+    }
+    const running = Boolean(activeAskTask);
+    const revision = `${conversationPersistWriterId}:${++conversationPersistRevision}`;
+    const now = Date.now();
+    const snapshot = persistence.buildStorageSnapshot({
+        history,
+        compaction: conversationCompactionState,
+        selectedText: typeof activeAskTask?.selectedText === 'string' ? activeAskTask.selectedText : conversationSelectedText,
+        host: conversationPersistenceHost,
+        revision,
+        interrupted: running,
+        now
+    });
+    const meta = persistence.buildStorageMeta({
+        revision,
+        writerId: conversationPersistWriterId,
+        tabId: conversationTabId,
+        running,
+        now
+    });
+    await chrome.storage.local.set({ [key]: snapshot, [metaKey]: meta });
+    conversationStoredRevision = revision;
+    conversationPersistErrorNotified = false;
+}
+
+function notifyConversationPersistFailure() {
+    if (!conversationPersistErrorNotified) {
+        conversationPersistErrorNotified = true;
+        activeDialogState?.notifyConversationPersistError?.();
+    }
+}
+
+function handleConversationPersistError(error) {
+    console.warn('[AskPage] Failed to save the conversation:', error);
+    notifyConversationPersistFailure();
+}
+
+// 依序寫入：快照在輪到時才建立，永遠反映當下的記憶體狀態。
+function enqueueConversationPersist() {
+    conversationPersistChain = conversationPersistChain
+        .then(writePersistedConversation)
+        .catch(handleConversationPersistError);
+    return conversationPersistChain;
+}
+
+// 新增訊息與工具結果時排程保存，節流成每秒最多寫一次。
+function scheduleConversationPersist() {
+    if (conversationUnsaved) {
+        return;
+    }
+    if (!conversationPersistenceReady) {
+        // 還原失敗時不寫入（避免覆蓋讀不到的紀錄），但要讓使用者知道這段對話不會被保存。
+        if (conversationHydrateFailed) {
+            notifyConversationPersistFailure();
+        }
+        return;
+    }
+    if (conversationPersistTimer) {
+        return;
+    }
+    conversationPersistTimer = setTimeout(() => {
+        conversationPersistTimer = 0;
+        enqueueConversationPersist();
+    }, CONVERSATION_PERSIST_DELAY_MS);
+}
+
+function flushConversationPersist() {
+    if (!conversationPersistenceReady || conversationUnsaved) {
+        return conversationPersistChain;
+    }
+    if (conversationPersistTimer) {
+        clearTimeout(conversationPersistTimer);
+        conversationPersistTimer = 0;
+    }
+    return enqueueConversationPersist();
+}
+
+// 頁面卸載前盡力寫入尚未執行的排程；非同步寫入不保證完成，執行工具前另有寫入作為主要保障。
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', () => {
+        if (conversationPersistTimer) {
+            flushConversationPersist();
+        }
+    });
 }
 
 function requestOpenOptionsPage(targetTab = '') {
@@ -7889,6 +8358,14 @@ async function createDialog() {
 
     if (typeof AskPageI18n !== 'undefined') {
         await AskPageI18n.ready;
+    }
+    // 先還原這個網域保存的對話紀錄（之後再開啟時改為同步其他分頁的變動），清除按鈕狀態與訊息重繪才看得到完整紀錄。
+    if (conversationRestorePromise) {
+        await conversationRestorePromise;
+        await refreshConversationFromStorage();
+    } else {
+        conversationRestorePromise = hydratePersistedConversation();
+        await conversationRestorePromise;
     }
 
     const initialSelection = window.getSelection();
@@ -8450,7 +8927,9 @@ async function createDialog() {
     clearConversationBtn.style.cssText = modeToggleButtonBaseStyle;
     clearConversationBtn.title = getLocalizedText('clearConversationTitle');
     clearConversationBtn.setAttribute('aria-label', getLocalizedText('clearConversationTitle'));
-    clearConversationBtn.disabled = Boolean(activeAskTask) || conversationHistory.length === 0;
+    // 用 aria-disabled 而不是 disabled：停用的按鈕收不到右鍵事件，沒有對話時就叫不出「匯入對話」。
+    clearConversationBtn.setAttribute('aria-haspopup', 'menu');
+    clearConversationBtn.setAttribute('aria-disabled', String(Boolean(activeAskTask) || conversationHistory.length === 0));
     clearConversationBtnIcon.setAttribute('aria-hidden', 'true');
     clearConversationBtnIcon.textContent = '🧹';
     clearConversationBtnIcon.style.cssText = `
@@ -8463,6 +8942,40 @@ async function createDialog() {
     clearConversationBtn.appendChild(clearConversationBtnIcon);
     clearConversationBtn.appendChild(clearConversationBtnText);
 
+    // 清除按鈕的右鍵選單：匯出／匯入對話紀錄（#44）。
+    const conversationMenu = document.createElement('div');
+    conversationMenu.className = 'askpage-screenshot-menu askpage-conversation-menu';
+    conversationMenu.setAttribute('role', 'menu');
+    conversationMenu.setAttribute('data-askpage-nondraggable', 'true');
+    conversationMenu.tabIndex = -1;
+    conversationMenu.hidden = true;
+    const conversationMenuItems = [
+        { action: 'export', icon: '📤', labelKey: 'exportConversation' },
+        { action: 'import', icon: '📥', labelKey: 'importConversation' }
+    ].map((item) => {
+        const menuItem = document.createElement('button');
+        menuItem.type = 'button';
+        menuItem.className = 'askpage-screenshot-menu-item';
+        menuItem.setAttribute('role', 'menuitem');
+        menuItem.dataset.action = item.action;
+        menuItem.dataset.labelKey = item.labelKey;
+        menuItem.dataset.icon = item.icon;
+        conversationMenu.appendChild(menuItem);
+        return menuItem;
+    });
+    const conversationImportInput = document.createElement('input');
+    conversationImportInput.type = 'file';
+    conversationImportInput.accept = '.json,application/json';
+    conversationImportInput.hidden = true;
+
+    function applyConversationMenuLabels() {
+        conversationMenu.setAttribute('aria-label', getLocalizedText('conversationMenuLabel'));
+        conversationMenuItems.forEach((menuItem) => {
+            menuItem.textContent = `${menuItem.dataset.icon} ${getLocalizedText(menuItem.dataset.labelKey)}`;
+        });
+    }
+    applyConversationMenuLabels();
+
     providerActions.appendChild(htmlModeBtn);
     providerActions.appendChild(clearConversationBtn);
     providerActions.appendChild(optionsBtn);
@@ -8473,6 +8986,8 @@ async function createDialog() {
     providerHeader.appendChild(providerInfo);
     providerHeader.appendChild(providerActions);
     providerHeader.appendChild(modelMegaMenu);
+    providerHeader.appendChild(conversationMenu);
+    providerHeader.appendChild(conversationImportInput);
 
     const inputArea = document.createElement('div');
     inputArea.id = 'gemini-qna-input-area';
@@ -8851,6 +9366,7 @@ async function createDialog() {
             clearConversationBtnText.textContent = getLocalizedText('clearConversation');
             input.placeholder = getLocalizedText('inputPlaceholder');
             applyComposerLabels();
+            applyConversationMenuLabels();
             refreshActiveAskTaskButton();
             updateModeToggleButtons();
             updateProviderDisplay();
@@ -9524,6 +10040,13 @@ async function createDialog() {
         await handleAsk();
     }
 
+    function stripInteractiveCommandAttributes(container) {
+        const attributes = getConversationPersistence()?.FORBIDDEN_HTML_ATTRIBUTES || [];
+        attributes.forEach((attribute) => {
+            container.querySelectorAll(`[${attribute}]`).forEach((element) => element.removeAttribute(attribute));
+        });
+    }
+
     function bindInteractiveCommandElements(container) {
         container.querySelectorAll('[data-askpage-command]').forEach((element) => {
             const command = element.getAttribute('data-askpage-command');
@@ -9629,7 +10152,8 @@ async function createDialog() {
         });
     }
 
-    if (conversationHistory.length > 0) {
+    // 重新開啟對話框與匯入對話共用：依 conversationHistory 重繪整個訊息區。
+    function renderConversationHistoryMessages() {
         messagesEl.innerHTML = '';
         conversationHistory.forEach((turn) => {
             if (turn.hiddenFromUi) {
@@ -9642,11 +10166,16 @@ async function createDialog() {
                 screenshotDataUrl: turn.screenshotDataUrl || '',
                 inputImageDataUrls: turn.inputImageDataUrls || [],
                 isSteer: turn.isSteer === true,
+                disableInteractiveCommands: turn.imported === true,
                 autoScrollMode: 'none',
                 turn
             });
         });
         resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
+    }
+
+    if (conversationHistory.length > 0) {
+        renderConversationHistoryMessages();
     } else {
         await appendUsagePromptMessage();
     }
@@ -9731,6 +10260,12 @@ async function createDialog() {
         activeDialogState.restoreMinimized = () => restoreMinimizedDialog({ focusInput: true });
         activeDialogState.minimizeForAgentTask = minimizeDialog;
         activeDialogState.restoreAfterAgentTask = () => restoreMinimizedDialog();
+        activeDialogState.notifyConversationPersistError = () => setLocalizedInputImageNotice('conversationSaveFailed', undefined, 'warning');
+        activeDialogState.notifyConversationUnsaved = (reason) => setLocalizedInputImageNotice(getConversationUnsavedNoticeKey(reason), undefined, 'warning');
+    }
+    // 不保存模式持續到重新載入頁面：每次開啟對話框都提醒（無痕視窗除外）。
+    if (conversationUnsaved && conversationUnsavedReason !== 'incognito') {
+        setLocalizedInputImageNotice(getConversationUnsavedNoticeKey(conversationUnsavedReason), undefined, 'warning');
     }
     overlay.addEventListener('click', (e) => {
         if (didDragDialog) {
@@ -9752,6 +10287,10 @@ async function createDialog() {
             closeScreenshotMenu({ restoreFocus: false });
         }
 
+        if (isConversationMenuOpen() && !clickPath.includes(conversationMenu)) {
+            closeConversationMenu({ restoreFocus: false });
+        }
+
         if (!intelliBox.contains(e.target) && !input.contains(e.target)) {
             hideIntelliBox();
         }
@@ -9759,6 +10298,14 @@ async function createDialog() {
     const escapeKeyListener = (e) => {
         // 縮成指示器時鍵盤屬於網頁，Esc 不可關閉對話框。
         if (e.key !== 'Escape' || isDialogMinimized()) {
+            return;
+        }
+
+        // 清除按鈕的右鍵選單開著時，Esc 只關閉選單並把焦點還給清除按鈕。
+        if (isConversationMenuOpen()) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            closeConversationMenu();
             return;
         }
 
@@ -10550,8 +11097,86 @@ async function createDialog() {
         await resetConversation();
     });
 
+    // 重繪目前的對話：匯入、同步其他分頁的變動後共用。
+    async function renderCurrentConversation() {
+        if (conversationHistory.length > 0) {
+            renderConversationHistoryMessages();
+        } else {
+            messagesEl.innerHTML = '';
+            await appendUsagePromptMessage({ showUsageTipOnly: true });
+        }
+    }
+
+    // 變更對話（提問、編輯重送、清除、匯入）前先跟上同網域其他分頁的紀錄（#44）。
+    // 另一個分頁正在執行任務時擋下，並提供「在此分頁提問但不保存」：選擇後改為不保存模式，再執行一次 retry。
+    // 回傳 { ok, changed }：changed 表示記憶體已換成其他分頁的版本並重繪。
+    async function prepareConversationMutation(retry) {
+        removeConversationBusyPrompt();
+        const { changed, busy } = await syncConversationWithStorage();
+        if (changed) {
+            await renderCurrentConversation();
+        }
+        if (busy) {
+            showConversationBusyPrompt(retry);
+            return { ok: false, changed };
+        }
+        return { ok: true, changed };
+    }
+
+    // 記憶體剛換成其他分頁的版本：先讓使用者看過再操作，輸入框的內容保留。
+    function notifyConversationSyncedFromOtherTab() {
+        setLocalizedInputImageNotice('conversationSyncedFromOtherTab', undefined, 'warning');
+    }
+
+    function removeConversationBusyPrompt() {
+        messagesEl.querySelectorAll('.askpage-conversation-busy').forEach((element) => element.remove());
+    }
+
+    // 不寫進對話紀錄的提示：重繪對話時自然消失。
+    function showConversationBusyPrompt(retry) {
+        const prompt = document.createElement('div');
+        prompt.className = 'gemini-msg-assistant askpage-conversation-busy';
+        prompt.setAttribute('role', 'status');
+        const text = document.createElement('p');
+        text.textContent = getLocalizedText('conversationOtherTabBusy');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'askpage-conversation-busy-btn';
+        button.textContent = getLocalizedText('conversationAskWithoutSaving');
+        button.addEventListener('click', () => {
+            removeConversationBusyPrompt();
+            enterUnsavedConversationMode('user');
+            // 送出時輸入列的提示會被清掉：在對話中留一則說明（不給模型看；不保存模式下也不會寫入）。
+            appendPersistentMessage('assistant', getLocalizedText('conversationUnsavedMode'), {
+                suppressCopyButton: true
+            }, { includeInModelContext: false });
+            retry?.();
+        });
+        prompt.append(text, button);
+        appendNodeToActiveMessages(prompt, messagesEl, { autoScrollMode: 'bottom', autoScrollForce: true });
+    }
+
+    function getConversationUnsavedNoticeKey(reason) {
+        return reason === 'conflict' ? 'conversationSaveConflict' : 'conversationUnsavedMode';
+    }
+
     // /clear 與 Ctrl+L 連提問紀錄一起清；清除按鈕只清對話，保留 ↑ 鍵回溯，也不動輸入框裡的草稿。
     async function resetConversation(options = {}) {
+        // /clear 由 handleAsk 在建立任務前已同步過；清除按鈕與 Ctrl+L 在這裡同步。
+        if (!activeAskTask) {
+            const preparation = await prepareConversationMutation(() => resetConversation(options));
+            if (!preparation.ok) {
+                return;
+            }
+            if (preparation.changed) {
+                notifyConversationSyncedFromOtherTab();
+                return;
+            }
+            // 同步期間使用者送出了新的提問：不清除進行中的任務。
+            if (activeAskTask) {
+                return;
+            }
+        }
         if (options.clearPromptHistory === true) {
             promptHistory.length = 0;
             historyIndex = 0;
@@ -10564,6 +11189,184 @@ async function createDialog() {
         clearInputContextImages();
         input.focus();
     }
+
+    // ---------- 清除按鈕的右鍵選單：匯出／匯入對話（#44） ----------
+
+    function isConversationMenuOpen() {
+        return !conversationMenu.hidden;
+    }
+
+    function getEnabledConversationMenuItems() {
+        return conversationMenuItems.filter((menuItem) => !menuItem.disabled);
+    }
+
+    function openConversationMenu() {
+        closeScreenshotMenu({ restoreFocus: false });
+        if (isModelMegaMenuOpen()) {
+            closeModelMegaMenu();
+        }
+        conversationMenuItems.forEach((menuItem) => {
+            // 匯出需要有對話；匯入會取代整段對話，任務執行中不可匯入。
+            menuItem.disabled = menuItem.dataset.action === 'export'
+                ? conversationHistory.length === 0
+                : Boolean(activeAskTask);
+        });
+        // 選單放在標題列內，右緣對齊清除按鈕。
+        const headerRect = providerHeader.getBoundingClientRect();
+        const buttonRect = clearConversationBtn.getBoundingClientRect();
+        conversationMenu.style.top = `${Math.round(buttonRect.bottom - headerRect.top + 6)}px`;
+        conversationMenu.style.right = `${Math.max(0, Math.round(headerRect.right - buttonRect.right))}px`;
+        conversationMenu.hidden = false;
+        clearConversationBtn.setAttribute('aria-expanded', 'true');
+        (getEnabledConversationMenuItems()[0] || conversationMenu).focus();
+    }
+
+    function closeConversationMenu(options = {}) {
+        if (!isConversationMenuOpen()) {
+            return;
+        }
+        conversationMenu.hidden = true;
+        clearConversationBtn.setAttribute('aria-expanded', 'false');
+        if (options.restoreFocus !== false) {
+            clearConversationBtn.focus();
+        }
+    }
+
+    function exportConversation() {
+        const persistence = getConversationPersistence();
+        if (!persistence || !conversationHistory.length) {
+            return;
+        }
+        try {
+            const now = Date.now();
+            const host = conversationPersistenceHost || persistence.getConversationHost(window.location);
+            const payload = persistence.buildExportPayload({
+                history: getPersistableConversationHistory(),
+                compaction: conversationCompactionState,
+                // 與保存相同：任務執行中時，這一輪的選取文字還沒寫入 conversationSelectedText。
+                selectedText: typeof activeAskTask?.selectedText === 'string' ? activeAskTask.selectedText : conversationSelectedText,
+                host,
+                now
+            });
+            const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+            // 不掛進 DOM：網頁的全域點擊攔截（例如 SPA 路由）碰不到這個連結。
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = persistence.buildExportFileName(host, now);
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setLocalizedInputImageNotice('conversationExported');
+        } catch (error) {
+            console.error('[AskPage] Failed to export the conversation:', error);
+            setLocalizedInputImageNotice('conversationExportFailed', { error: error.message }, 'error');
+        }
+    }
+
+    // 匯入的檔案不可信任：parseImportText 驗證每個欄位，renderedHtml 經過與還原相同的消毒。
+    async function importConversationFromFile(file) {
+        const persistence = getConversationPersistence();
+        if (!file || !persistence) {
+            return;
+        }
+        if (activeAskTask) {
+            setLocalizedInputImageNotice('conversationImportBusy', undefined, 'warning');
+            return;
+        }
+        let result;
+        try {
+            result = persistence.parseImportText(await file.text(), { sanitizeHtml: sanitizeRestoredConversationHtml });
+        } catch (error) {
+            console.error('[AskPage] Failed to read the conversation file:', error);
+            result = { ok: false, reason: 'read-failed' };
+        }
+        if (!result.ok) {
+            setLocalizedInputImageNotice(
+                result.reason === 'unsupported-version' ? 'conversationImportUnsupportedVersion' : 'conversationImportInvalid',
+                undefined,
+                'error'
+            );
+            return;
+        }
+        // 讀檔期間使用者可能已送出新的提問。
+        if (activeAskTask) {
+            setLocalizedInputImageNotice('conversationImportBusy', undefined, 'warning');
+            return;
+        }
+        // 匯入會取代整份對話，同步只為了跟上最新的 revision；另一個分頁在執行任務時擋下。
+        const preparation = await prepareConversationMutation(() => importConversationFromFile(file));
+        if (!preparation.ok) {
+            return;
+        }
+        if (activeAskTask) {
+            setLocalizedInputImageNotice('conversationImportBusy', undefined, 'warning');
+            return;
+        }
+
+        // 與清除對話相同的重置，再換上匯入的紀錄；保存為目前網域的紀錄。
+        resetConversationState();
+        applyRestoredConversation(result);
+        capturedSelectedText = '';
+        await renderCurrentConversation();
+        flushConversationPersist();
+        setLocalizedInputImageNotice('conversationImported');
+        input.focus();
+    }
+
+    async function handleConversationMenuAction(action) {
+        closeConversationMenu({ restoreFocus: action === 'export' });
+        if (action === 'export') {
+            exportConversation();
+        } else if (action === 'import') {
+            if (activeAskTask) {
+                setLocalizedInputImageNotice('conversationImportBusy', undefined, 'warning');
+                return;
+            }
+            conversationImportInput.click();
+        }
+    }
+
+    clearConversationBtn.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (isConversationMenuOpen()) {
+            closeConversationMenu();
+        } else {
+            openConversationMenu();
+        }
+    });
+    conversationMenu.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+    });
+    conversationMenuItems.forEach((menuItem) => {
+        menuItem.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            await handleConversationMenuAction(menuItem.dataset.action);
+        });
+    });
+    conversationMenu.addEventListener('keydown', (event) => {
+        const enabledItems = getEnabledConversationMenuItems();
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!enabledItems.length) {
+                return;
+            }
+            const currentIndex = enabledItems.indexOf(shadowRoot.activeElement);
+            const offset = event.key === 'ArrowDown' ? 1 : -1;
+            const nextIndex = currentIndex === -1
+                ? 0
+                : (currentIndex + offset + enabledItems.length) % enabledItems.length;
+            enabledItems[nextIndex].focus();
+        } else if (event.key === 'Tab') {
+            closeConversationMenu({ restoreFocus: false });
+        }
+    });
+    conversationImportInput.addEventListener('change', async () => {
+        const [file] = conversationImportInput.files || [];
+        conversationImportInput.value = '';
+        await importConversationFromFile(file);
+    });
 
     // ---------- /learn 的技能草稿卡 ----------
 
@@ -10956,6 +11759,18 @@ async function createDialog() {
             }
         }
 
+        // 送出前先跟上同網域其他分頁的紀錄；被擋下或記憶體被換掉時不送出，輸入框的內容保留。
+        if (!activeAskTask) {
+            const preparation = await prepareConversationMutation(() => handleAsk());
+            if (!preparation.ok) {
+                return;
+            }
+            if (preparation.changed) {
+                notifyConversationSyncedFromOtherTab();
+                return;
+            }
+        }
+
         const task = beginAskTask();
         if (!task) {
             return;
@@ -10996,7 +11811,10 @@ async function createDialog() {
                 task.learnSession = { draft: null };
             }
             const activeSelectedText = getActiveSelectedText(capturedSelectedText);
+            closeDanglingUserTurn();
             const userTurn = addConversationTurn('user', question, displayedQuestion, { screenshotDataUrl, inputImageDataUrls });
+            // 立即寫入（meta 標記執行中），其他分頁不必等節流計時器就知道這個網域有任務在跑。
+            flushConversationPersist();
             learnUserTurn = userTurn;
             appendMessage('user', displayedQuestion, {
                 screenshotDataUrl,
@@ -11819,7 +12637,13 @@ async function createDialog() {
             renderLatexInElement(element);
         }
         enhanceCodeBlocks(element);
-        bindInteractiveCommandElements(element);
+        if (options.disableInteractiveCommands || element._askpageTurn?.imported === true) {
+            // 匯入的訊息不可信任：Markdown 轉出的 HTML 也可能夾帶斜線指令等屬性，移除後不綁定任何動作。
+            // 也檢查元素上的 turn，任何重新渲染的路徑都不會漏掉。
+            stripInteractiveCommandAttributes(element);
+        } else {
+            bindInteractiveCommandElements(element);
+        }
 
         if (!options.suppressCopyButton && !isRawHtmlResponse) {
             const copyBtn = document.createElement('button');
@@ -12046,6 +12870,10 @@ async function createDialog() {
             streamedTurn.extraClassName = finalized ? (historyOptions.extraClassName || '') : 'askpage-streaming-answer';
             streamedTurn.suppressCopyButton = !finalized;
             streamedTurn.includeInModelContext = finalized ? historyOptions.includeInModelContext !== false : false;
+            // 串流中的逐字更新不保存（建立時與完成時才排程），避免每秒改寫整份紀錄。
+            if (finalized) {
+                scheduleConversationPersist();
+            }
             return streamedTurn;
         };
 
@@ -12416,6 +13244,25 @@ async function createDialog() {
             finishAskTask(runningTask);
         }
 
+        // 先跟上同網域其他分頁的紀錄；記憶體被換掉時，編輯中的訊息已不在對話裡，不送出。
+        const preparation = await prepareConversationMutation(() => {
+            if (messageElement.isConnected) {
+                submitUserMessageInlineEdit(messageElement, rawEditedText);
+            }
+        });
+        if (!preparation.ok) {
+            return;
+        }
+        if (preparation.changed) {
+            notifyConversationSyncedFromOtherTab();
+            return;
+        }
+        // 等待同步期間對話可能已被清除（清除與編輯重送同時等同一次同步）：訊息已不在對話框裡就停止，
+        // 否則找不到舊 turn 時會重新新增提問，把剛清除的問題又送給模型並保存。
+        if (!messageElement.isConnected) {
+            return;
+        }
+
         const task = beginAskTask();
         if (!task) {
             return;
@@ -12433,6 +13280,8 @@ async function createDialog() {
                 inputImageDataUrls: previousOptions.inputImageDataUrls || []
             }
         );
+        // 立即寫入（meta 標記執行中），其他分頁不必等節流計時器就知道這個網域有任務在跑。
+        flushConversationPersist();
 
         while (messageElement.nextSibling) {
             messageElement.nextSibling.remove();
@@ -12959,6 +13808,7 @@ async function createDialog() {
                 displayContent: toolTrace.text,
                 renderedHtml: toolTrace.renderedHtml
             });
+            scheduleConversationPersist();
         }
         renderTraceMessage(entry.traceId, toolTrace.text, toolTrace.renderedHtml);
         return { toolTrace, resolvedState };
@@ -13146,7 +13996,7 @@ async function createDialog() {
             return false;
         };
 
-        const syncGroup = (group, { scrollToBottom = false } = {}) => {
+        const syncGroup = (group, { scrollToBottom = false, persist = true } = {}) => {
             if (!group || !group.turn) {
                 return;
             }
@@ -13161,6 +14011,19 @@ async function createDialog() {
                 displayContent: groupPayload.text,
                 renderedHtml: groupPayload.renderedHtml
             });
+            // 保存時群組若仍在執行，代表重新整理或換頁會中斷任務：改存「已結束、未完成的工具為已中止」的版本，
+            // 還原後不會顯示成仍在執行。只在保存時才建立，不影響畫面。
+            group.turn.buildInterruptedHtml = group.isRunning
+                ? () => buildTraceGroupHtml(group.id, group.entries.map((entry) => (
+                    entry?.kind === 'tool' && entry.state === 'pending' && entry.toolCall
+                        ? { ...entry, state: 'stopped', renderedHtml: buildToolTraceMessage(entry.id, entry.toolCall, null, 'stopped').renderedHtml }
+                        : entry
+                )), { isRunning: false }).renderedHtml
+                : null;
+            // 串流中的推理每個畫格都會重繪，不逐次保存；結構變動（新工具、結果、群組結束）才排程。
+            if (persist) {
+                scheduleConversationPersist();
+            }
             if (renderTraceGroupMessage(group.id, groupPayload.text, groupPayload.renderedHtml) && scrollToBottom) {
                 scrollActiveMessagesToBottom(messagesEl, { duration: 0 });
             }
@@ -13208,7 +14071,7 @@ async function createDialog() {
 
             streamedReasoningEntry.text = `🧠 ${streamedReasoningText}`;
             streamedReasoningEntry.renderedHtml = buildReasoningTraceHtml(streamedReasoningTraceId, streamedReasoningText);
-            syncGroup(streamedReasoningGroup, { scrollToBottom: true });
+            syncGroup(streamedReasoningGroup, { scrollToBottom: true, persist: false });
         };
         const scheduleStreamedReasoningRender = () => {
             if (streamedReasoningRenderFrame) {
@@ -13334,6 +14197,7 @@ async function createDialog() {
                         id: traceId,
                         kind: 'tool',
                         state: 'pending',
+                        toolCall,
                         toolName: formatToolDisplayName(toolCall.name),
                         text: toolTrace.text,
                         renderedHtml: toolTrace.renderedHtml
@@ -16577,6 +17441,9 @@ async function createDialog() {
         const results = [];
         const cancellationContext = toolContext.task || toolContext.signal;
         for (const [index, toolCall] of toolCalls.entries()) {
+            // 點擊、輸入或 run_js 可能讓頁面跳轉，內容腳本隨之消失：每個工具執行前都先把目前的紀錄
+            // （包含同批前面工具的結果）寫入，不依賴節流排程或卸載時的非同步寫入。
+            await flushConversationPersist();
             throwIfAskTaskCancelled(cancellationContext);
             if (toolContext.task?.steerBuffer?.hasPending()) {
                 const skippedToolResult = globalThis.AskPageAgentProgress?.buildSkippedBySteerToolResult
@@ -20339,6 +21206,11 @@ async function createDialog() {
 
     async function askAI(question, capturedSelectedText = '', screenshotDataUrl = null, inputImageDataUrls = [], taskContext = null) {
         throwIfAskTaskCancelled(taskContext);
+        if (taskContext) {
+            // 回答成功後才會寫入 conversationSelectedText；任務執行中保存時改用這一輪的選取文字，
+            // 回答前重新整理或換頁，還原後追問仍保有這一輪的選取內容。
+            taskContext.selectedText = capturedSelectedText;
+        }
         // 各 provider 以同步的 hasAutoSkills() 決定是否開啟工具，必須先載入技能才不會漏送 load_skill。
         await ensureSkillsRuntime();
         const activeConfig = await getActiveProviderConfig();

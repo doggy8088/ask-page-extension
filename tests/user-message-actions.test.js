@@ -96,6 +96,15 @@ class FakeElement {
         this.scrollHeight = 44;
     }
 
+    // 往上找到根節點；根節點是對話框的訊息區（_isDocumentRoot）才算還在畫面上
+    get isConnected() {
+        let node = this;
+        while (node.parentNode) {
+            node = node.parentNode;
+        }
+        return node._isDocumentRoot === true;
+    }
+
     get className() {
         return this._className;
     }
@@ -231,6 +240,7 @@ class FakeElement {
 }
 
 const messagesEl = new FakeElement('div');
+messagesEl._isDocumentRoot = true;
 const clipboardHistory = [];
 const askAICalls = [];
 const storageWrites = [];
@@ -307,6 +317,10 @@ const sandbox = {
     async setValue(key, val) {
         storageWrites.push({ key, val });
     },
+    scheduleConversationPersist() {},
+    flushConversationPersist() {},
+    releaseConversationWriter() {},
+    prepareConversationMutation: async () => ({ ok: true, changed: false }),
     async askAI(question, selectedText, screenshotDataUrl, inputImageDataUrls, task) {
         askAICalls.push({ question, selectedText, screenshotDataUrl, inputImageDataUrls, task });
         sandbox.appendPersistentMessage('assistant', `AI 針對「${question}」的回答`);
@@ -415,6 +429,28 @@ this.appendPersistentMessage = appendPersistentMessage;
     assert.strictEqual(conversationHistory[1].role, 'assistant');
     assert.strictEqual(conversationHistory[1].content, `AI 針對「${editedQuestion}」的回答`);
     assert.strictEqual(messagesEl.children.length, 2);
+
+    // 2b. 等待同步期間對話被清除（清除與編輯重送同時等同一次同步）：編輯中的訊息已移出對話框，不重新送出
+    {
+        const userEl = messagesEl.children[0];
+        userEl.querySelector('.askpage-user-edit-btn').click();
+        userEl.querySelector('.askpage-user-edit-textarea').value = '清除期間送出的編輯';
+        const originalPrepare = sandbox.prepareConversationMutation;
+        sandbox.prepareConversationMutation = async () => {
+            conversationHistory.length = 0;
+            messagesEl.children.slice().forEach((child) => child.remove());
+            return { ok: true, changed: false };
+        };
+        const callsBefore = askAICalls.length;
+        userEl.querySelector('.askpage-user-edit-submit-btn').click();
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+        sandbox.prepareConversationMutation = originalPrepare;
+        assert.strictEqual(askAICalls.length, callsBefore, '清除後不重新送出編輯');
+        assert.strictEqual(conversationHistory.length, 0, '不把剛清除的問題加回對話');
+        assert.strictEqual(sandbox.activeAskTask, null, '沒有建立任務');
+    }
 
     // 3. 回歸測試：驗證重開對話框渲染 conversationHistory 時不會觸發 TDZ ReferenceError，
     //    且點擊 /summary 後關閉再重開對話框期間的串流回答不會遺失

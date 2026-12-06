@@ -577,5 +577,21 @@
     "traceGroupThinking": { "message": "Thinking…" },
     "traceGroupToolCount": { "message": "$count$ tool calls", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "$count$ thoughts", "placeholders": { "count": { "content": "$1" } } },
-    "traceGroupStepCount": { "message": "$count$ steps", "placeholders": { "count": { "content": "$1" } } }
+    "traceGroupStepCount": { "message": "$count$ steps", "placeholders": { "count": { "content": "$1" } } },
+    "conversationSaveFailed": { "message": "The conversation couldn't be saved in the browser and may be lost when the page reloads." },
+    "conversationMenuLabel": { "message": "Conversation options" },
+    "exportConversation": { "message": "Export conversation" },
+    "importConversation": { "message": "Import conversation" },
+    "conversationExported": { "message": "Exported this site's conversation." },
+    "conversationExportFailed": { "message": "Couldn't export the conversation: $error$", "placeholders": { "error": { "content": "$1"}} },
+    "conversationImported": { "message": "Imported the conversation and replaced the current one." },
+    "conversationImportInvalid": { "message": "Import failed: this isn't a conversation file exported by AskPage, or the file is damaged." },
+    "conversationImportUnsupportedVersion": { "message": "Import failed: this conversation file comes from a newer version of AskPage. Update the extension first." },
+    "conversationImportBusy": { "message": "Wait for the current task to finish before importing a conversation." },
+    "conversationTaskInterrupted": { "message": "The last task was interrupted when the page reloaded, navigated away, or the tab was closed. The history above is what was saved before that." },
+    "conversationOtherTabBusy": { "message": "Another tab on this site is running a task and is using the conversation history. Try again when it finishes, or ask here without saving." },
+    "conversationAskWithoutSaving": { "message": "Ask here without saving" },
+    "conversationUnsavedMode": { "message": "This tab is not saving: the conversation stays in this tab only and disappears when you reload or close it. Export it if you want to keep it." },
+    "conversationSaveConflict": { "message": "Another tab on this site updated the conversation history, so this tab stopped saving to avoid overwriting it. Reload the page to load the latest history, or export to keep what you have here." },
+    "conversationSyncedFromOtherTab": { "message": "Loaded the latest conversation from another tab on this site. Review it and try again." }
 }

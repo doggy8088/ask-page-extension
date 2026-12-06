@@ -75,6 +75,9 @@ assert.ok(!showSource.includes('.scrollIntoView('), '只捲動提示框本身，
         minimized: false,
         isDialogMinimized: () => escSandbox.minimized,
         isModelMegaMenuOpen: () => false,
+        conversationMenuOpen: false,
+        isConversationMenuOpen: () => escSandbox.conversationMenuOpen,
+        closeConversationMenu() { calls.push('closeConversationMenu'); escSandbox.conversationMenuOpen = false; },
         screenshotMenuOpen: false,
         isScreenshotMenuOpen: () => escSandbox.screenshotMenuOpen,
         closeScreenshotMenu() { calls.push('closeScreenshotMenu'); escSandbox.screenshotMenuOpen = false; },
@@ -121,6 +124,14 @@ globalThis.escapeKeyListener = escapeKeyListener;`, escSandbox, { filename: 'con
     escSandbox.screenshotMenuOpen = true;
     event = press();
     assert.deepStrictEqual(calls, ['closeScreenshotMenu'], '截圖選單開著：Esc 只關閉選單');
+    assert.ok(event.defaultPrevented && event.stopped, '攔下事件，不關閉對話框');
+
+    // 清除按鈕的右鍵選單（匯出／匯入對話）開著時，Esc 同樣只關閉選單。
+    calls.length = 0;
+    escSandbox.screenshotMenuOpen = false;
+    escSandbox.conversationMenuOpen = true;
+    event = press();
+    assert.deepStrictEqual(calls, ['closeConversationMenu'], '對話選單開著：Esc 只關閉選單');
     assert.ok(event.defaultPrevented && event.stopped, '攔下事件，不關閉對話框');
 
     // 對話框縮成代理執行中指示器時，鍵盤屬於網頁：Esc 不關閉對話框，也不攔下事件。

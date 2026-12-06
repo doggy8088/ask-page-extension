@@ -244,6 +244,7 @@ function getLocalizedText(key, substitutions = {}) {
         cancelAnimationFrame() {},
         renderAssistantMessageElement() {},
         appendMessage() {},
+        scheduleConversationPersist() {},
         addConversationTurn(role, content, displayContent, options = {}) {
             const turn = { role, content, displayContent, ...options };
             history.push(turn);
@@ -339,6 +340,7 @@ function getLocalizedText(key, substitutions = {}) {
             isLikelyToolUnsupportedError: () => false,
             sendRequestWithPromptCacheKeyFallback: async (sendFn, body) => await sendFn(body),
             createToolResult: (success, message, data = {}) => ({ success, message, data }),
+            flushConversationPersist: async () => {},
             executeToolCall: async (toolCall) => {
                 executedCalls.push(toolCall.name);
                 if (toolCall.name === 'read_page') {
@@ -442,6 +444,7 @@ function getLocalizedText(key, substitutions = {}) {
             AskPageAnthropicTools: anthropicToolsModule,
             agentTodoState: { items: [{ id: '1', title: '步驟', status: 'in_progress' }] },
             getLocalizedText,
+            scheduleConversationPersist() {},
             getToolCallMaxRounds: async () => 5,
             loadAgentToolOutputLimits: async () => {},
             throwIfAskTaskCancelled() {},
@@ -545,6 +548,7 @@ function getLocalizedText(key, substitutions = {}) {
             buildGeminiConversationSteps: () => [{ type: 'user_input', content: [{ type: 'text', text: '幫我查頁面' }] }],
             createGeminiServiceWorkerFetch: () => async () => ({}),
             getGeminiMaxOutputTokens: () => 8192,
+            scheduleConversationPersist() {},
             getToolCallMaxRounds: async () => 5,
             loadAgentToolOutputLimits: async () => {},
             throwIfAskTaskCancelled() {},
@@ -872,6 +876,7 @@ function getLocalizedText(key, substitutions = {}) {
                 el._askpageTurn = turn;
                 return el;
             },
+            scheduleConversationPersist() {},
             getToolCallMaxRounds: async () => 5,
             loadAgentToolOutputLimits: async () => {},
             throwIfAskTaskCancelled() {},

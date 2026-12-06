@@ -27,6 +27,31 @@ function logSendMessageError(prefix, error) {
 const OPTIONS_SOURCE_TAB_STORAGE = 'OPTIONS_SOURCE_TAB';
 const PENDING_OPTIONS_TAB_STORAGE = 'PENDING_OPTIONS_TAB';
 const OPTIONS_TAB_IDS = ['provider', 'commands', 'system-prompt', 'general'];
+const CONVERSATION_WRITER_PING_TIMEOUT_MS = 1500;
+
+const CONVERSATION_WRITER_PING_TIMEOUT = Symbol('timeout');
+
+// true：該實例回覆仍在執行；false：分頁不存在、沒有實例回覆或回覆沒有在執行；
+// null：逾時（分頁可能只是忙碌），呼叫端不據此擋下、也不判定中斷。
+async function pingConversationWriter(tabId, writerId) {
+    let timer = 0;
+    try {
+        const response = await Promise.race([
+            chrome.tabs.sendMessage(tabId, { action: 'conversation-writer-ping', writerId }),
+            new Promise((resolve) => {
+                timer = setTimeout(() => resolve(CONVERSATION_WRITER_PING_TIMEOUT), CONVERSATION_WRITER_PING_TIMEOUT_MS);
+            })
+        ]);
+        if (response === CONVERSATION_WRITER_PING_TIMEOUT) {
+            return null;
+        }
+        return response?.writerId === writerId && response.running === true;
+    } catch {
+        return false;
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 // 記錄開啟偏好設定時要直接切換到的頁籤，由 settings.js 讀取後清除
 async function rememberPendingOptionsTab(tabId) {
@@ -898,6 +923,25 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             sendResponse({ success: false, reason: 'source-tab-reload-failed' });
         });
 
+        return true;
+    }
+
+    // 依網域保存對話（#44）：回報呼叫端分頁 ID，並詢問 meta 記錄的寫入者（分頁＋內容腳本實例）是否仍在執行任務。
+    // 只有該實例明確回覆「仍在執行」才算活著；分頁已關閉、重新載入（實例不同）或換到別的網域算已結束，逾時回報 null（不確定）。
+    // 寫入者沒記下分頁 ID（當時查不到）時無從詢問，也回報 null，不把可能仍在執行的任務判成中斷。
+    if (request.action === 'get-conversation-writer-status') {
+        const tabId = Number.isInteger(sender.tab?.id) ? sender.tab.id : null;
+        const writerTabId = Number.isInteger(request.writerTabId) ? request.writerTabId : null;
+        const writerId = typeof request.writerId === 'string' ? request.writerId : '';
+        if (!writerId) {
+            sendResponse({ tabId, alive: false });
+            return false;
+        }
+        if (writerTabId === null) {
+            sendResponse({ tabId, alive: null });
+            return false;
+        }
+        pingConversationWriter(writerTabId, writerId).then((alive) => sendResponse({ tabId, alive }));
         return true;
     }
 

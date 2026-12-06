@@ -577,5 +577,21 @@
     "traceGroupThinking": { "message": "思考中…" },
     "traceGroupToolCount": { "message": "$count$ 次工具调用", "placeholders": { "count": { "content": "$1" } } },
     "traceGroupReasoningCount": { "message": "$count$ 段思考", "placeholders": { "count": { "content": "$1" } } },
-    "traceGroupStepCount": { "message": "$count$ 个步骤", "placeholders": { "count": { "content": "$1" } } }
+    "traceGroupStepCount": { "message": "$count$ 个步骤", "placeholders": { "count": { "content": "$1" } } },
+    "conversationSaveFailed": { "message": "对话记录无法保存到浏览器，刷新页面后可能会丢失。" },
+    "conversationMenuLabel": { "message": "对话选项" },
+    "exportConversation": { "message": "导出对话" },
+    "importConversation": { "message": "导入对话" },
+    "conversationExported": { "message": "已导出此网域的对话记录。" },
+    "conversationExportFailed": { "message": "导出对话失败：$error$", "placeholders": { "error": { "content": "$1"}} },
+    "conversationImported": { "message": "已导入对话记录，并替换原本的对话。" },
+    "conversationImportInvalid": { "message": "导入失败：这不是页问导出的对话文件，或文件内容已损坏。" },
+    "conversationImportUnsupportedVersion": { "message": "导入失败：这个对话文件来自较新版本的页问，请先更新扩展程序。" },
+    "conversationImportBusy": { "message": "请等当前任务结束后再导入对话。" },
+    "conversationTaskInterrupted": { "message": "上次的任务在页面刷新、跳转或关闭标签页时中断，以上是中断前的记录。" },
+    "conversationOtherTabBusy": { "message": "此网站的另一个标签页正在执行任务，对话记录由它使用中。请等它完成后再试，或在此标签页提问但不保存记录。" },
+    "conversationAskWithoutSaving": { "message": "在此标签页提问但不保存" },
+    "conversationUnsavedMode": { "message": "此标签页为不保存模式：对话只留在这个标签页，刷新或关闭后就会消失；需要保留请先导出。" },
+    "conversationSaveConflict": { "message": "同网站的另一个标签页已更新对话记录，此标签页改为不保存模式，以免覆盖。刷新页面可加载最新记录；需要保留当前内容请先导出。" },
+    "conversationSyncedFromOtherTab": { "message": "已加载同网站其他标签页的最新对话，请确认后再操作一次。" }
 }
