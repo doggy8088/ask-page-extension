@@ -8009,9 +8009,15 @@ function normalizeStoredConversation(stored) {
     });
 }
 
+// 無痕視窗與一般視窗共用 chrome.storage.local（manifest 預設 incognito: spanning）：
+// 無痕的對話不寫入、也不讀取一般視窗的紀錄，只留在這個分頁的記憶體中。
+function isIncognitoConversationContext() {
+    return typeof chrome !== 'undefined' && chrome.extension?.inIncognitoContext === true;
+}
+
 async function hydratePersistedConversation() {
     const persistence = getConversationPersistence();
-    if (!persistence || typeof chrome === 'undefined' || !chrome.storage?.local) {
+    if (!persistence || typeof chrome === 'undefined' || !chrome.storage?.local || isIncognitoConversationContext()) {
         return;
     }
     try {

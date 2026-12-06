@@ -124,7 +124,7 @@ function section(source, start, end) {
 const stateDeclarations = section(contentSource, 'const CONVERSATION_PERSIST_DELAY_MS', '// 代理執行中指示器最後記憶的位置');
 const persistenceFunctions = section(contentSource, 'function getConversationPersistence() {', 'function requestOpenOptionsPage(');
 
-function createHarness({ stored = {}, failGet = false, hostname = 'example.com', tabId = 7, liveTabs = [7], failTabStatus = false } = {}) {
+function createHarness({ stored = {}, failGet = false, hostname = 'example.com', tabId = 7, liveTabs = [7], failTabStatus = false, incognito = false } = {}) {
     const storage = { ...stored };
     const calls = { set: [], remove: [], sanitize: [], tabStatus: [] };
     const windowListeners = {};
@@ -157,6 +157,7 @@ function createHarness({ stored = {}, failGet = false, hostname = 'example.com',
             }
         },
         chrome: {
+            extension: { inIncognitoContext: incognito },
             runtime: {
                 async sendMessage(message) {
                     calls.tabStatus.push(message);
@@ -170,6 +171,7 @@ function createHarness({ stored = {}, failGet = false, hostname = 'example.com',
             storage: {
                 local: {
                     async get(keys) {
+                        calls.get = (calls.get || 0) + 1;
                         if (getFailures > 0) {
                             getFailures--;
                             throw new Error('storage unavailable');
@@ -498,6 +500,24 @@ const storedSnapshot = persistenceLibrary.buildStorageSnapshot({
         assert.strictEqual(storage[KEY].interrupted, false);
         await api.refresh();
         assert.strictEqual(api.state().history.length, 3, '寫回後不再重複補');
+    }
+
+    // 9b. 無痕視窗：不讀取一般視窗的紀錄，也不寫入（storage.local 在一般與無痕之間共用）
+    {
+        const { api, calls, storage, sandbox, windowListeners } = createHarness({ stored: { [KEY]: storedSnapshot }, incognito: true });
+        await api.hydrate();
+        assert.strictEqual(calls.get || 0, 0, '不讀取');
+        assert.strictEqual(api.state().history.length, 0, '看不到一般視窗的對話');
+        api.addTurn({ role: 'user', content: '無痕提問' });
+        api.schedule();
+        assert.strictEqual(api.state().hasTimer, false);
+        await api.flush();
+        windowListeners.pagehide[0]();
+        await api.refresh();
+        await api.clear();
+        assert.strictEqual(calls.set.length + calls.remove.length + (calls.get || 0), 0, '不寫入、不移除');
+        assert.deepStrictEqual(storage[KEY], storedSnapshot, '一般視窗的紀錄不受影響');
+        assert.strictEqual(sandbox.notifyCount, 0, '不顯示保存失敗');
     }
 
     // 10. 送出新提問前：模型看到的最後一則是沒有回覆的提問時補上隱藏的終止標記
