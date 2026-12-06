@@ -209,7 +209,7 @@ for (const badTurn of [
 }
 
 // 工具回合資料的元素不合格：只捨棄該欄位（追問時改用 content 文字），其餘照常匯入
-for (const badBlocks of [[null], ['text'], [{ text: 'no type' }], [{ type: 1 }], [[{ type: 'text' }]]]) {
+for (const badBlocks of [[null], ['text'], [{ text: 'no type' }], [{ type: 1 }], [[{ type: 'text' }]], [{ type: 'image_url', image_url: { url: 123 } }], [{ type: 'image_url' }]]) {
     const result = persistence.parseImportText(JSON.stringify({
         format: 'askpage-conversation',
         version: 1,
@@ -222,6 +222,17 @@ for (const badBlocks of [[null], ['text'], [{ text: 'no type' }], [{ type: 1 }],
     assert.strictEqual(result.history[1].content, '回答');
     assert.ok(!('anthropicBlocks' in result.history[1]), JSON.stringify(badBlocks));
     assert.ok(!('geminiSteps' in result.history[1]), JSON.stringify(badBlocks));
+}
+
+// 合法的 image_url 區塊照常保留
+{
+    const blocks = [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }, { type: 'text', text: 'x' }];
+    const result = persistence.parseImportText(JSON.stringify({
+        format: 'askpage-conversation',
+        version: 1,
+        history: [{ role: 'user', content: 'ok' }, { role: 'assistant', content: '回答', anthropicBlocks: blocks }]
+    }), { sanitizeHtml: identity });
+    assert.deepStrictEqual(result.history[1].anthropicBlocks, blocks);
 }
 
 // ---------- 匯入值的清理 ----------

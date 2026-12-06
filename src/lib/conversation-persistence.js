@@ -194,6 +194,16 @@
         return `askpage-conversation-${safeHost}-${timestamp}.json`;
     }
 
+    function isValidModelTurnBlock(item) {
+        if (!isPlainObject(item) || typeof item.type !== 'string') {
+            return false;
+        }
+        if (item.type === 'image_url') {
+            return isPlainObject(item.image_url) && typeof item.image_url.url === 'string';
+        }
+        return true;
+    }
+
     // 驗證一筆 turn 並轉成可直接放回 conversationHistory 的物件；任何欄位型別不符就回傳 null。
     function normalizeTurn(raw, sanitizeHtml, markImported = false) {
         if (!isPlainObject(raw) || (raw.role !== 'user' && raw.role !== 'assistant')) {
@@ -241,9 +251,9 @@
                 if (!Array.isArray(cloned)) {
                     return null;
                 }
-                // 送給模型的回合資料：每個元素都必須是帶字串 type 的物件，否則追問時組裝請求會拋出例外。
-                // 不合格時只捨棄這個欄位（追問時改用 content 文字），不讓整段對話無法還原。
-                if (cloned.every((item) => isPlainObject(item) && typeof item.type === 'string')) {
+                // 送給模型的回合資料：每個元素都必須是帶字串 type 的物件，image_url 的 url 必須是字串，
+                // 否則追問時組裝請求會拋出例外。不合格時只捨棄這個欄位（追問時改用 content 文字），不讓整段對話無法還原。
+                if (cloned.every(isValidModelTurnBlock)) {
                     turn[field] = cloned;
                 }
             }

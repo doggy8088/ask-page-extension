@@ -8092,6 +8092,11 @@ async function hydratePersistedConversation() {
             // 先前讀取失敗期間已有新的對話：以這個分頁的記憶體為準，接著寫回。
             conversationPersistenceReady = true;
             conversationHydrateFailed = false;
+            if (otherRunning && status.alive !== false) {
+                // 另一個分頁的任務可能仍在使用紀錄：保留這個分頁的對話，但不覆寫，改為不保存模式。
+                enterUnsavedConversationMode('conflict');
+                return;
+            }
             scheduleConversationPersist();
             return;
         }
@@ -11115,6 +11120,10 @@ async function createDialog() {
                 notifyConversationSyncedFromOtherTab();
                 return;
             }
+            // 同步期間使用者送出了新的提問：不清除進行中的任務。
+            if (activeAskTask) {
+                return;
+            }
         }
         if (options.clearPromptHistory === true) {
             promptHistory.length = 0;
@@ -11182,7 +11191,8 @@ async function createDialog() {
             const payload = persistence.buildExportPayload({
                 history: getPersistableConversationHistory(),
                 compaction: conversationCompactionState,
-                selectedText: conversationSelectedText,
+                // 與保存相同：任務執行中時，這一輪的選取文字還沒寫入 conversationSelectedText。
+                selectedText: typeof activeAskTask?.selectedText === 'string' ? activeAskTask.selectedText : conversationSelectedText,
                 host,
                 now
             });

@@ -66,10 +66,9 @@ function section(source, start, end) {
     assert.ok(editSource.indexOf('await prepareConversationMutation(') < editSource.indexOf('const task = beginAskTask();'), '編輯重送前同步');
     assert.match(editSource, /if \(messageElement\.isConnected\) \{\s*submitUserMessageInlineEdit\(messageElement, rawEditedText\);/, '記憶體被換掉後不重送舊元素');
     assert.match(editSource, /truncateConversationFromTurn\([\s\S]*?\);\s*(?:\/\/[^\n]*\n\s*)*flushConversationPersist\(\);/);
-    assert.match(
-        section(contentSource, '    async function resetConversation(options = {}) {', '        clearConversationHistory();'),
-        /if \(!activeAskTask\) \{\s*const preparation = await prepareConversationMutation\(\(\) => resetConversation\(options\)\);/
-    );
+    const resetSource = section(contentSource, '    async function resetConversation(options = {}) {', '        clearConversationHistory();');
+    assert.match(resetSource, /if \(!activeAskTask\) \{\s*const preparation = await prepareConversationMutation\(\(\) => resetConversation\(options\)\);/);
+    assert.match(resetSource, /notifyConversationSyncedFromOtherTab\(\);\s*return;\s*\}\s*(?:\/\/[^\n]*\n\s*)*if \(activeAskTask\) \{\s*return;\s*\}/, '同步期間開始了新任務：不清除');
     const importSource = section(contentSource, '    async function importConversationFromFile(file) {', '    async function handleConversationMenuAction(action) {');
     assert.ok(importSource.indexOf('await prepareConversationMutation(() => importConversationFromFile(file));') < importSource.indexOf('resetConversationState();'), '匯入前同步');
 
@@ -700,6 +699,20 @@ async function startRunningTask(world, tabId, question = '慢慢來') {
         await api.flush();
         assert.deepStrictEqual(contents(storage[KEY].history), ['讀取失敗期間的提問']);
         assert.strictEqual(api.state().unsaved, false);
+    }
+    {
+        // 讀取失敗期間有新對話，重試時另一個分頁的任務仍在執行：保留本地對話，但不覆寫，改為不保存模式
+        const world = createWorld();
+        const a = await startRunningTask(world, 3);
+        const b = createHarness({ world, tabId: 9, failGet: 1 });
+        await b.api.hydrate();
+        b.api.addTurn({ role: 'user', content: 'B 在讀取失敗期間的提問' });
+        await b.api.hydrate();
+        await b.api.flush();
+        assert.deepStrictEqual(contents(b.api.state().history), ['B 在讀取失敗期間的提問']);
+        assert.strictEqual(b.api.state().unsaved, true);
+        assert.strictEqual(world.storage[META_KEY].writerId, a.api.writerId(), '仍是另一個分頁的紀錄');
+        assert.deepStrictEqual(contents(world.storage[KEY].history), ['慢慢來', '執行過程']);
     }
     {
         // 重試時記憶體是空的：照常還原

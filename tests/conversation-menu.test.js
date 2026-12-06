@@ -92,6 +92,7 @@ const exportSource = section(contentSource, '    function exportConversation() {
         conversationHistory: [{ role: 'user', content: '問題', _runtime: 1 }, { role: 'assistant', content: '回答' }],
         conversationCompactionState: null,
         conversationSelectedText: '',
+        activeAskTask: null,
         conversationPersistenceHost: 'example.com',
         getConversationPersistence: () => persistenceLibrary,
         getPersistableConversationHistory: () => sandbox.conversationHistory,
@@ -129,6 +130,16 @@ const exportSource = section(contentSource, '    function exportConversation() {
     assert.deepStrictEqual(payload.history.map((turn) => turn.content), ['問題', '回答']);
     assert.ok(!('_runtime' in payload.history[0]), '只匯出白名單欄位');
     assert.deepStrictEqual(notices, [{ key: 'conversationExported', level: undefined }]);
+
+    // 任務執行中匯出：與保存相同，使用這一輪的選取文字
+    sandbox.activeAskTask = { id: 1, selectedText: '本輪選取' };
+    sandbox.conversationSelectedText = '上一輪選取';
+    sandbox.exportConversation();
+    assert.strictEqual(JSON.parse(blobs[1].text).selectedText, '本輪選取');
+    sandbox.activeAskTask = null;
+    sandbox.exportConversation();
+    assert.strictEqual(JSON.parse(blobs[2].text).selectedText, '上一輪選取');
+    downloads.length = 1;
 
     // 沒有對話時不匯出
     sandbox.conversationHistory = [];
