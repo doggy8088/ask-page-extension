@@ -22,10 +22,8 @@ let dialogStylesTextPromise = null;
 let lastDialogPosition = null;
 // 關閉對話框時輸入框裡還沒送出的文字；重新開啟時放回輸入框，使用者回網頁查資料後可以接著打。
 // 只存在這個分頁的記憶體中，重新整理頁面後就清空。
-let pendingInputDraft = '';
-// 草稿是哪個對話框關閉時存下的（以 host 識別）。該對話框關閉後仍在進行的送出或 /clear 清空輸入框時，草稿要跟著清空；
-// 使用者重開後再關閉，擁有者就換成新的對話框，舊流程不會誤清較新的草稿。
-let pendingInputDraftOwner = null;
+// owner 是存下草稿的對話框的 Symbol（不保留 host，避免已移除的整個對話框留在記憶體）；version 每次存草稿遞增。
+let pendingInputDraft = { text: '', owner: null, version: 0 };
 // 代理執行中指示器最後記憶的位置（left/top，單位 px）；undefined 表示尚未從 storage 載入。
 let agentMiniSavedPosition;
 const MAX_INPUT_VISIBLE_LINES = 5;
@@ -1664,6 +1662,21 @@ function computeIntelliBoxPlacement({ anchorTop, anchorBottom, viewportHeight, c
     }
     const height = Math.min(naturalHeight, spaceAbove);
     return { placement: 'above', top: anchorTop - INTELLI_BOX_GAP - height, maxHeight: height };
+}
+
+function saveInputDraft(text, owner) {
+    pendingInputDraft = { text, owner, version: pendingInputDraft.version + 1 };
+}
+
+// 對話框關閉後，仍在進行的送出或 /clear 清空了它的輸入框：這份草稿已被送出，不可再還原。
+// 使用者若已重開對話框、看到這份草稿但還沒修改，一併清空，避免再次關閉時把已送出的文字存回草稿。
+function discardConsumedInputDraft(owner) {
+    if (!owner || pendingInputDraft.owner !== owner || !pendingInputDraft.text) {
+        return;
+    }
+    const consumedVersion = pendingInputDraft.version;
+    pendingInputDraft = { text: '', owner: null, version: consumedVersion };
+    activeDialogState?.discardRestoredInputDraft?.(consumedVersion);
 }
 
 // 代理執行中指示器的位置：記憶的位置完整落在視窗內才沿用，否則回到右下角的預設位置。
@@ -7948,6 +7961,10 @@ async function createDialog() {
 
     const host = document.createElement('div');
     host.id = DIALOG_HOST_ID;
+    // 草稿擁有者的識別：只保存這個 Symbol，不讓模組層級參照到整個對話框。
+    const inputDraftOwner = Symbol('askpage-dialog');
+    // 這次開啟時從草稿還原的內容與版本，用來判斷使用者是否修改過。
+    let restoredInputDraft = null;
     applyDialogHostIsolationStyles(host);
     // 使用 closed shadow root：頁面腳本與 run_js 在主世界執行的程式碼取得的 host.shadowRoot 為 null，
     // 無法讀取或竄改對話內容；只有 content script 透過 activeDialogState.shadowRoot 持有參照。
@@ -9343,8 +9360,9 @@ async function createDialog() {
         updateModeToggleButtons()
     ]);
 
-    if (pendingInputDraft) {
-        setInputValue(pendingInputDraft);
+    if (pendingInputDraft.text) {
+        restoredInputDraft = { text: pendingInputDraft.text, version: pendingInputDraft.version };
+        setInputValue(pendingInputDraft.text);
     } else {
         resizeQuestionInput({ resetToSingleLine: true });
     }
@@ -9670,8 +9688,7 @@ async function createDialog() {
 
     function closeDialog() {
         // snippet 模式的輸入框顯示的是帶變數標籤的文字；比照送出時的 finalizeSnippetInput()，改存實際的提示詞。
-        pendingInputDraft = snippetState ? (snippetState.promptValue ?? '') : input.value;
-        pendingInputDraftOwner = host;
+        saveInputDraft(snippetState ? (snippetState.promptValue ?? '') : input.value, inputDraftOwner);
         stopDialogDrag();
         endAgentMiniDrag();
         window.removeEventListener('resize', handleAgentMiniViewportResize);
@@ -9701,6 +9718,14 @@ async function createDialog() {
     if (activeDialogState && activeDialogState.host === host) {
         activeDialogState.close = closeDialog;
         activeDialogState.restoreMinimized = () => restoreMinimizedDialog({ focusInput: true });
+        activeDialogState.discardRestoredInputDraft = (consumedVersion) => {
+            const restored = restoredInputDraft;
+            if (!restored || restored.version !== consumedVersion || snippetState || input.value !== restored.text) {
+                return;
+            }
+            restoredInputDraft = null;
+            setInputValue('', { resetToSingleLine: true });
+        };
         activeDialogState.minimizeForAgentTask = minimizeDialog;
         activeDialogState.restoreAfterAgentTask = () => restoreMinimizedDialog();
     }
@@ -9869,9 +9894,10 @@ async function createDialog() {
 
     function setInputValue(value, options = {}) {
         input.value = value;
-        // 對話框已關閉但送出、/clear 等流程仍在進行：它們清空的是已移除的輸入框，草稿要同步，重開時才不會出現已送出的文字。
-        if (pendingInputDraftOwner === host) {
-            pendingInputDraft = value;
+        // 對話框已關閉但送出、/clear 等流程仍在進行時，清空輸入框代表草稿已被送出。
+        // 只處理清空：snippet 渲染等非同步流程寫入的是顯示文字，不可覆寫草稿。對話框開著時不是擁有者，不受影響。
+        if (value === '') {
+            discardConsumedInputDraft(inputDraftOwner);
         }
         resizeQuestionInput({ resetToSingleLine: options.resetToSingleLine || value === '' });
 
