@@ -23,6 +23,9 @@ let lastDialogPosition = null;
 // 關閉對話框時輸入框裡還沒送出的文字；重新開啟時放回輸入框，使用者回網頁查資料後可以接著打。
 // 只存在這個分頁的記憶體中，重新整理頁面後就清空。
 let pendingInputDraft = '';
+// 草稿是哪個對話框關閉時存下的（以 host 識別）。該對話框關閉後仍在進行的送出或 /clear 清空輸入框時，草稿要跟著清空；
+// 使用者重開後再關閉，擁有者就換成新的對話框，舊流程不會誤清較新的草稿。
+let pendingInputDraftOwner = null;
 // 代理執行中指示器最後記憶的位置（left/top，單位 px）；undefined 表示尚未從 storage 載入。
 let agentMiniSavedPosition;
 const MAX_INPUT_VISIBLE_LINES = 5;
@@ -9666,7 +9669,9 @@ async function createDialog() {
     dialogKeyIsolation?.setTargetResolver(resolveDialogKeyTarget);
 
     function closeDialog() {
-        pendingInputDraft = input.value;
+        // snippet 模式的輸入框顯示的是帶變數標籤的文字；比照送出時的 finalizeSnippetInput()，改存實際的提示詞。
+        pendingInputDraft = snippetState ? (snippetState.promptValue ?? '') : input.value;
+        pendingInputDraftOwner = host;
         stopDialogDrag();
         endAgentMiniDrag();
         window.removeEventListener('resize', handleAgentMiniViewportResize);
@@ -9864,6 +9869,10 @@ async function createDialog() {
 
     function setInputValue(value, options = {}) {
         input.value = value;
+        // 對話框已關閉但送出、/clear 等流程仍在進行：它們清空的是已移除的輸入框，草稿要同步，重開時才不會出現已送出的文字。
+        if (pendingInputDraftOwner === host) {
+            pendingInputDraft = value;
+        }
         resizeQuestionInput({ resetToSingleLine: options.resetToSingleLine || value === '' });
 
         if (options.moveCaretToEnd !== false) {
