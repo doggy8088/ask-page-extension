@@ -634,6 +634,7 @@ const PREDEFINED_MODELS = {
     ],
     'ollama-cloud': [
         'deepseek-v4.1-flash:1017',
+        'deepseek-v4.1-flash:1214',
         'deepseek-v4-pro',
         'glm-5.4',
         'mimo-v2.6-pro',

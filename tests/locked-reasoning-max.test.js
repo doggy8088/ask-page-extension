@@ -14,6 +14,7 @@ const providers = [{
     type: 'ollama-cloud',
     models: [
         'deepseek-v4.1-flash:1017',
+        'deepseek-v4.1-flash:1214',
         'deepseek-v4-pro',
         'deepseek-v4.1-flash',
         'kimi-k2.7-code'
@@ -139,7 +140,7 @@ function isReasoningUiVisible(elements) {
 
 (async () => {
     // 固定 max 的模型：推理強度 UI 完全隱藏。
-    for (const model of ['deepseek-v4.1-flash:1017', 'deepseek-v4-pro', 'deepseek-v4.1-flash']) {
+    for (const model of ['deepseek-v4.1-flash:1017', 'deepseek-v4.1-flash:1214', 'deepseek-v4-pro', 'deepseek-v4.1-flash']) {
         storage.ACTIVE_MODEL = model;
         const elements = createDialogElements();
         applyDialogElements(elements);
@@ -157,7 +158,7 @@ function isReasoningUiVisible(elements) {
     }
 
     // 固定 max 的模型不會寫入可調整的推理強度值。
-    for (const model of ['deepseek-v4.1-flash:1017', 'deepseek-v4-pro', 'deepseek-v4.1-flash']) {
+    for (const model of ['deepseek-v4.1-flash:1017', 'deepseek-v4.1-flash:1214', 'deepseek-v4-pro', 'deepseek-v4.1-flash']) {
         const capability = getReasoningCapability('ollama-cloud', model);
         assert.strictEqual(capability.locked, true, `${model} should be locked`);
         assert.strictEqual(capability.defaultValue, 'max', `${model} should default to max`);

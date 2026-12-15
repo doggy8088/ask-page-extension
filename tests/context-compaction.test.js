@@ -131,6 +131,8 @@ globalThis.__compactionContentExports = {
     assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'gemma4:31b').contextWindow, 262144);
     assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'clef:cloud').contextWindow, 65529);
     assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'deepseek-v4.1-flash:1017-cloud').contextWindow, 1048576);
+    assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'deepseek-v4.1-flash:1214').contextWindow, 1048576);
+    assert.strictEqual(compactor.resolveModelContextWindow('ollama-cloud', 'deepseek-v4.1-flash:1214-cloud').contextWindow, 1048576);
 
     // 前綴、動態快取覆寫與預設值
     assert.strictEqual(compactor.resolveModelContextWindow('openai', 'gpt-4o-2024-11-20').contextWindow, 128000);

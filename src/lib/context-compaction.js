@@ -62,6 +62,7 @@ const AskPageContextCompaction = (() => {
             'glm-5.2': 1000000,
             'deepseek-v4.1-flash': 1048576,
             'deepseek-v4.1-flash:1017': 1048576,
+            'deepseek-v4.1-flash:1214': 1048576,
             'deepseek-v4-flash': 1048576,
             'deepseek-v4-pro': 1048576,
             'minimax-m3': 1048576,
@@ -174,6 +175,7 @@ const AskPageContextCompaction = (() => {
         'deepseek-v4-pro': 1048576,
         'deepseek-v4.1-flash': 1048576,
         'deepseek-v4.1-flash:1017': 1048576,
+        'deepseek-v4.1-flash:1214': 1048576,
         'deepseek-v4.1-flash-1017': 1048576,
         'deepseek-chat': 131072,
         'deepseek-reasoner': 131072,
@@ -223,6 +225,7 @@ const AskPageContextCompaction = (() => {
 
     const MODEL_CONTEXT_ALIASES = {
         'deepseek-v4.1-flash:1017-cloud': 'deepseek-v4.1-flash:1017',
+        'deepseek-v4.1-flash:1214-cloud': 'deepseek-v4.1-flash:1214',
         'deepseek-v4-flash:preview': 'deepseek-v4-flash',
         'deepseek-v4-flash:0731': 'deepseek-v4-flash',
         'deepseek-v4-pro:0813': 'deepseek-v4-pro',

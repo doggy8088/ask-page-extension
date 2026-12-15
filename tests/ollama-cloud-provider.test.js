@@ -26,6 +26,7 @@ vm.runInContext(`${settingsScript}\nglobalThis.__ollamaCloudModels = PREDEFINED_
 
 const expectedModels = [
     'deepseek-v4.1-flash:1017',
+    'deepseek-v4.1-flash:1214',
     'deepseek-v4-pro',
     'glm-5.4',
     'mimo-v2.6-pro',
