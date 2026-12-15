@@ -1813,6 +1813,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
 
         if (isDialogVisible) {
+            if (activeAskTask?.agentModeEnabled && !isAskTaskCancelled(activeAskTask)) {
+                minimizeDialogForAgentTask(activeAskTask);
+                sendResponse({ success: true, dialogVisible: true });
+                return;
+            }
             console.log('[AskPage] Dialog is visible, removing it');
             if (closeActiveDialog()) {
                 isDialogVisible = false;
@@ -1868,6 +1873,7 @@ const PROMPT_HISTORY_STORAGE = 'ASKPAGE_PROMPT_HISTORY';
 
 // New storage keys for multi-provider support
 const HTML_MODE_ENABLED_STORAGE = 'HTML_MODE_ENABLED';
+const AGENT_AUTO_MINIMIZE_STORAGE = 'AGENT_AUTO_MINIMIZE';
 const AGENT_GLOW_EFFECT_ENABLED_STORAGE = 'AGENT_GLOW_EFFECT_ENABLED';
 const REASONING_EFFORTS_STORAGE = 'ASKPAGE_REASONING_EFFORTS';
 const OPENAI_COMPATIBLE_REQUEST_QUIRKS_STORAGE = 'ASKPAGE_OPENAI_COMPATIBLE_REQUEST_QUIRKS';
@@ -3833,9 +3839,12 @@ async function toggleAgentModeEnabled() {
 // 注意：這裡刻意不使用 getValue()，因為 getValue() 以 `result[key] || defaultValue`
 // 判斷預設值，若 defaultValue 為 true，使用者關閉後存入 false 會被 `false || true`
 // 錯誤地又算回 true。此設定預設開啟、使用者可關閉，因此改用 `!== false` 判斷。
-async function getAgentGlowEffectEnabled() {
-    const result = await chrome.storage.local.get([AGENT_GLOW_EFFECT_ENABLED_STORAGE]);
-    return result[AGENT_GLOW_EFFECT_ENABLED_STORAGE] !== false;
+async function getAgentDisplaySettings() {
+    const result = await chrome.storage.local.get([AGENT_GLOW_EFFECT_ENABLED_STORAGE, AGENT_AUTO_MINIMIZE_STORAGE]);
+    return {
+        glowEnabled: result[AGENT_GLOW_EFFECT_ENABLED_STORAGE] !== false,
+        autoMinimize: result[AGENT_AUTO_MINIMIZE_STORAGE] !== false
+    };
 }
 
 async function getAgentGlowColor() {
@@ -11778,8 +11787,8 @@ async function createDialog() {
                     markTodoPanelAdjustingForSteer(runningTask);
                 }
                 resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
-                // 追加指示不會再進入 askAI；代理模式下同樣在送出後縮成執行中指示器。
-                if (runningTask.agentModeEnabled) {
+                // 追加指示沿用任務開始時的設定。
+                if (runningTask.autoMinimize) {
                     minimizeDialogForAgentTask(runningTask);
                 }
                 return;
@@ -21256,21 +21265,19 @@ async function createDialog() {
             taskId: taskContext?.id, provider: activeConfig.type, model: activeConfig.activeModel
         });
 
-        const [agentModeEnabled, agentGlowEffectEnabled, agentGlowColor] = await Promise.all([
+        const [agentModeEnabled, agentDisplay, agentGlowColor] = await Promise.all([
             getAgentModeEnabled(),
-            getAgentGlowEffectEnabled(),
+            getAgentDisplaySettings(),
             getAgentGlowColor()
         ]);
         if (taskContext) {
             taskContext.agentModeEnabled = agentModeEnabled;
+            taskContext.autoMinimize = agentModeEnabled && agentDisplay.autoMinimize;
+            if (taskContext.autoMinimize) {
+                minimizeDialogForAgentTask(taskContext);
+            }
         }
-        const shouldShowAgentGlow = agentModeEnabled && agentGlowEffectEnabled;
-        // 代理模式送出後，對話框縮成右下角的執行中指示器，讓使用者看得到代理正在操作的網頁。
-        const shouldMinimizeForAgent = agentModeEnabled && Boolean(taskContext);
-        if (shouldMinimizeForAgent) {
-            minimizeDialogForAgentTask(taskContext);
-        }
-
+        const shouldShowAgentGlow = agentModeEnabled && agentDisplay.glowEnabled;
         if (shouldShowAgentGlow) {
             showAgentGlowEffect(agentGlowColor);
         }
@@ -21309,7 +21316,8 @@ async function createDialog() {
             if (shouldShowAgentGlow) {
                 hideAgentGlowEffect();
             }
-            if (shouldMinimizeForAgent) {
+            // 即使關閉自動縮小，使用者仍可能透過圖示手動縮小。
+            if (agentModeEnabled && taskContext) {
                 restoreDialogAfterAgentTask(taskContext);
             }
         }

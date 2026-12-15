@@ -35,6 +35,8 @@
     "generalSettingsTab": { "message": "詳細設定" },
     "interfaceIndicatorsTitle": { "message": "インターフェース表示効果" },
     "interfaceIndicatorsDescription": { "message": "AskPage ダイアログ以外でページ上に表示される視覚的な合図を調整します。" },
+    "agentAutoMinimize": { "message": "エージェントモードでプロンプトを送信したらダイアログを自動的に最小化する" },
+    "agentAutoMinimizeHelp": { "message": "チェックを外すとダイアログが開いたままになります。タスクの実行中は、拡張機能のアイコンをクリックして、ダイアログと右下の実行中アニメーションを切り替えられます。" },
     "enableAgentGlowEffect": { "message": "エージェントモード実行中にページの光彩効果を表示" },
     "enableAgentGlowEffectHelp": { "message": "有効にすると、質問の送信からエージェントの応答完了まで、選択した色のグローアニメーションがページの周囲に表示され、AskPage が作業中であることを示します。" },
     "agentGlowColorLabel": { "message": "グローの色" },

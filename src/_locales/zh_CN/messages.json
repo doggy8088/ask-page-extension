@@ -35,6 +35,8 @@
     "generalSettingsTab": { "message": "高级设置" },
     "interfaceIndicatorsTitle": { "message": "界面提示效果" },
     "interfaceIndicatorsDescription": { "message": "调整 AskPage 对话框以外，在网页上显示的视觉提示效果。" },
+    "agentAutoMinimize": { "message": "代理模式下发送提示词后自动最小化对话框" },
+    "agentAutoMinimizeHelp": { "message": "取消勾选可让对话框保持打开。任务执行期间，点击扩展程序图标可在对话框和右下角的运行动画之间切换。" },
     "enableAgentGlowEffect": { "message": "代理模式执行时显示网页背光效果" },
     "enableAgentGlowEffectHelp": { "message": "启用后，从发送问题到代理模式回复完成前，网页四周会显示所选颜色的背光动画，提示 AskPage 正在页面上工作。" },
     "agentGlowColorLabel": { "message": "背光颜色" },

@@ -355,6 +355,7 @@ let modalSkillUrlPrefix, modalSkillUrlPrefixError;
 let modalSkillInvocationAuto, modalSkillInvocationExplicit, modalSkillInstructionsWarning;
 let importSkillBtn, importSkillFileInput;
 let customSystemPromptTextarea, customSystemPromptCount;
+let agentAutoMinimizeCheckbox;
 let agentGlowEffectEnabledCheckbox;
 let toolCallMaxRoundsInput, readPageDefaultMaxCharsInput, toolResultMaxCharsInput;
 let autoCompactionEnabledCheckbox, autoCompactionThresholdPercentInput, autoCompactionMaxTriggerTokensInput;
@@ -393,6 +394,7 @@ const LAST_ACTIVE_TAB_STORAGE = 'LAST_ACTIVE_TAB';
 const PENDING_OPTIONS_TAB_STORAGE = 'PENDING_OPTIONS_TAB';
 const TOOL_CALL_MAX_ROUNDS_STORAGE = 'TOOL_CALL_MAX_ROUNDS';
 const DEFAULT_TOOL_CALL_MAX_ROUNDS = 50;
+const AGENT_AUTO_MINIMIZE_STORAGE = 'AGENT_AUTO_MINIMIZE';
 const AGENT_GLOW_EFFECT_ENABLED_STORAGE = 'AGENT_GLOW_EFFECT_ENABLED';
 const AGENT_CONTEXT_FORMAT_STORAGE = 'AGENT_CONTEXT_FORMAT';
 const AGENT_SNAPSHOT_TOKEN_BUDGET_STORAGE = 'AGENT_SNAPSHOT_TOKEN_BUDGET';
@@ -783,6 +785,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     autoCompactionEnabledCheckbox = document.getElementById('autoCompactionEnabled');
     autoCompactionThresholdPercentInput = document.getElementById('autoCompactionThresholdPercent');
     autoCompactionMaxTriggerTokensInput = document.getElementById('autoCompactionMaxTriggerTokens');
+    agentAutoMinimizeCheckbox = document.getElementById('agentAutoMinimize');
     agentGlowEffectEnabledCheckbox = document.getElementById('agentGlowEffectEnabled');
     agentContextFormatSelect = document.getElementById('agentContextFormat');
     agentSnapshotTokenBudgetInput = document.getElementById('agentSnapshotTokenBudget');
@@ -963,6 +966,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 autoCompactionMaxTriggerTokensInput.value = String(cap);
                 await chrome.storage.local.set({ [AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE]: cap });
             }
+            showLocalizedStatus('settingsAutoSaved', undefined, 'success');
+        });
+    }
+
+    if (agentAutoMinimizeCheckbox) {
+        agentAutoMinimizeCheckbox.addEventListener('change', async () => {
+            await chrome.storage.local.set({ [AGENT_AUTO_MINIMIZE_STORAGE]: agentAutoMinimizeCheckbox.checked });
             showLocalizedStatus('settingsAutoSaved', undefined, 'success');
         });
     }
@@ -1992,7 +2002,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         'PROVIDERS', 'ACTIVE_PROVIDER_ID', 'ACTIVE_MODEL',
         CUSTOM_SUMMARY_PROMPT_STORAGE, CUSTOM_SUMMARY_SHOW_VARIABLE_LABELS_STORAGE, CUSTOM_SUMMARY_AUTO_SUBMIT_STORAGE,
         CUSTOM_COMMANDS_STORAGE, ASKPAGE_SKILLS_STORAGE, CUSTOM_SUMMARY_ENABLED_STORAGE, CUSTOM_SYSTEM_PROMPT_STORAGE,
-        LAST_ACTIVE_TAB_STORAGE, PENDING_OPTIONS_TAB_STORAGE, AGENT_GLOW_EFFECT_ENABLED_STORAGE,
+        LAST_ACTIVE_TAB_STORAGE, PENDING_OPTIONS_TAB_STORAGE, AGENT_AUTO_MINIMIZE_STORAGE, AGENT_GLOW_EFFECT_ENABLED_STORAGE,
         AGENT_CONTEXT_FORMAT_STORAGE, AGENT_SNAPSHOT_TOKEN_BUDGET_STORAGE, TOOL_CALL_MAX_ROUNDS_STORAGE,
         READ_PAGE_DEFAULT_MAX_CHARS_STORAGE, TOOL_RESULT_MAX_CHARS_STORAGE,
         AUTO_COMPACTION_ENABLED_STORAGE, AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE, AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE,
@@ -2074,6 +2084,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         loadGlowColor(result[AskPageAgentGlow.STORAGE_KEY]);
         debugEnabledInput.checked = result.ASKPAGE_DEBUG_ENABLED === true;
+
+        if (agentAutoMinimizeCheckbox) {
+            agentAutoMinimizeCheckbox.checked = result[AGENT_AUTO_MINIMIZE_STORAGE] !== false;
+        }
 
         if (agentGlowEffectEnabledCheckbox) {
             agentGlowEffectEnabledCheckbox.checked = result[AGENT_GLOW_EFFECT_ENABLED_STORAGE] !== false;

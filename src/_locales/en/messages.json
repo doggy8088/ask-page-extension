@@ -35,6 +35,8 @@
     "generalSettingsTab": { "message": "Advanced" },
     "interfaceIndicatorsTitle": { "message": "Interface Indicators" },
     "interfaceIndicatorsDescription": { "message": "Adjust the visual cues AskPage shows on the page itself, outside the dialog." },
+    "agentAutoMinimize": { "message": "Automatically minimize the dialog after sending a prompt in Agent Mode" },
+    "agentAutoMinimizeHelp": { "message": "Uncheck to keep the dialog open. While a task is running, click the extension icon to switch between the dialog and the animated indicator in the bottom right." },
     "enableAgentGlowEffect": { "message": "Show a page glow while Agent Mode is running" },
     "enableAgentGlowEffectHelp": { "message": "When enabled, an animated glow in the selected color appears around the page from sending a question until the agent reply finishes, indicating that AskPage is working on the page." },
     "agentGlowColorLabel": { "message": "Glow color" },

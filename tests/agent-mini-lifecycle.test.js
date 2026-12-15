@@ -82,17 +82,78 @@ globalThis.restoreDialogAfterAgentTask = restoreDialogAfterAgentTask;`, sandbox,
 
 // ---------- 整合點 ----------
 const askAISource = section(contentSource, '    async function askAI(', '\n    }\n}\n');
-assert.match(askAISource, /const shouldMinimizeForAgent = agentModeEnabled && Boolean\(taskContext\);/);
-assert.match(askAISource, /if \(shouldMinimizeForAgent\) \{\s*minimizeDialogForAgentTask\(taskContext\);/);
-assert.match(askAISource, /finally \{[\s\S]*if \(shouldMinimizeForAgent\) \{\s*restoreDialogAfterAgentTask\(taskContext\);/, '任務結束（含出錯、停止）一律在 finally 還原');
-
 const steerSource = section(contentSource, '                runningTask.steerBuffer.enqueue({', '            if (activeAskTask && activeAskTask !== runningTask) {');
-assert.match(steerSource, /if \(runningTask\.agentModeEnabled\) \{\s*minimizeDialogForAgentTask\(runningTask\);/, '代理任務的追加指示送出後同樣縮小');
+assert.match(steerSource, /if \(runningTask\.autoMinimize\) \{\s*minimizeDialogForAgentTask\(runningTask\);/, '追加指示沿用任務的自動縮小設定');
 
 const toggleSource = section(contentSource, "    if (request.action === 'toggle-dialog') {", "    } else if (request.action === 'switch-provider') {");
-const restoreIndex = toggleSource.indexOf('activeDialogState?.restoreMinimized?.()');
-assert.ok(restoreIndex >= 0, '擴充功能圖示與快捷鍵在縮小狀態下要還原對話框');
-assert.ok(restoreIndex < toggleSource.indexOf('if (isDialogVisible) {'), '先判斷縮小狀態，避免直接關閉對話框');
+async function testAgentToggle(agentMode, preference) {
+    let minimized = false;
+    const task = { id: 1 };
+    const sandbox = {
+        activeAskTask: task,
+        isDialogVisible: true,
+        activeDialogState: {
+            minimizeForAgentTask() { minimized = true; },
+            restoreMinimized() {
+                const wasMinimized = minimized;
+                minimized = false;
+                return wasMinimized;
+            },
+            restoreAfterAgentTask() { minimized = false; }
+        },
+        closeActiveDialog: () => true,
+        console: { log() {} },
+        sendResponse() {},
+        isAskTaskCancelled: () => false,
+        throwIfAskTaskCancelled() {},
+        ensureSkillsRuntime: async () => {},
+        getActiveProviderConfig: async () => ({ type: 'gemini' }),
+        getAgentModeEnabled: async () => agentMode,
+        getAgentGlowColor: async () => '',
+        AGENT_AUTO_MINIMIZE_STORAGE: 'AGENT_AUTO_MINIMIZE',
+        AGENT_GLOW_EFFECT_ENABLED_STORAGE: 'AGENT_GLOW_EFFECT_ENABLED',
+        chrome: { storage: { local: { get: async () => ({
+            AGENT_AUTO_MINIMIZE: preference, AGENT_GLOW_EFFECT_ENABLED: false
+        }) } } },
+        async askGemini() {
+            assert.strictEqual(minimized, agentMode && preference !== false);
+            if (minimized) {
+                sandbox.toggle();
+                assert.strictEqual(minimized, false);
+            }
+            sandbox.toggle();
+            assert.strictEqual(sandbox.isDialogVisible, agentMode, '只有代理任務會保留對話框');
+            assert.strictEqual(minimized, agentMode);
+            if (agentMode) {
+                sandbox.toggle();
+                assert.strictEqual(minimized, false);
+                sandbox.toggle();
+                assert.strictEqual(minimized, true);
+            }
+        }
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(`
+        ${section(contentSource, '// 縮小屬於哪個代理任務。', '// 拖曳時把指示器限制在視窗內')}
+        ${section(contentSource, 'async function getAgentDisplaySettings()', 'async function getAgentGlowColor()')}
+        ${askAISource}
+        }
+        function toggle() {
+            const request = { action: 'toggle-dialog' };
+            ${toggleSource}
+            }
+        }
+    `, sandbox);
+    await sandbox.askAI('test', '', null, [], task);
+    assert.strictEqual(minimized, false, '手動縮小後任務結束也要還原');
+}
+
+Promise.all([testAgentToggle(true, undefined), testAgentToggle(true, false), testAgentToggle(true, true), testAgentToggle(false, true)])
+    .then(() => console.log('agent-mini-lifecycle tests passed'))
+    .catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    });
 
 const hostStyles = section(contentSource, 'const DIALOG_HOST_ISOLATION_STYLES = [', '];');
 assert.ok(hostStyles.includes("['pointer-events', 'none']"), 'host 蓋滿視窗，縮小後不可攔下網頁點擊');
@@ -190,5 +251,3 @@ globalThis.hideAgentMiniForScreenshot = hideAgentMiniForScreenshot;`, sandbox, {
 const styleSource = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'style.css'), 'utf8');
 assert.match(styleSource, /#gemini-qna-overlay\[data-askpage-minimized="true"\] \{\s*display: none !important;/);
 assert.match(styleSource, /#askpage-agent-mini \{[^}]*pointer-events: auto;/, '指示器要自行恢復可點擊');
-
-console.log('agent-mini-lifecycle tests passed');

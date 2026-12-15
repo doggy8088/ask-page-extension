@@ -15,6 +15,7 @@ const sandbox = {
     AGENT_GLOW_STYLE_ELEMENT_ID: 'askpage-agent-glow-styles',
     AGENT_GLOW_VISIBLE_CLASS: 'askpage-agent-glow-visible',
     AGENT_GLOW_FADE_DURATION_MS: 400,
+    AGENT_AUTO_MINIMIZE_STORAGE: 'AGENT_AUTO_MINIMIZE',
     AGENT_GLOW_EFFECT_ENABLED_STORAGE: 'AGENT_GLOW_EFFECT_ENABLED',
     console: { log() {} },
     getActiveProviderConfig: async () => ({ type: 'ollama-cloud' }),
@@ -38,7 +39,7 @@ const sandbox = {
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(path.join(root, 'src', 'agent-glow.js'), 'utf8'), sandbox);
 const api = sandbox.AskPageAgentGlow;
-const start = content.indexOf('async function getAgentGlowEffectEnabled(');
+const start = content.indexOf('async function getAgentDisplaySettings(');
 const end = content.indexOf('async function captureViewportScreenshot(', start);
 vm.runInContext(content.slice(start, end), sandbox);
 vm.runInContext(content.slice(content.indexOf('    async function askAI('), content.lastIndexOf('\n}')), sandbox);
