@@ -148,9 +148,9 @@ async function ask(question) {
     }
 
     const enabledCopy = api.buildPromptCommandListCopyText({ summaryEnabled: true });
-    assert.strictEqual(enabledCopy, '**內建技能：**\n- /clear - 清除歷史紀錄（Ctrl+L）\n- /summary - 總結本頁內容\n- /learn - 從本次工作階段學習並建立技能');
+    assert.strictEqual(enabledCopy, '**內建技能：**\n- /clear - 清除對話與提問紀錄\n- /summary - 總結本頁內容\n- /learn - 從本次工作階段學習並建立技能');
     const disabledCopy = api.buildPromptCommandListCopyText({ summaryEnabled: false });
-    assert.strictEqual(disabledCopy, '**內建技能：**\n- /clear - 清除歷史紀錄（Ctrl+L）\n- /learn - 從本次工作階段學習並建立技能');
+    assert.strictEqual(disabledCopy, '**內建技能：**\n- /clear - 清除對話與提問紀錄\n- /learn - 從本次工作階段學習並建立技能');
 
     const customCopy = api.buildCustomCommandListCopyText([{ cmd: '/翻譯', desc: 'Translate text' }]);
     assert.match(customCopy, /- \/翻譯 - Translate text/);

@@ -22,18 +22,18 @@ function section(source, start, end) {
 
 // ---------- 結構 ----------
 {
-    // 停用的按鈕收不到右鍵事件：清除按鈕改用 aria-disabled，點擊處理維持原本的守門。
+    // 停用的按鈕收不到右鍵事件：清除按鈕改用 aria-disabled，空對話仍可連按清除提問紀錄。
     assert.ok(!/clearConversationBtn\.disabled\s*=/.test(contentSource), '清除按鈕不可再用 disabled');
     assert.ok(!/clearButton\.disabled\s*=/.test(contentSource), 'refreshClearConversationButton 不可再用 disabled');
     assert.match(
         section(contentSource, 'function refreshClearConversationButton() {', '// ---------- /learn'),
-        /clearButton\.setAttribute\('aria-disabled', String\(Boolean\(activeAskTask\) \|\| conversationHistory\.length === 0\)\);/
+        /clearButton\.setAttribute\('aria-disabled', String\(Boolean\(activeAskTask\)\)\);/
     );
-    assert.ok(contentSource.includes("clearConversationBtn.setAttribute('aria-disabled', String(Boolean(activeAskTask) || conversationHistory.length === 0));"));
+    assert.ok(contentSource.includes("clearConversationBtn.setAttribute('aria-disabled', String(Boolean(activeAskTask)));"));
     assert.ok(contentSource.includes("clearConversationBtn.setAttribute('aria-haspopup', 'menu');"));
     assert.match(
         contentSource,
-        /clearConversationBtn\.addEventListener\('click', async \(\) => \{\s*if \(activeAskTask \|\| !conversationHistory\.length\) \{\s*return;\s*\}/,
+        /clearConversationBtn\.addEventListener\('click', \(event\) => \{\s*if \(activeAskTask\) \{\s*return;\s*\}/,
         '停用狀態下點擊清除按鈕不做任何事'
     );
     assert.match(styleSource, /\.askpage-toolbar-btn\[aria-disabled="true"\],\s*\.askpage-toolbar-btn\[aria-disabled="true"\]:hover \{/);

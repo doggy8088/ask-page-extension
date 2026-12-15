@@ -893,7 +893,7 @@ function refreshClearConversationButton() {
     const clearButton = getActiveDialogElementById('askpage-clear-conversation-btn');
     if (clearButton) {
         // aria-disabled：停用時仍要收得到右鍵事件，才能開啟匯出／匯入選單。
-        clearButton.setAttribute('aria-disabled', String(Boolean(activeAskTask) || conversationHistory.length === 0));
+        clearButton.setAttribute('aria-disabled', String(Boolean(activeAskTask)));
     }
 }
 
@@ -8929,7 +8929,7 @@ async function createDialog() {
     clearConversationBtn.setAttribute('aria-label', getLocalizedText('clearConversationTitle'));
     // 用 aria-disabled 而不是 disabled：停用的按鈕收不到右鍵事件，沒有對話時就叫不出「匯入對話」。
     clearConversationBtn.setAttribute('aria-haspopup', 'menu');
-    clearConversationBtn.setAttribute('aria-disabled', String(Boolean(activeAskTask) || conversationHistory.length === 0));
+    clearConversationBtn.setAttribute('aria-disabled', String(Boolean(activeAskTask)));
     clearConversationBtnIcon.setAttribute('aria-hidden', 'true');
     clearConversationBtnIcon.textContent = '🧹';
     clearConversationBtnIcon.style.cssText = `
@@ -10360,23 +10360,55 @@ async function createDialog() {
     shadowRoot.addEventListener('keydown', escapeKeyListener, true);
 
     function isClearShortcutEvent(e) {
-        return e.ctrlKey &&
+        return Boolean(e.ctrlKey) !== Boolean(e.metaKey) &&
             !e.shiftKey &&
             !e.altKey &&
-            !e.metaKey &&
             typeof e.key === 'string' &&
             e.key.toLowerCase() === 'l';
     }
 
+    let previousClear = null;
+
+    // 第一次立即清對話。連按時等待第一次清除完成，避免重複清除或略過跨分頁衝突檢查。
+    async function handleClearGesture(source, timeStamp) {
+        if (previousClear?.source === source && timeStamp - previousClear.timeStamp <= 500) {
+            const { reset } = previousClear;
+            previousClear = null;
+            if (await reset && !activeAskTask) {
+                await clearPromptHistory();
+            }
+            return;
+        }
+        const reset = resetConversation();
+        previousClear = { source, timeStamp, reset };
+        return reset;
+    }
+
+    async function clearPromptHistory() {
+        promptHistory.length = 0;
+        historyIndex = 0;
+        promptDraft = '';
+        await setValue(PROMPT_HISTORY_STORAGE, '[]');
+    }
+
     const clearShortcutListener = (e) => {
-        if (!host.isConnected || isDialogMinimized() || e.repeat || !isClearShortcutEvent(e)) {
+        if (!host.isConnected || isDialogMinimized() || !isClearShortcutEvent(e)) {
             return;
         }
 
         e.preventDefault();
         e.stopImmediatePropagation();
-        setInputValue('/clear');
-        handleAsk();
+        if (e.repeat) {
+            return;
+        }
+        if (activeAskTask) {
+            previousClear = null;
+            activeAskTask.suppressCancelledNotice = true;
+            cancelActiveAskTask();
+            activeAskTask = null;
+            refreshActiveAskTaskButton();
+        }
+        return handleClearGesture(e.metaKey ? 'cmd' : 'ctrl', e.timeStamp);
     };
     window.addEventListener('keydown', clearShortcutListener, true);
     shadowRoot.addEventListener('keydown', clearShortcutListener, true);
@@ -11090,11 +11122,11 @@ async function createDialog() {
         await handleAgentModeToggle();
     });
 
-    clearConversationBtn.addEventListener('click', async () => {
-        if (activeAskTask || !conversationHistory.length) {
+    clearConversationBtn.addEventListener('click', (event) => {
+        if (activeAskTask) {
             return;
         }
-        await resetConversation();
+        return handleClearGesture('button', event.timeStamp);
     });
 
     // 重繪目前的對話：匯入、同步其他分頁的變動後共用。
@@ -11160,9 +11192,9 @@ async function createDialog() {
         return reason === 'conflict' ? 'conversationSaveConflict' : 'conversationUnsavedMode';
     }
 
-    // /clear 與 Ctrl+L 連提問紀錄一起清；清除按鈕只清對話，保留 ↑ 鍵回溯，也不動輸入框裡的草稿。
+    // 手動輸入 /clear 時一併清除提問紀錄。
     async function resetConversation(options = {}) {
-        // /clear 由 handleAsk 在建立任務前已同步過；清除按鈕與 Ctrl+L 在這裡同步。
+        // /clear 由 handleAsk 在建立任務前已同步過；清除按鈕與快速鍵在這裡同步。
         if (!activeAskTask) {
             const preparation = await prepareConversationMutation(() => resetConversation(options));
             if (!preparation.ok) {
@@ -11178,9 +11210,7 @@ async function createDialog() {
             }
         }
         if (options.clearPromptHistory === true) {
-            promptHistory.length = 0;
-            historyIndex = 0;
-            await setValue(PROMPT_HISTORY_STORAGE, '[]');
+            await clearPromptHistory();
         }
         clearConversationHistory();
         capturedSelectedText = '';
@@ -11188,6 +11218,7 @@ async function createDialog() {
         await appendUsagePromptMessage({ showUsageTipOnly: true });
         clearInputContextImages();
         input.focus();
+        return true;
     }
 
     // ---------- 清除按鈕的右鍵選單：匯出／匯入對話（#44） ----------
