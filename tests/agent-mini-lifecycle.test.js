@@ -91,9 +91,18 @@ async function testAgentToggle(agentMode, preference) {
     const task = { id: 1 };
     const sandbox = {
         activeAskTask: task,
+        agentMini: { hidden: true },
+        agentMiniClose: new EventTarget(),
+        overlay: new EventTarget(),
+        didDragDialog: false,
+        window: { removeEventListener() {} },
+        handleAgentMiniViewportResize() {},
         isDialogVisible: true,
         activeDialogState: {
-            minimizeForAgentTask() { minimized = true; },
+            minimizeForAgentTask() {
+                minimized = true;
+                sandbox.agentMini.hidden = false;
+            },
             restoreMinimized() {
                 const wasMinimized = minimized;
                 minimized = false;
@@ -121,10 +130,22 @@ async function testAgentToggle(agentMode, preference) {
                 sandbox.toggle();
                 assert.strictEqual(minimized, false);
             }
+            if (agentMode) {
+                sandbox.overlay.dispatchEvent(new Event('click'));
+                assert.strictEqual(minimized, true, '點擊空白處保留執行動畫');
+                assert.strictEqual(sandbox.agentMini.hidden, false);
+                const close = new Event('click');
+                sandbox.agentMiniClose.dispatchEvent(close);
+                assert.strictEqual(sandbox.agentMini.hidden, true, '叉叉只隱藏動畫');
+                assert.strictEqual(minimized, true);
+                sandbox.toggle();
+                assert.strictEqual(minimized, false, '隱藏動畫後仍能用圖示叫回對話框');
+            }
             sandbox.toggle();
             assert.strictEqual(sandbox.isDialogVisible, agentMode, '只有代理任務會保留對話框');
             assert.strictEqual(minimized, agentMode);
             if (agentMode) {
+                assert.strictEqual(sandbox.agentMini.hidden, false, '再次縮小要重新顯示動畫');
                 sandbox.toggle();
                 assert.strictEqual(minimized, false);
                 sandbox.toggle();
@@ -136,6 +157,9 @@ async function testAgentToggle(agentMode, preference) {
     vm.runInContext(`
         ${section(contentSource, '// 縮小屬於哪個代理任務。', '// 拖曳時把指示器限制在視窗內')}
         ${section(contentSource, 'async function getAgentDisplaySettings()', 'async function getAgentGlowColor()')}
+        ${section(contentSource, '    function closeDialog() {', '\n    if (activeDialogState && activeDialogState.host === host)')}
+        ${section(contentSource, "    overlay.addEventListener('click', (e) => {", '    const escapeKeyListener =')}
+        ${section(contentSource, "    agentMiniClose.addEventListener('click'", "    agentMini.addEventListener('click'")}
         ${askAISource}
         }
         function toggle() {

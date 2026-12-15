@@ -172,6 +172,7 @@
     "loading": { "message": "載入中" },
     "askPage": { "message": "頁問" },
     "dragTitleBar": { "message": "拖曳標題列可移動對話框" },
+    "agentMiniCloseLabel": { "message": "隱藏執行動畫，代理任務會繼續執行" },
     "agentMiniLabel": { "message": "頁問代理執行中：點擊展開對話框，按住可拖曳移動" },
     "openPreferences": { "message": "開啟選項" },
     "clearConversation": { "message": "清除" },

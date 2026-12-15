@@ -29,8 +29,8 @@ assert.ok(!/pendingInputDraft[^\n]*= host\b/.test(contentSource), '不可把 hos
 const closeSource = section(contentSource, '    function closeDialog() {', '        host.remove();');
 assert.match(
     closeSource,
-    /^ {4}function closeDialog\(\) \{\s*(?:\/\/[^\n]*\n\s*)*saveInputDraft\(snippetState \? \(snippetState\.promptValue \?\? ''\) : input\.value, inputDraftOwner\);/,
-    '關閉對話框的第一步就記下草稿'
+    /^ {4}function closeDialog\(\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(minimizeActiveAgentDialog\(\)\) \{\s*return;\s*\}\s*(?:\/\/[^\n]*\n\s*)*saveInputDraft\(snippetState \? \(snippetState\.promptValue \?\? ''\) : input\.value, inputDraftOwner\);/,
+    '縮小時保留輸入框，真正關閉時先記下草稿'
 );
 
 // 開啟時有草稿就放回輸入框（setInputValue 會調整高度並把游標移到最後），沒有草稿維持單行高度

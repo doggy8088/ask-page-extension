@@ -1744,6 +1744,14 @@ function minimizeDialogForAgentTask(task) {
     activeDialogState?.minimizeForAgentTask?.();
 }
 
+function minimizeActiveAgentDialog() {
+    if (!activeAskTask?.agentModeEnabled || isAskTaskCancelled(activeAskTask)) {
+        return false;
+    }
+    minimizeDialogForAgentTask(activeAskTask);
+    return true;
+}
+
 // 任務結束（完成、出錯或停止）時自動還原，讓使用者直接看到結果；不搶走網頁上的輸入焦點。
 function restoreDialogAfterAgentTask(task) {
     if (!task || agentMiniTaskId !== task.id) {
@@ -1813,8 +1821,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
 
         if (isDialogVisible) {
-            if (activeAskTask?.agentModeEnabled && !isAskTaskCancelled(activeAskTask)) {
-                minimizeDialogForAgentTask(activeAskTask);
+            if (minimizeActiveAgentDialog()) {
                 sendResponse({ success: true, dialogVisible: true });
                 return;
             }
@@ -9233,20 +9240,30 @@ async function createDialog() {
     overlay.appendChild(intelliBox);
 
     // 代理模式送出提示詞後，對話框會縮成這個執行中指示器；點擊它、擴充功能圖示或快捷鍵都能叫回對話框。
-    const agentMini = document.createElement('button');
-    agentMini.type = 'button';
+    const agentMini = document.createElement('div');
     agentMini.id = AGENT_MINI_ID;
     agentMini.hidden = true;
+    const agentMiniRestore = document.createElement('button');
+    agentMiniRestore.type = 'button';
+    agentMiniRestore.className = 'askpage-agent-mini-restore';
+    const agentMiniClose = document.createElement('button');
+    agentMiniClose.type = 'button';
+    agentMiniClose.className = 'askpage-agent-mini-close';
+    agentMiniClose.textContent = '×';
     const agentMiniMark = document.createElement('img');
     agentMiniMark.src = chrome.runtime.getURL('icons/askpage-mark.png');
     agentMiniMark.alt = '';
     agentMiniMark.draggable = false;
     agentMiniMark.setAttribute('aria-hidden', 'true');
-    agentMini.appendChild(agentMiniMark);
+    agentMiniRestore.appendChild(agentMiniMark);
+    agentMini.append(agentMiniRestore, agentMiniClose);
     const applyAgentMiniLabels = () => {
         const label = getLocalizedText('agentMiniLabel');
-        agentMini.title = label;
-        agentMini.setAttribute('aria-label', label);
+        agentMiniRestore.title = label;
+        agentMiniRestore.setAttribute('aria-label', label);
+        const closeLabel = getLocalizedText('agentMiniCloseLabel');
+        agentMiniClose.title = closeLabel;
+        agentMiniClose.setAttribute('aria-label', closeLabel);
     };
     applyAgentMiniLabels();
 
@@ -9724,7 +9741,7 @@ async function createDialog() {
     }
 
     agentMini.addEventListener('pointerdown', (event) => {
-        if (event.button !== 0 || !agentMiniPosition) {
+        if (event.target === agentMiniClose || event.button !== 0 || !agentMiniPosition) {
             return;
         }
 
@@ -9766,6 +9783,12 @@ async function createDialog() {
     agentMini.addEventListener('pointerup', endAgentMiniDrag);
     agentMini.addEventListener('pointercancel', endAgentMiniDrag);
     agentMini.addEventListener('lostpointercapture', endAgentMiniDrag);
+    agentMiniClose.addEventListener('click', (event) => {
+        event.stopPropagation();
+        // 只隱藏這次的指示器，保留縮小狀態，讓圖示或任務結束時仍可還原。
+        agentMini.hidden = true;
+        window.removeEventListener('resize', handleAgentMiniViewportResize);
+    });
     agentMini.addEventListener('click', () => {
         if (didDragAgentMini) {
             didDragAgentMini = false;
@@ -10236,6 +10259,10 @@ async function createDialog() {
     dialogKeyIsolation?.setTargetResolver(resolveDialogKeyTarget);
 
     function closeDialog() {
+        // 點擊空白處或按 Esc 時，執行中的代理仍保留指示器。
+        if (minimizeActiveAgentDialog()) {
+            return;
+        }
         // snippet 模式的輸入框顯示的是帶變數標籤的文字；比照送出時的 finalizeSnippetInput()，改存實際的提示詞。
         saveInputDraft(snippetState ? (snippetState.promptValue ?? '') : input.value, inputDraftOwner);
         stopDialogDrag();

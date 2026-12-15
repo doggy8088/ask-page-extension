@@ -172,6 +172,7 @@
     "loading": { "message": "読み込み中" },
     "askPage": { "message": "頁問" },
     "dragTitleBar": { "message": "タイトルバーをドラッグしてダイアログを移動" },
+    "agentMiniCloseLabel": { "message": "アニメーションを非表示にしてタスクを続行" },
     "agentMiniLabel": { "message": "AskPage エージェント実行中：クリックでダイアログを表示、ドラッグで移動" },
     "openPreferences": { "message": "設定を開く" },
     "clearConversation": { "message": "クリア" },
