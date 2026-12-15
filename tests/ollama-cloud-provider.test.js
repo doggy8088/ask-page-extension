@@ -25,8 +25,8 @@ vm.runInContext(`${settingsScript}\nglobalThis.__ollamaCloudModels = PREDEFINED_
 });
 
 const expectedModels = [
-    'deepseek-v4.1-flash:1017',
     'deepseek-v4.1-flash:1214',
+    'deepseek-v4.1-flash:1017',
     'deepseek-v4-pro',
     'glm-5.4',
     'mimo-v2.6-pro',
@@ -44,7 +44,7 @@ assert.deepStrictEqual(actualModels, expectedModels);
 assert.strictEqual(new Set(actualModels).size, actualModels.length);
 
 // 新增 Ollama Cloud Provider 時，設定頁預設勾選內建清單第一項。
-assert.strictEqual(expectedModels[0], 'deepseek-v4.1-flash:1017');
+assert.strictEqual(actualModels[0], 'deepseek-v4.1-flash:1214');
 assert.match(settingsScript, /ollamaCloudModels\[0\]/);
 
 assert.match(settingsHtml, /<option value="ollama-cloud"[^>]*data-i18n="providerOllamaCloud"[^>]*>Ollama Cloud<\/option>/);
