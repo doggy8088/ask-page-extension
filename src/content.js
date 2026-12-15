@@ -1,4 +1,4 @@
-/* global AskPageI18n, AskPageAgentGlow */
+/* global AskPageI18n, AskPageAgentGlow, AskPageAgentCursor */
 'use strict';
 
 // Log content script loading
@@ -3847,8 +3847,9 @@ async function toggleAgentModeEnabled() {
 // 判斷預設值，若 defaultValue 為 true，使用者關閉後存入 false 會被 `false || true`
 // 錯誤地又算回 true。此設定預設開啟、使用者可關閉，因此改用 `!== false` 判斷。
 async function getAgentDisplaySettings() {
-    const result = await chrome.storage.local.get([AGENT_GLOW_EFFECT_ENABLED_STORAGE, AGENT_AUTO_MINIMIZE_STORAGE]);
+    const result = await chrome.storage.local.get([AGENT_GLOW_EFFECT_ENABLED_STORAGE, AGENT_AUTO_MINIMIZE_STORAGE, 'AGENT_CURSOR']);
     return {
+        cursor: result.AGENT_CURSOR,
         glowEnabled: result[AGENT_GLOW_EFFECT_ENABLED_STORAGE] !== false,
         autoMinimize: result[AGENT_AUTO_MINIMIZE_STORAGE] !== false
     };
@@ -3995,7 +3996,8 @@ async function captureViewportScreenshot(signal = null) {
             overlay.style.display = 'none';
         }
     }
-    // 代理執行中指示器也不可出現在截圖裡。
+    // 截圖不要包含虛擬滑鼠或執行中指示器。
+    globalThis.AskPageAgentCursor?.clear();
     const restoreAgentMini = hideAgentMiniForScreenshot();
 
     try {
@@ -4114,6 +4116,7 @@ async function captureAnnotatedViewportScreenshot() {
     if (dialogOverlay) {
         dialogOverlay.style.display = 'none';
     }
+    globalThis.AskPageAgentCursor?.clear();
     const restoreAgentMini = hideAgentMiniForScreenshot();
 
     return await new Promise((resolve) => {
@@ -16517,6 +16520,37 @@ async function createDialog() {
         }
     }
 
+    async function animateAgentPointer(element, toolContext, event) {
+        try {
+            await AskPageAgentCursor.approach(shadowRoot, element, toolContext.task?.cursorSettings, toolContext.signal, event);
+        } catch (error) {
+            // 視覺提示失敗時仍應執行原操作。
+            AskPageAgentCursor.clear();
+            console.warn('[AskPage] Cursor animation failed:', error);
+        }
+    }
+
+    async function prepareAgentClick(element, toolContext) {
+        scrollElementIntoViewForAction(element);
+        await animateAgentPointer(element, toolContext);
+        throwIfAskTaskCancelled(toolContext.task || toolContext.signal);
+        if (!element.isConnected || element.disabled || element.getAttribute?.('aria-disabled') === 'true') {
+            throw new Error('點擊目標已移除或停用，請重新取得頁面內容。');
+        }
+    }
+
+    async function applyCheckedState(element, checked, toolContext) {
+        if (element.checked === checked) {
+            dispatchFieldEvents(element);
+            return;
+        }
+        await prepareAgentClick(element, toolContext);
+        // 動畫期間使用者或網頁也可能已變更狀態，避免再次點擊反而取消勾選。
+        if (element.checked !== checked) {
+            element.click();
+        }
+    }
+
     function dispatchSyntheticClickSequence(element) {
         const rect = typeof element.getBoundingClientRect === 'function' ? element.getBoundingClientRect() : null;
         const clientX = rect ? rect.left + rect.width / 2 : 0;
@@ -16562,7 +16596,7 @@ async function createDialog() {
             return createToolResult(false, `${target.ref} ${description} 目前是 disabled，無法點擊。`);
         }
 
-        scrollElementIntoViewForAction(element);
+        await prepareAgentClick(element, toolContext);
         if (!isElementVisible(element)) {
             return createToolResult(false, `${target.ref} ${description} 目前不可見（display:none、visibility:hidden 或尺寸為 0），無法點擊。可先展開其父層或改點其他 ref。`);
         }
@@ -16757,18 +16791,16 @@ async function createDialog() {
             });
         }
 
-        scrollElementIntoViewForAction(element);
+        if (!isRadio || matchedOption.element?.checked) {
+            scrollElementIntoViewForAction(element);
+        }
         const observed = await performObservedPageAction(async () => {
             if (descriptor.fieldType === 'select') {
                 setNativeProperty(element, 'value', matchedOption.value);
                 element.selectedIndex = matchedOption.index;
                 dispatchFieldEvents(element);
             } else if (matchedOption.element) {
-                if (!matchedOption.element.checked) {
-                    matchedOption.element.click();
-                } else {
-                    dispatchFieldEvents(matchedOption.element);
-                }
+                await applyCheckedState(matchedOption.element, true, toolContext);
             }
 
             // value / selectedIndex / checked 的變更不會被 MutationObserver 記錄，以實際狀態回報。
@@ -17006,7 +17038,7 @@ async function createDialog() {
                 }
 
                 const descriptors = collectFormFieldDescriptors({ includeDisabled: true, includeHidden: false });
-                const fieldResults = instructions.map((instruction) => {
+                const fillField = async (instruction) => {
                     const match = resolveFieldDescriptor(instruction, descriptors);
                     if (!match.descriptor) {
                         return {
@@ -17039,11 +17071,7 @@ async function createDialog() {
 
                     if (descriptor.fieldType === 'checkbox') {
                         const nextChecked = coerceBooleanValue(instruction.checked ?? instruction.value ?? instruction.text, true);
-                        if (descriptor.element.checked !== nextChecked) {
-                            descriptor.element.click();
-                        } else {
-                            dispatchFieldEvents(descriptor.element);
-                        }
+                        await applyCheckedState(descriptor.element, nextChecked, toolContext);
                         return {
                             success: true,
                             selector: descriptor.selector,
@@ -17086,11 +17114,7 @@ async function createDialog() {
                             };
                         }
 
-                        if (!matchedOption.element.checked) {
-                            matchedOption.element.click();
-                        } else {
-                            dispatchFieldEvents(matchedOption.element);
-                        }
+                        await applyCheckedState(matchedOption.element, true, toolContext);
                         return {
                             success: true,
                             selector: matchedOption.selector,
@@ -17106,7 +17130,12 @@ async function createDialog() {
                         selector: descriptor.selector,
                         message: `目前不支援此欄位型別：${descriptor.fieldType}`
                     };
-                });
+                };
+                const fieldResults = [];
+                for (const instruction of instructions) {
+                    throwIfAskTaskCancelled(cancellationContext);
+                    fieldResults.push(await fillField(instruction));
+                }
 
                 const successResults = fieldResults.filter((result) => result.success);
                 const failureResults = fieldResults.filter((result) => !result.success);
@@ -17178,6 +17207,15 @@ async function createDialog() {
 
                 const restoreDialogHost = guardActiveDialogHostForPageTool();
                 const refTagging = tagAgentSnapshotRefsForMainWorld(code);
+                // 主世界的腳本可能直接呼叫 click()。只觀察合成事件，不攔截或重播點擊。
+                const pointerEvents = ['click', 'mousemove', 'pointermove', 'mouseover', 'pointerover'];
+                const showScriptPointer = (event) => {
+                    if (!event.isTrusted && (event.target instanceof Element || event.clientX || event.clientY)
+                        && !isAgentExtensionNode(event.target)) {
+                        void animateAgentPointer(event.target, toolContext, event);
+                    }
+                };
+                pointerEvents.forEach(type => document.addEventListener(type, showScriptPointer, true));
                 let response;
                 try {
                     response = await awaitWithAskTaskCancellation(chrome.runtime.sendMessage({
@@ -17186,6 +17224,7 @@ async function createDialog() {
                     }), toolContext.signal);
                     throwIfAskTaskCancelled(cancellationContext);
                 } finally {
+                    pointerEvents.forEach(type => document.removeEventListener(type, showScriptPointer, true));
                     refTagging.cleanup();
                     restoreDialogHost();
                 }
@@ -21299,6 +21338,7 @@ async function createDialog() {
         ]);
         if (taskContext) {
             taskContext.agentModeEnabled = agentModeEnabled;
+            taskContext.cursorSettings = agentDisplay.cursor;
             taskContext.autoMinimize = agentModeEnabled && agentDisplay.autoMinimize;
             if (taskContext.autoMinimize) {
                 minimizeDialogForAgentTask(taskContext);

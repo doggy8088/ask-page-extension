@@ -272,6 +272,32 @@
       gap: 12px;
     }
 
+    .cursor-controls {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto 54px;
+      align-items: end;
+      gap: 12px;
+    }
+
+    .cursor-controls .form-group {
+      margin-bottom: 0;
+    }
+
+    #agentCursorColor {
+      width: 64px;
+      height: 42px;
+      padding: 4px;
+      cursor: pointer;
+    }
+
+    #agentCursorPreview {
+      height: 42px;
+      display: grid;
+      place-items: center;
+      border-radius: 10px;
+      background: linear-gradient(110deg, #101827 50%, #f8fafc 50%);
+    }
+
     .glow-preview-sample {
       position: relative;
       display: grid;
@@ -1252,6 +1278,23 @@
               <div class="glow-preview-sample"><span data-i18n="agentGlowPreviewDark">深色背景預覽</span></div>
               <div class="glow-preview-sample light"><span data-i18n="agentGlowPreviewLight">淺色背景預覽</span></div>
             </div>
+            <div class="cursor-controls" style="margin-top: 18px;">
+              <div class="form-group">
+                <label for="agentCursorStyle" data-i18n="agentCursorStyle">虛擬滑鼠樣式</label>
+                <select id="agentCursorStyle" aria-describedby="agentCursorHelp">
+                  <option value="arrow" data-i18n="agentCursorArrow">箭頭</option>
+                  <option value="hand" data-i18n="agentCursorHand">手形</option>
+                  <option value="dot" data-i18n="agentCursorDot">圓點</option>
+                  <option value="off" data-i18n="agentCursorOff">關閉</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="agentCursorColor" data-i18n="agentCursorColor">游標顏色</label>
+                <input id="agentCursorColor" type="color" value="#3085ff" />
+              </div>
+              <div id="agentCursorPreview" aria-hidden="true"></div>
+            </div>
+            <small id="agentCursorHelp" style="color: var(--text-secondary);" data-i18n="agentCursorHelp">代理模擬點擊時，游標會移向目標並顯示波紋。設定會自動儲存，從下一次任務生效。</small>
           </div>
 
           <div class="card">
@@ -1775,6 +1818,7 @@
   <script src="i18n.js"></script>
   <script src="endpoint-utils.js"></script>
   <script src="agent-glow.js"></script>
+  <script src="agent-cursor.js"></script>
   <script src="lib/skill-schema.js"></script>
   <script src="lib/context-compaction.js"></script>
   <script src="lib/conversation-persistence.js"></script>

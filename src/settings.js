@@ -1,4 +1,4 @@
-/* global AskPageAgentGlow */
+/* global AskPageAgentGlow, AskPageAgentCursor */
 // AES-256-GCM encryption functions (reused from popup.js)
 async function generateEncryptionKey() {
     const key = await crypto.subtle.generateKey(
@@ -993,6 +993,26 @@ document.addEventListener('DOMContentLoaded', async () => {
         await navigator.clipboard.writeText('askpageDebug.download()');
         showLocalizedStatus('debugCommandCopied', undefined, 'success');
     });
+
+    const cursorStyle = document.getElementById('agentCursorStyle');
+    const cursorColor = document.getElementById('agentCursorColor');
+    const cursorPreview = document.getElementById('agentCursorPreview');
+    function previewCursor() {
+        const settings = AskPageAgentCursor.normalize({ style: cursorStyle.value, color: cursorColor.value });
+        cursorColor.disabled = settings.style === 'off';
+        cursorPreview.replaceChildren();
+        if (!cursorColor.disabled) {
+            cursorPreview.appendChild(AskPageAgentCursor.createIcon(settings));
+        }
+        return settings;
+    }
+    async function saveCursor() {
+        await chrome.storage.local.set({ AGENT_CURSOR: previewCursor() });
+        showLocalizedStatus('settingsAutoSaved', undefined, 'success');
+    }
+    cursorStyle.addEventListener('change', saveCursor);
+    cursorColor.addEventListener('input', previewCursor);
+    cursorColor.addEventListener('change', saveCursor);
 
     const glowColorPreset = document.getElementById('agentGlowColorPreset');
     const glowCustomGroup = document.getElementById('agentGlowCustomColorGroup');
@@ -2006,7 +2026,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         AGENT_CONTEXT_FORMAT_STORAGE, AGENT_SNAPSHOT_TOKEN_BUDGET_STORAGE, TOOL_CALL_MAX_ROUNDS_STORAGE,
         READ_PAGE_DEFAULT_MAX_CHARS_STORAGE, TOOL_RESULT_MAX_CHARS_STORAGE,
         AUTO_COMPACTION_ENABLED_STORAGE, AUTO_COMPACTION_THRESHOLD_PERCENT_STORAGE, AUTO_COMPACTION_MAX_TRIGGER_TOKENS_STORAGE,
-        AskPageAgentGlow.STORAGE_KEY, 'ASKPAGE_DEBUG_ENABLED'
+        AskPageAgentGlow.STORAGE_KEY, 'AGENT_CURSOR', 'ASKPAGE_DEBUG_ENABLED'
     ], async (result) => {
         activeProviderId = result.ACTIVE_PROVIDER_ID || '';
         activeModel = result.ACTIVE_MODEL || '';
@@ -2082,6 +2102,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         syncAutoCompactionInputsDisabled();
 
+        const cursorSettings = AskPageAgentCursor.normalize(result.AGENT_CURSOR);
+        cursorStyle.value = cursorSettings.style;
+        cursorColor.value = cursorSettings.color;
+        previewCursor();
         loadGlowColor(result[AskPageAgentGlow.STORAGE_KEY]);
         debugEnabledInput.checked = result.ASKPAGE_DEBUG_ENABLED === true;
 

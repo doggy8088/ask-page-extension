@@ -49,6 +49,7 @@
         "lib/skill-schema.js",
         "lib/agent-progress.js",
         "agent-glow.js",
+        "agent-cursor.js",
         "lib/debug-logger.js",
         "lib/conversation-persistence.js",
         "lib/learn-context.js",

@@ -21,6 +21,9 @@ const sandbox = {
     describeSnapshotTarget: () => 'button',
     scrollElementIntoViewForAction() {},
     isElementVisible: () => true,
+    shadowRoot: {},
+    throwIfAskTaskCancelled() {},
+    AskPageAgentCursor: { async approach(root, element) { sandbox.approached = element; } },
     dispatchSyntheticClickSequence: (element) => { clicked = element; },
     performObservedPageAction: async (action) => { await action(); return {}; },
     buildActionToolResult: (success, message, data) => ({ success, message, data }),
@@ -35,6 +38,7 @@ function load(start, end) {
 }
 load('    function resolveToolTargetElements(', '    function executeReadPageTool(');
 load('    function resolveSingleActionTarget(', '    function scrollElementIntoViewForAction(');
+load('    async function animateAgentPointer(', '    function dispatchSyntheticClickSequence(');
 load('    async function executeClickTool(', '    function findEditableTarget(');
 
 (async () => {
@@ -42,6 +46,7 @@ load('    async function executeClickTool(', '    function findEditableTarget(')
     // A valid ref must reach the real click tool as an element, not just an elements array.
     const result = await sandbox.executeClickTool({ ref }, {});
     assert.strictEqual(result.success, true);
+    assert.strictEqual(sandbox.approached, button);
     assert.strictEqual(clicked, button);
     assert.strictEqual(sandbox.resolveSingleActionTarget(ref).element, button);
     assert.strictEqual(sandbox.resolveToolTargetElements(ref).elements[0], button);
@@ -64,7 +69,17 @@ load('    async function executeClickTool(', '    function findEditableTarget(')
     assert.strictEqual(range.success, false);
     assert.match(range.message, /折疊區段/);
 
-    button.isConnected = false;
+    const checkbox = { checked: false, isConnected: true, click() { this.checked = !this.checked; } };
+    await sandbox.applyCheckedState(checkbox, true, {});
+    assert.strictEqual(checkbox.checked, true);
+    sandbox.AskPageAgentCursor.approach = async () => { checkbox.checked = false; };
+    await sandbox.applyCheckedState(checkbox, false, {});
+    assert.strictEqual(checkbox.checked, false, '移動期間已經取消勾選，不可再次點擊');
+
+    sandbox.AskPageAgentCursor.approach = async () => { button.isConnected = false; };
+    await assert.rejects(sandbox.executeClickTool({ ref }, {}), /已移除/);
+    assert.strictEqual(clicked, null, '動畫期間目標移除不可點擊');
+
     const stale = await sandbox.executeClickTool({ ref }, {});
     assert.strictEqual(stale.success, false);
     assert.match(stale.message, /已失效/);
