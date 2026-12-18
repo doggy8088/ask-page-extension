@@ -100,6 +100,7 @@ const AskPageContextCompaction = (() => {
         // Gemini & Gemma 4
         'gemini-4-carbon': 1048576,
         'gemini-4-argon': 1048576,
+        'gemini-4-helium': 1048576,
         'gemini-4-hydrogen': 1048576,
         'gemini-4-neon': 1048576,
         'gemini-3.8-flash': 1048576,

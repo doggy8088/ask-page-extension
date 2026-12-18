@@ -125,6 +125,7 @@ assert.deepStrictEqual(Array.from(Object.keys(GEMINI_REASONING_CAPABILITIES)).so
     'gemini-3.8-flash',
     'gemini-4-argon',
     'gemini-4-carbon',
+    'gemini-4-helium',
     'gemini-4-hydrogen',
     'gemini-4-neon'
 ]);
@@ -158,6 +159,9 @@ assert.deepStrictEqual(capabilityOptions('gemini', 'gemini-4-carbon'), ['low', '
 assert.strictEqual(getReasoningCapability('gemini', 'gemini-4-carbon').defaultValue, 'medium');
 assert.deepStrictEqual(capabilityOptions('gemini', 'gemini-4-argon'), ['low', 'medium', 'high']);
 assert.strictEqual(getReasoningCapability('gemini', 'gemini-4-argon').defaultValue, 'medium');
+assert.deepStrictEqual(capabilityOptions('gemini', 'gemini-4-helium'), ['minimal', 'low', 'medium', 'high', 'xhigh']);
+assert.strictEqual(getReasoningCapability('gemini', 'gemini-4-helium').defaultValue, 'high');
+assert.strictEqual(buildGeminiThinkingConfig('gemini-4-helium', 'minimal').thinking_level, 'minimal');
 assert.deepStrictEqual(capabilityOptions('gemini', 'gemini-4-hydrogen'), ['low', 'medium', 'high', 'xhigh']);
 assert.strictEqual(getReasoningCapability('gemini', 'gemini-4-hydrogen').defaultValue, 'high');
 assert.deepStrictEqual(capabilityOptions('gemini', 'gemini-4-neon'), ['low', 'medium', 'high', 'xhigh']);
@@ -292,7 +296,7 @@ assert.strictEqual(getReasoningCapability('deepseek', 'deepseek-flash').defaultV
 assert.deepStrictEqual(capabilityOptions('deepseek', 'deepseek-v4-flash'), ['none', 'low', 'high', 'max']);
 assert.deepStrictEqual(capabilityOptions('deepseek', 'deepseek-v4-pro'), ['none', 'high', 'max']);
 assert.strictEqual(getReasoningCapability('deepseek', 'deepseek-chat'), null);
-assert.match(settingsScript, /gemini:\s*\[\s*'gemini-4-carbon',\s*'gemini-4-argon',\s*'gemini-4-hydrogen',\s*'gemini-4-neon',\s*'gemini-3\.8-flash',\s*'gemini-3\.6-flash',\s*'gemini-3\.5-flash-lite',/);
+assert.match(settingsScript, /gemini:\s*\[\s*'gemini-4-carbon',\s*'gemini-4-argon',\s*'gemini-4-helium',\s*'gemini-4-hydrogen',\s*'gemini-4-neon',\s*'gemini-3\.8-flash',\s*'gemini-3\.6-flash',\s*'gemini-3\.5-flash-lite',/);
 assert.doesNotMatch(settingsScript, /gemini:\s*\[[^\]]*'gemini-3\.(?:5|7)-flash'/);
 assert.match(settingsScript, /deepseek:\s*\[\s*'deepseek-flash',\s*'deepseek-v4-pro'\s*\]/);
 assert.doesNotMatch(settingsScript, /'deepseek-chat'|'deepseek-reasoner'/);

@@ -217,6 +217,11 @@ const runOptions = { apiKey: 'test-key', selectedModel: 'gemini-3.8-flash', reas
     api.clearConversationHistory();
     assert.deepStrictEqual(plain(api.buildGeminiConversationSteps()), []);
 
+    responses = [Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: 'OK' }] }], usage })];
+    await api.runGeminiToolLoop({ ...runOptions, selectedModel: 'gemini-4-helium', reasoningValue: 'minimal', enableTools: false });
+    assert.strictEqual(requests.at(-1).body.model, 'gemini-4-helium');
+    assert.strictEqual(requests.at(-1).body.generation_config.thinking_level, 'minimal');
+
     // Incomplete or failed output must not be treated as a successful answer or executed tool call.
     for (const status of ['incomplete', 'failed', 'cancelled', 'requires_action']) {
         const beforeCalls = requests.length;

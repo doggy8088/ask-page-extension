@@ -108,6 +108,7 @@ globalThis.__compactionContentExports = {
 
 (async () => {
     // ===== 1. 模型 Context Window 解析與 ai-cost-litellm 交叉比對 =====
+    assert.strictEqual(compactor.resolveModelContextWindow('gemini', 'gemini-4-helium').contextWindow, 1048576);
     assert.strictEqual(compactor.resolveModelContextWindow('gemini', 'gemini-4-neon').contextWindow, 1048576);
     assert.strictEqual(compactor.resolveModelContextWindow('gemini', 'gemma-4-31b-it').contextWindow, 262144);
     assert.strictEqual(compactor.resolveModelContextWindow('openai', 'gpt-6-astra').contextWindow, 1050000);

@@ -178,6 +178,24 @@ function sortProvidersByDisplayName(providerList) {
         .localeCompare(getProviderDisplayName(b), undefined, { numeric: true, sensitivity: 'base' }));
 }
 
+const modelIdCollator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+
+function sortModelIdsDescending(models) {
+    return [...new Set(models)].sort((a, b) => modelIdCollator.compare(b, a));
+}
+
+function isGeminiChatModel(entry) {
+    const id = entry?.name?.replace(/^models\//, '');
+    if (!id || /^(lyria-|antigravity-|nano-banana)/i.test(id)) {
+        return false;
+    }
+    if (/-(transcribe|computer-use|tts|omni|image|nano-banana|robotics)/i.test(id)) {
+        return false;
+    }
+    const methods = entry.supportedGenerationMethods;
+    return !Array.isArray(methods) || methods.includes('generateContent') || methods.includes('createInteraction');
+}
+
 const GEMINI_KEY_TIERS_STORAGE = 'GEMINI_KEY_TIERS';
 const GEMINI_INTERACTIONS_PROBE_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const GEMINI_INTERACTIONS_API_REVISION = '2026-05-20';
@@ -568,6 +586,7 @@ const PREDEFINED_MODELS = {
     gemini: [
         'gemini-4-carbon',
         'gemini-4-argon',
+        'gemini-4-helium',
         'gemini-4-hydrogen',
         'gemini-4-neon',
         'gemini-3.8-flash',
@@ -2231,7 +2250,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             let modelsHtml = '';
             if (['gemini', 'openai', 'anthropic', 'deepseek', 'openrouter', 'groq', 'mistral', 'meta', 'ollama-cloud', 'openai-compatible'].includes(p.type)) {
-                const models = p.models || [];
+                const models = sortModelIdsDescending(p.models || []);
                 modelsHtml = models.map(m => {
                     const isActive = (p.id === activeProviderId && m === activeModel);
                     return `<span class="model-badge ${isActive ? 'active' : ''}" data-action="set-active" data-provider-id="${escapeHtml(p.id)}" data-model="${escapeHtml(m)}">${isActive ? '✓ ' : ''}${escapeHtml(m)}</span>`;
@@ -3051,10 +3070,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function renderModalModelsList(container, models, checkedModels = []) {
         container.innerHTML = '';
 
-        // Deduplicate while preserving model list order
-        const uniqueSortedModels = Array.from(new Set(models));
-
-        uniqueSortedModels.forEach(modelName => {
+        sortModelIdsDescending(models).forEach(modelName => {
             const isChecked = checkedModels.includes(modelName);
             const label = document.createElement('label');
             label.style.fontWeight = 'normal';
@@ -3190,10 +3206,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         if (providerType === 'gemini') {
             if (data.models && Array.isArray(data.models)) {
-                rawModelEntries = data.models;
-                models = data.models
-                    .filter(m => m.name)
-                    .map(m => m.name.replace(/^models\//, ''));
+                rawModelEntries = data.models.filter(isGeminiChatModel);
+                models = rawModelEntries.map(m => m.name.replace(/^models\//, ''));
             }
         } else if (['openai', 'deepseek', 'openrouter', 'groq', 'anthropic', 'mistral', 'meta', 'ollama-cloud'].includes(providerType)) {
             const list = data.data || data.models || [];
@@ -3332,10 +3346,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             throw new Error(t('noModelsFound'));
         }
 
-        // Sort alphabetically
-        models.sort((a, b) => a.localeCompare(b));
-
         if (providerType === 'ollama') {
+            models = sortModelIdsDescending(models);
             const promptMsg = `${t('loadedModelsPrompt')}\n\n${models.join('\n')}`;
             const currentVal = modalOllamaModel.value;
             const choice = prompt(promptMsg, currentVal || models[0]);
