@@ -182,8 +182,6 @@ Promise.all([testAgentToggle(true, undefined), testAgentToggle(true, false), tes
 const hostStyles = section(contentSource, 'const DIALOG_HOST_ISOLATION_STYLES = [', '];');
 assert.ok(hostStyles.includes("['pointer-events', 'none']"), 'host 蓋滿視窗，縮小後不可攔下網頁點擊');
 
-const clearShortcutSource = section(contentSource, '    const clearShortcutListener = (e) => {', '    };');
-assert.ok(clearShortcutSource.includes('isDialogMinimized()'), '縮小時 Ctrl+L 不可清除對話');
 
 const screenshotSource = section(contentSource, 'async function captureViewportScreenshot(', 'function getVisibleElementRect(');
 assert.ok(screenshotSource.includes('const restoreAgentMini = hideAgentMiniForScreenshot();'));
@@ -200,7 +198,7 @@ assert.match(contentSource, /dialog\.addEventListener\('mouseenter', \(\) => \{\
 // 按下指示器不搶焦點，鍵盤輸入維持在網頁
 assert.match(contentSource, /agentMini\.addEventListener\('mousedown', \(event\) => event\.preventDefault\(\)\);/);
 
-// 縮小時 Esc／Ctrl+L 交還給網頁：圓鈕有焦點時，按鍵隔離層也不可攔下
+// 縮小時 Esc 交還給網頁：圓鈕有焦點時，按鍵隔離層也不可攔下
 {
     const sandbox = {
         host: { isConnected: true },
@@ -212,13 +210,11 @@ assert.match(contentSource, /agentMini\.addEventListener\('mousedown', \(event\)
     };
     sandbox.shadowRoot = { activeElement: sandbox.agentMini };
     vm.createContext(sandbox);
-    vm.runInContext(`${section(contentSource, '    function isClearShortcutEvent(e) {', '    const clearShortcutListener = (e) => {')}
-${section(contentSource, '    const resolveDialogKeyTarget = (event) => {', '    dialogKeyIsolation?.setTargetResolver(resolveDialogKeyTarget);')}
+    vm.runInContext(`${section(contentSource, '    const resolveDialogKeyTarget = (event) => {', '    dialogKeyIsolation?.setTargetResolver(resolveDialogKeyTarget);')}
 globalThis.resolveDialogKeyTarget = resolveDialogKeyTarget;`, sandbox, { filename: 'content.js#key-resolver' });
     const resolveKey = (init) => sandbox.resolveDialogKeyTarget({ target: sandbox.host, ...init });
 
     assert.strictEqual(resolveKey({ key: 'Escape' }), null, '縮小且圓鈕有焦點：Esc 交給網頁');
-    assert.strictEqual(resolveKey({ key: 'l', ctrlKey: true }), null, '縮小且圓鈕有焦點：Ctrl+L 交給網頁');
     assert.strictEqual(resolveKey({ key: 'Enter' }), sandbox.agentMini, 'Enter 仍轉送給圓鈕，維持鍵盤還原');
     sandbox.minimized = false;
     sandbox.shadowRoot.activeElement = null;

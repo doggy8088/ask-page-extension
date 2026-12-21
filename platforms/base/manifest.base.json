@@ -85,6 +85,9 @@
       },
       "description": "__MSG_commandToggleDialog__"
     },
+    "clear-conversation": {
+      "description": "__MSG_commandClearConversation__"
+    },
     "switch-provider": {
       "suggested_key": {
         "default": "Ctrl+Shift+S",

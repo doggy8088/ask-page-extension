@@ -1867,6 +1867,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         console.log('[AskPage] Processing switch-provider command');
         switchProvider();
         sendResponse({ success: true });
+    } else if (request.action === 'clear-conversation') {
+        activeDialogState?.clearFromCommand?.();
+        sendResponse({ success: true });
     } else {
         console.warn('[AskPage] Unknown action received:', request.action);
         sendResponse({ success: false, error: 'Unknown action' });
@@ -10259,8 +10262,8 @@ async function createDialog() {
         if (!host.isConnected || event.target !== host) {
             return null;
         }
-        // 縮成圓鈕時即使圓鈕有焦點，Esc 與 Ctrl+L 也交還給網頁，不轉送進對話框。
-        if (isDialogMinimized() && (event.key === 'Escape' || isClearShortcutEvent(event))) {
+        // 縮成圓鈕時即使圓鈕有焦點，Esc 也交還給網頁，不轉送進對話框。
+        if (isDialogMinimized() && event.key === 'Escape') {
             return null;
         }
         return shadowRoot.activeElement || overlay;
@@ -10281,11 +10284,9 @@ async function createDialog() {
         closeModelMegaMenu();
         clearDialogDimTimer();
         window.removeEventListener('keydown', escapeKeyListener, true);
-        window.removeEventListener('keydown', clearShortcutListener, true);
         window.removeEventListener('focus', syncProviderOnFocus);
         document.removeEventListener('visibilitychange', syncProviderOnFocus);
         shadowRoot.removeEventListener('keydown', escapeKeyListener, true);
-        shadowRoot.removeEventListener('keydown', clearShortcutListener, true);
         dialogKeyIsolation?.clearTargetResolver(resolveDialogKeyTarget);
         dialogInputEventTypes.forEach((eventType) => {
             overlay.removeEventListener(eventType, stopDialogInputEventPropagation);
@@ -10302,6 +10303,7 @@ async function createDialog() {
     }
     if (activeDialogState && activeDialogState.host === host) {
         activeDialogState.close = closeDialog;
+        activeDialogState.clearFromCommand = clearFromCommand;
         activeDialogState.restoreMinimized = () => restoreMinimizedDialog({ focusInput: true });
         activeDialogState.minimizeForAgentTask = minimizeDialog;
         activeDialogState.restoreAfterAgentTask = () => restoreMinimizedDialog();
@@ -10404,14 +10406,6 @@ async function createDialog() {
     // 焦點在對話框內時，原事件會被 dialog-key-isolation.js 擋在 window，改由 shadow root 收到轉送的事件。
     shadowRoot.addEventListener('keydown', escapeKeyListener, true);
 
-    function isClearShortcutEvent(e) {
-        return Boolean(e.ctrlKey) !== Boolean(e.metaKey) &&
-            !e.shiftKey &&
-            !e.altKey &&
-            typeof e.key === 'string' &&
-            e.key.toLowerCase() === 'l';
-    }
-
     let previousClear = null;
 
     // 第一次立即清對話。連按時等待第一次清除完成，避免重複清除或略過跨分頁衝突檢查。
@@ -10436,14 +10430,8 @@ async function createDialog() {
         await setValue(PROMPT_HISTORY_STORAGE, '[]');
     }
 
-    const clearShortcutListener = (e) => {
-        if (!host.isConnected || isDialogMinimized() || !isClearShortcutEvent(e)) {
-            return;
-        }
-
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (e.repeat) {
+    function clearFromCommand() {
+        if (!host.isConnected || isDialogMinimized()) {
             return;
         }
         if (activeAskTask) {
@@ -10453,10 +10441,8 @@ async function createDialog() {
             activeAskTask = null;
             refreshActiveAskTaskButton();
         }
-        return handleClearGesture(e.metaKey ? 'cmd' : 'ctrl', e.timeStamp);
-    };
-    window.addEventListener('keydown', clearShortcutListener, true);
-    shadowRoot.addEventListener('keydown', clearShortcutListener, true);
+        return handleClearGesture('command', performance.now());
+    }
 
     // 使用者可能切到設定頁改提供者模型再切回本頁；回到焦點時比對設定，有變更就同步標題列與推理強度。
     let providerSyncInFlight = false;

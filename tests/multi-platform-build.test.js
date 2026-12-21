@@ -159,6 +159,9 @@ function createBackgroundSandbox({ userAgent, userScripts, hasSessionStorage = t
     for (const target of SUPPORTED_TARGETS) {
         const distDir = path.join(rootDir, 'dist', target);
         manifests[target] = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8'));
+        assert.deepStrictEqual(manifests[target].commands['clear-conversation'], {
+            description: '__MSG_commandClearConversation__'
+        }, `${target} 清除對話命令預設不綁定快速鍵`);
         assert.strictEqual(manifests[target].version, expectedVersion, `${target} version mismatch`);
         assert.strictEqual(manifests[target].manifest_version, 3, `${target} must use MV3`);
 
@@ -335,7 +338,17 @@ function createBackgroundSandbox({ userAgent, userScripts, hasSessionStorage = t
     });
     const chromeAdapter = fs.readFileSync(path.join(rootDir, 'dist', 'chrome', 'platform-adapter.js'), 'utf8');
     vm.runInContext(chromeAdapter, chromeEnv.sandbox, { filename: 'chrome/platform-adapter.js' });
+    let onCommand;
+    const sent = [];
+    chromeEnv.sandbox.chrome.commands.onCommand = { addListener(listener) { onCommand = listener; } };
+    chromeEnv.sandbox.chrome.tabs.sendMessage = async (id, message) => sent.push([id, message.action]);
     vm.runInContext(backgroundSource, chromeEnv.sandbox, { filename: 'background.js' });
+
+    onCommand('clear-conversation');
+    onCommand('clear-conversation', { id: 6, url: 'https://github.dev/' });
+    onCommand('clear-conversation', { id: 7, url: 'https://example.com/' });
+    onCommand('switch-provider', { id: 7, url: 'https://example.com/' });
+    assert.deepStrictEqual(sent, [[7, 'clear-conversation'], [7, 'switch-provider']]);
 
     const chromeJsResult = await chromeEnv.sandbox.executeMainWorldJavaScript(7, 'return "ok-from-chrome";');
     assert.strictEqual(chromeJsResult.success, true);

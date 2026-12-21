@@ -174,8 +174,11 @@ chrome.commands.onCommand.addListener((command, tab) => {
         ).catch((error) => {
             logSendMessageError('[AskPage] Error sending message:', error);
         });
-    } else if (command === 'switch-provider') {
-        console.log('[AskPage] Processing switch-provider command');
+    } else if (command === 'switch-provider' || command === 'clear-conversation') {
+        if (!Number.isInteger(tab?.id)) {
+            return;
+        }
+        console.log('[AskPage] Processing command:', command);
 
         // Check if the current URL is github.dev and disable the extension
         if (tab?.url) {
@@ -195,15 +198,15 @@ chrome.commands.onCommand.addListener((command, tab) => {
             }
         }
 
-        console.log('[AskPage] Sending switch-provider message to tab:', tab.id);
+        console.log('[AskPage] Sending command to tab:', command, tab.id);
 
         // Send a message to the content script in the active tab
-        chrome.tabs.sendMessage(tab.id, { action: 'switch-provider' }).then(
+        chrome.tabs.sendMessage(tab.id, { action: command }).then(
             (response) => {
-                console.log('[AskPage] Provider switch message sent successfully, response:', response);
+                console.log('[AskPage] Command sent successfully, response:', response);
             }
         ).catch((error) => {
-            logSendMessageError('[AskPage] Error sending provider switch message:', error);
+            logSendMessageError('[AskPage] Error sending command:', error);
         });
     } else {
         console.warn('[AskPage] Unknown command received:', command);
