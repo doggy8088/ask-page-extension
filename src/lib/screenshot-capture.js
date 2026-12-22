@@ -72,6 +72,23 @@
         return getDocumentScroller();
     }
 
+    // 元素內容區在畫面上的矩形。clientWidth 等屬性不含 transform 或 zoom 的縮放，要換算成畫面座標。
+    function getContentBox(element) {
+        const bounds = element.getBoundingClientRect();
+        // offsetWidth 是整數，差距不到 1 px 只是捨入誤差。
+        const getScale = (rendered, layout) => (layout > 0 && Math.abs(rendered - layout) >= 1 ? rendered / layout : 1);
+        const scaleX = getScale(bounds.width, element.offsetWidth);
+        const scaleY = getScale(bounds.height, element.offsetHeight);
+        return {
+            x: bounds.left + element.clientLeft * scaleX,
+            y: bounds.top + element.clientTop * scaleY,
+            width: element.clientWidth * scaleX,
+            height: element.clientHeight * scaleY,
+            scaleX,
+            scaleY
+        };
+    }
+
     // 這些屬性會讓元素成為 fixed 子孫的包含區塊，fixed 子孫因此跟著它移動，而不是固定在畫面上。
     function isFixedContainingBlock(style) {
         return [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter, style.backdropFilter]
@@ -103,16 +120,12 @@
             }
             const style = getComputedStyle(current);
             const canClip = !/^(inline|contents)$/.test(style.display);
-            const bounds = current.getBoundingClientRect();
             ancestors.push({
                 position: style.position,
                 transformed: isFixedContainingBlock(style),
                 clipsX: canClip && style.overflowX !== 'visible',
                 clipsY: canClip && style.overflowY !== 'visible',
-                box: {
-                    x: bounds.left + current.clientLeft, y: bounds.top + current.clientTop,
-                    width: current.clientWidth, height: current.clientHeight
-                }
+                box: getContentBox(current)
             });
         }
         return getPlan().clipRectByAncestors(rect, includeSelf ? 'static' : getComputedStyle(anchor).position, ancestors);
@@ -124,20 +137,34 @@
         if (isDocumentScroller(scroller)) {
             return { visible: viewport, originX: -scroller.scrollLeft, originY: -scroller.scrollTop };
         }
-        const rect = scroller.getBoundingClientRect();
-        const content = {
-            x: rect.left + scroller.clientLeft,
-            y: rect.top + scroller.clientTop,
-            width: scroller.clientWidth,
-            height: scroller.clientHeight
-        };
+        const content = getContentBox(scroller);
         // 容器本身也可能被外層裁切；每一段只能前進看得到的高度，否則會漏掉內容。
         const shown = clipToAncestors(scroller, content);
         return {
             visible: shown && getPlan().intersectRects(shown, viewport),
             originX: content.x - scroller.scrollLeft,
-            originY: content.y - scroller.scrollTop
+            originY: content.y - scroller.scrollTop,
+            isScaled: content.scaleX !== 1 || content.scaleY !== 1
         };
+    }
+
+    // Range 沒有 scrollIntoView；共同上層可能比選取內容大很多，因此依選取範圍的位置由內而外逐層捲動。
+    function scrollRangeIntoView(anchor, getRect) {
+        const getOffset = (start, size, boxStart, boxSize) => (
+            size > boxSize ? start - boxStart : start + size / 2 - (boxStart + boxSize / 2)
+        );
+        const reveal = (scroller, box, rect) => rect && scroller.scrollBy({
+            left: getOffset(rect.x, rect.width, box.x, box.width) / (box.scaleX || 1),
+            top: getOffset(rect.y, rect.height, box.y, box.height) / (box.scaleY || 1),
+            behavior: 'instant'
+        });
+        for (let current = anchor; current && !isDocumentScroller(current); current = getParent(current)) {
+            const { overflowX, overflowY } = getComputedStyle(current);
+            if (/auto|scroll|hidden/.test(`${overflowX} ${overflowY}`)) {
+                reveal(current, getContentBox(current), clipToAncestors(anchor, getRect(), { stopAt: current, includeSelf: true }));
+            }
+        }
+        reveal(getDocumentScroller(), getViewport(), clipToAncestors(anchor, getRect(), { includeSelf: true }));
     }
 
     function* walkElements(rootNode) {
@@ -511,6 +538,9 @@
 
     // 由上往下捲動並逐段截圖。startY、endY 為 scroller 的內容座標；endY 為 null 時跟著內容長度變化。
     async function captureByScrolling(context, { scroller, startY, endY = null, maxSegments, xRange = null, keep = null }) {
+        if (measureScroller(scroller).isScaled) {
+            throw new ScreenshotInputError('這個捲動容器經過縮放（CSS transform 或 zoom），無法分段合併。請改用 mode=viewport 或 region 截取目前畫面。');
+        }
         const { pageState, warnings } = context;
         const segments = [];
         let nextY = startY;
@@ -608,7 +638,8 @@
         const expand = (rect) => ({
             x: rect.x - padding, y: rect.y - padding, width: rect.width + padding * 2, height: rect.height + padding * 2
         });
-        const scroller = findScrollParent(anchor);
+        // 選取範圍的共同上層可能就是捲動容器本身。
+        const scroller = isRange && !isDocumentScroller(anchor) && isScrollable(anchor) ? anchor : findScrollParent(anchor);
         pageState.rememberScroll(anchor);
         const viewport = getViewport();
         const isFullyVisible = () => {
@@ -618,7 +649,11 @@
                 && getRect().x >= visible.x && getRect().x + getRect().width <= visible.x + visible.width;
         };
         if (!isFullyVisible()) {
-            anchor.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+            if (isRange) {
+                scrollRangeIntoView(anchor, getRect);
+            } else {
+                anchor.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+            }
             await settle(context);
         }
 
