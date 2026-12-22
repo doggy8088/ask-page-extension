@@ -7769,6 +7769,17 @@ async function sendRequestWithPromptCacheKeyFallback(sendRequest, requestBody, o
     }
 }
 
+// 各模型目前採用的工具圖片傳法。被拒收後降級的結果只記在這個頁面，避免一次誤判就永久停用截圖。
+const toolImageStates = new Map();
+
+function getToolImageState(activeConfig, model, defaultDelivery) {
+    const key = `${activeConfig?.id || activeConfig?.type || ''}:${model || ''}:${defaultDelivery}`;
+    if (!toolImageStates.has(key)) {
+        toolImageStates.set(key, { delivery: defaultDelivery });
+    }
+    return toolImageStates.get(key);
+}
+
 const PARAMETER_REJECTION_FRAGMENTS = [
     'unsupported', 'not supported', 'does not support', 'only the default',
     'unknown', 'unrecognized', 'not allowed', 'extra field', 'instead'
@@ -17646,7 +17657,10 @@ async function createDialog() {
                 responsesInput.push({
                     type: 'function_call_output',
                     call_id: message.tool_call_id,
-                    output: typeof message.content === 'string' ? message.content : getModelToolResultText(message.content)
+                    // 陣列代表工具結果附有圖片（take_screenshot），Responses API 可直接接受文字與圖片項目。
+                    output: Array.isArray(message.content)
+                        ? toResponsesMessageContent('user', message.content)
+                        : (typeof message.content === 'string' ? message.content : getModelToolResultText(message.content))
                 });
                 return;
             }
@@ -18718,6 +18732,7 @@ async function createDialog() {
         await loadAgentToolOutputLimits();
         for (let round = 0; round < maxToolCallRounds; round++) {
             throwIfAskTaskCancelled(cancellationContext);
+            globalThis.AskPageToolImages?.pruneToolImages('openai', messages);
             // 第二輪起工具結果已顯示在時間軸上，不再重複顯示規劃狀態。
             if (!useTools || round === 0) {
                 reportStatus(formatRoundStatus(
@@ -18808,6 +18823,16 @@ async function createDialog() {
                     }
                     reportStatus(formatRoundStatus(round, getLocalizedText('statusContextOverflowCompacting')));
                     await runContextCompaction(round, { isOverflowRecovery: true, overflowAttempt: overflowRetryCount });
+                    round--;
+                    continue;
+                }
+                const nextToolImageDelivery = toolContext?.toolImages && globalThis.AskPageToolImages?.isImageRejectedError(error)
+                    ? globalThis.AskPageToolImages.downgradeDelivery('openai', messages, toolContext.toolImages.delivery)
+                    : null;
+                if (nextToolImageDelivery) {
+                    console.warn(`[AskPage] ${providerLabel} rejected tool images; retrying with delivery "${nextToolImageDelivery}".`, error);
+                    toolContext.toolImages.delivery = nextToolImageDelivery;
+                    onDiscardStreamedAnswer?.();
                     round--;
                     continue;
                 }
@@ -18973,6 +18998,7 @@ async function createDialog() {
                     content: getModelToolResultText(toolResult.result)
                 });
             });
+            globalThis.AskPageToolImages?.attachToolImages('openai', messages, toolResults, toolContext?.toolImages?.delivery);
             executedToolResults.push(...toolResults);
 
             if (task?.steerBuffer?.hasPending()) {
@@ -19170,6 +19196,7 @@ async function createDialog() {
         await loadAgentToolOutputLimits();
         for (let round = 0; round < maxToolCallRounds; round++) {
             throwIfAskTaskCancelled(cancellationContext);
+            globalThis.AskPageToolImages?.pruneToolImages('gemini', input);
             // 第二輪起工具結果已顯示在時間軸上，不再重複顯示規劃狀態。
             if (!enableTools || round === 0) {
                 reportStatus(formatRoundStatus(
@@ -19309,6 +19336,16 @@ async function createDialog() {
                     round--;
                     continue;
                 }
+                const nextToolImageDelivery = toolContext?.toolImages && globalThis.AskPageToolImages?.isImageRejectedError(error)
+                    ? globalThis.AskPageToolImages.downgradeDelivery('gemini', input, toolContext.toolImages.delivery)
+                    : null;
+                if (nextToolImageDelivery) {
+                    console.warn(`[AskPage] ${providerLabel} rejected tool images; retrying with delivery "${nextToolImageDelivery}".`, error);
+                    toolContext.toolImages.delivery = nextToolImageDelivery;
+                    onDiscardStreamedAnswer?.();
+                    round--;
+                    continue;
+                }
                 if (isGeminiFreeTierQuotaError(error)) {
                     await recordGeminiApiKeyTier(apiKey, 'free');
                     if (hasGoogleSearchTool) {
@@ -19427,8 +19464,10 @@ async function createDialog() {
                 is_error: toolResult.result?.success === false,
                 result: [{ type: 'text', text: JSON.stringify(buildModelToolResultPayload(toolResult.result)) }]
             }));
-            input.push(...resultSteps);
+            // generatedSteps 會存進對話紀錄，只保留文字；圖片只加進這次任務要送出的 input。
             generatedSteps.push(...resultSteps);
+            globalThis.AskPageToolImages?.attachToolImages('gemini', resultSteps, toolResults, toolContext?.toolImages?.delivery);
+            input.push(...resultSteps);
 
             if (task?.steerBuffer?.hasPending()) {
                 const drainedSteer = drainSteerPayloadForTask(task, {
@@ -19543,7 +19582,8 @@ async function createDialog() {
                 task: taskContext,
                 toolContext: {
                     selectedText: capturedSelectedText,
-                    agentModeEnabled
+                    agentModeEnabled,
+                    toolImages: getToolImageState(activeConfig, selectedModel, globalThis.AskPageToolImages?.getGeminiDelivery(selectedModel))
                 }
             });
 
@@ -19662,7 +19702,8 @@ async function createDialog() {
                 retryMaxOutputTokens: maxOutputTokens,
                 toolContext: {
                     selectedText: capturedSelectedText,
-                    agentModeEnabled
+                    agentModeEnabled,
+                    toolImages: getToolImageState(activeConfig, selectedModel, useResponsesApi ? 'inline' : 'message')
                 },
                 buildRequestBody: (messages, useTools, maxOutputTokens) => {
                     assertGpt56ChatCompletionsToolCompatibility(selectedModel, useResponsesApi, useTools);
@@ -19929,7 +19970,8 @@ async function createDialog() {
                 retryMaxOutputTokens: maxOutputTokens,
                 toolContext: {
                     selectedText: capturedSelectedText,
-                    agentModeEnabled
+                    agentModeEnabled,
+                    toolImages: getToolImageState(activeConfig, deployment, useResponsesApi ? 'inline' : 'message')
                 },
                 buildRequestBody: (messages, useTools, maxOutputTokens) => {
                     assertGpt56ChatCompletionsToolCompatibility(deployment, useResponsesApi, useTools);
@@ -20257,6 +20299,7 @@ async function createDialog() {
                 toolContext: {
                     selectedText: capturedSelectedText,
                     agentModeEnabled,
+                    toolImages: getToolImageState(activeConfig, selectedModel, useResponsesApi ? 'inline' : 'message'),
                     webSearch: {
                         fetchImpl: providerFetch,
                         signal: taskContext?.signal,
@@ -20693,6 +20736,7 @@ async function createDialog() {
         await loadAgentToolOutputLimits();
         for (let round = 0; round < maxToolCallRounds; round++) {
             throwIfAskTaskCancelled(cancellationContext);
+            globalThis.AskPageToolImages?.pruneToolImages('anthropic', messages);
             // 第二輪起工具結果已顯示在時間軸上，不再重複顯示規劃狀態。
             if (!useTools || round === 0) {
                 reportStatus(formatRoundStatus(
@@ -20779,6 +20823,16 @@ async function createDialog() {
                     }
                     reportStatus(formatRoundStatus(round, getLocalizedText('statusContextOverflowCompacting')));
                     await runAnthropicCompaction(round, { isOverflowRecovery: true, overflowAttempt: overflowRetryCount });
+                    round--;
+                    continue;
+                }
+                const nextToolImageDelivery = toolContext?.toolImages && globalThis.AskPageToolImages?.isImageRejectedError(error)
+                    ? globalThis.AskPageToolImages.downgradeDelivery('anthropic', messages, toolContext.toolImages.delivery)
+                    : null;
+                if (nextToolImageDelivery) {
+                    console.warn(`[AskPage] ${providerLabel} rejected tool images; retrying with delivery "${nextToolImageDelivery}".`, error);
+                    toolContext.toolImages.delivery = nextToolImageDelivery;
+                    onDiscardStreamedAnswer?.();
                     round--;
                     continue;
                 }
@@ -20981,6 +21035,7 @@ async function createDialog() {
 
             executedToolResults.push(...toolResults);
             const userTurnContentBlocks = toolResults.map((toolResult) => buildAnthropicToolResultBlock(toolResult));
+            globalThis.AskPageToolImages?.attachToolImages('anthropic', userTurnContentBlocks, toolResults, toolContext?.toolImages?.delivery);
             if (task?.steerBuffer?.hasPending()) {
                 const drainedSteer = drainSteerPayloadForTask(task, {
                     agentModeEnabled: toolContext?.agentModeEnabled === true,
@@ -21127,7 +21182,8 @@ async function createDialog() {
                 compaction: compactionConfig,
                 toolContext: {
                     selectedText: capturedSelectedText,
-                    agentModeEnabled
+                    agentModeEnabled,
+                    toolImages: getToolImageState(activeConfig, selectedModel, 'inline')
                 },
                 onStatusUpdate: handleStatusUpdate,
                 onTrace: (traceEvent) => handleExecutionTraceEvent(traceReporter, providerLabel, traceEvent),

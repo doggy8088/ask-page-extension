@@ -883,16 +883,29 @@ const AskPageContextCompaction = (() => {
         return trimTextToTokenBudget(value, maxTokens);
     }
 
+    // 工具截圖在部分供應商是以使用者訊息送出；它屬於前面的工具結果，不可當成使用者自己的提問。
+    function isToolImageMessage(item) {
+        return globalThis.AskPageToolImages?.isToolImageMessage(item) === true;
+    }
+
     function stripImagesAndShrinkToolOutputs(format, items = [], maxCharsPerToolOutput = 4000, options = {}) {
         const stripAllImages = options?.stripAllImages === true;
         let lastUserIndex = -1;
+        // 最近一次的工具截圖是模型接下來判斷的依據，與使用者最後附上的圖片一起保留。
+        let lastToolImageIndex = -1;
         if (!stripAllImages) {
+            for (let index = items.length - 1; index >= 0; index--) {
+                if (globalThis.AskPageToolImages?.hasToolImages(format, [items[index]])) {
+                    lastToolImageIndex = index;
+                    break;
+                }
+            }
             for (let index = items.length - 1; index >= 0; index--) {
                 const item = items[index];
                 const isUser = format === 'gemini'
                     ? item?.type === 'user_input'
                     : item?.role === 'user';
-                if (isUser) {
+                if (isUser && !isToolImageMessage(item)) {
                     lastUserIndex = index;
                     break;
                 }
@@ -905,7 +918,7 @@ const AskPageContextCompaction = (() => {
                 return item;
             }
 
-            const shouldStripImages = stripAllImages || index !== lastUserIndex;
+            const shouldStripImages = stripAllImages || (index !== lastUserIndex && index !== lastToolImageIndex);
             if (format === 'openai') {
                 if (shouldStripImages && Array.isArray(item.content)) {
                     item.content = item.content.map((part) => (
@@ -916,6 +929,12 @@ const AskPageContextCompaction = (() => {
                 }
                 if (item.role === 'tool' && typeof item.content === 'string' && maxCharsPerToolOutput > 0) {
                     item.content = clipHeadTailText(item.content, maxCharsPerToolOutput);
+                } else if (item.role === 'tool' && Array.isArray(item.content) && maxCharsPerToolOutput > 0) {
+                    item.content = item.content.map((part) => (
+                        part?.type === 'text' && typeof part.text === 'string'
+                            ? { ...part, text: clipHeadTailText(part.text, maxCharsPerToolOutput) }
+                            : part
+                    ));
                 }
                 return item;
             }
@@ -958,12 +977,15 @@ const AskPageContextCompaction = (() => {
                         part?.type === 'image' ? { type: 'text', text: IMAGE_OMITTED_TEXT } : part
                     ));
                 }
-                if (item.type === 'function_result' && Array.isArray(item.result) && maxCharsPerToolOutput > 0) {
-                    item.result = item.result.map((part) => (
-                        part?.type === 'text' && typeof part.text === 'string'
-                            ? { ...part, text: clipHeadTailText(part.text, maxCharsPerToolOutput) }
-                            : part
-                    ));
+                if (item.type === 'function_result' && Array.isArray(item.result)) {
+                    item.result = item.result.map((part) => {
+                        if (part?.type === 'text' && typeof part.text === 'string' && maxCharsPerToolOutput > 0) {
+                            return { ...part, text: clipHeadTailText(part.text, maxCharsPerToolOutput) };
+                        }
+                        return shouldStripImages && part?.type === 'image'
+                            ? { type: 'text', text: IMAGE_OMITTED_TEXT }
+                            : part;
+                    });
                 }
                 return item;
             }
@@ -990,7 +1012,7 @@ const AskPageContextCompaction = (() => {
                 if (current?.role === 'assistant' && Array.isArray(current.tool_calls) && current.tool_calls.length > 0) {
                     const group = [current];
                     index++;
-                    while (index < items.length && items[index]?.role === 'tool') {
+                    while (index < items.length && (items[index]?.role === 'tool' || isToolImageMessage(items[index]))) {
                         group.push(items[index]);
                         index++;
                     }
@@ -1022,7 +1044,7 @@ const AskPageContextCompaction = (() => {
                 if (isGeminiModelSideStep(current)) {
                     const group = [current];
                     index++;
-                    while (index < items.length && (isGeminiModelSideStep(items[index]) || items[index]?.type === 'function_result')) {
+                    while (index < items.length && (isGeminiModelSideStep(items[index]) || items[index]?.type === 'function_result' || isToolImageMessage(items[index]))) {
                         group.push(items[index]);
                         index++;
                     }
@@ -1163,7 +1185,7 @@ const AskPageContextCompaction = (() => {
                         lines.push(`Assistant Tool Calls: ${callDescriptions.join(', ')}`);
                     }
                 } else if (item.role === 'tool') {
-                    const clipped = clipHeadTailText(typeof item.content === 'string' ? item.content : JSON.stringify(item.content || ''), maxPerToolChars);
+                    const clipped = clipHeadTailText(extractTextSummaryFromContent(item.content), maxPerToolChars);
                     lines.push(`Tool Output: ${clipped}`);
                 }
                 continue;

@@ -16,7 +16,7 @@
     "lint:skills": "eslint src/lib/skill-schema.js",
     "lint:progress": "eslint src/lib/agent-progress.js",
     "lint:conversation": "eslint src/lib/conversation-persistence.js",
-    "lint:screenshot": "eslint src/lib/screenshot-plan.js",
+    "lint:screenshot": "eslint src/lib/screenshot-plan.js src/lib/tool-images.js",
     "build": "npm run lint && node scripts/build.js",
     "build:chrome": "node scripts/build.js --target=chrome",
     "build:edge": "node scripts/build.js --target=edge",
