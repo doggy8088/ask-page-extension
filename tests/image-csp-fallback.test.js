@@ -181,6 +181,8 @@ function createHarness({ bitmapError, bitmapSize = { width: 2000, height: 1000 }
                 textContent: '',
                 children: [],
                 style: {},
+                attributes: {},
+                setAttribute(name, value) { this.attributes[name] = value; },
                 append(...nodes) { this.children.push(...nodes); }
             });
         };
@@ -190,12 +192,16 @@ function createHarness({ bitmapError, bitmapSize = { width: 2000, height: 1000 }
             body: { style: {}, children: [], append(...nodes) { this.children.push(...nodes); } },
             createElement: makeElement
         };
-        const previewWindow = { opener: 'opener', document: previewDocument };
+        class CSSStyleSheet {
+            replaceSync(text) { this.text = text; }
+        }
+        const previewWindow = { opener: 'opener', document: previewDocument, CSSStyleSheet };
         const harness = createHarness({
-            bitmapSize: { width: 8000, height: 4000 },
+            bitmapSize: { width: 32768, height: 4096 },
             extraSandbox: {
                 window: { open(...args) { openCalls.push(args); return blocked ? null : previewWindow; } },
-                getLocalizedText: (key, substitutions = {}) => (substitutions.size !== undefined ? `${key}:${substitutions.size}` : key)
+                chrome: { runtime: { getURL: (file) => `chrome-extension://id/${file}` } },
+                getLocalizedText: (key, substitutions = {}) => [key, ...Object.values(substitutions)].join(':')
             }
         });
         const openImagePreviewWindow = vm.runInContext(imagePreviewSource, harness.sandbox);
@@ -230,19 +236,64 @@ function createHarness({ bitmapError, bitmapSize = { width: 2000, height: 1000 }
         assert.strictEqual(previewDocument.documentElement.dir, 'ltr');
         assert.ok(!createdTags.includes('style'), '預覽頁不可建立 <style>，避免被頁面 CSP 擋下');
 
-        const [main] = previewDocument.body.children;
-        assert.strictEqual(main.tagName, 'main');
-        const [heading, img, meta] = main.children;
-        assert.strictEqual(heading.textContent, '圖片 1');
+        assert.strictEqual(previewDocument.adoptedStyleSheets.length, 1, '樣式改用不受 CSP 限制的 adoptedStyleSheets');
+        assert.match(previewDocument.adoptedStyleSheets[0].text, /\.brand/);
+
+        const [viewer] = previewDocument.body.children;
+        const [bar, info, stage] = viewer.children;
+        assert.strictEqual(bar.children.length, 1, '只有一個版本時不顯示切換');
+        const [mark, name, heading] = bar.children[0].children;
+        assert.strictEqual(mark.src, 'chrome-extension://id/icons/askpage-mark.png');
+        assert.deepStrictEqual([name.textContent, heading.textContent], ['askPage', '圖片 1']);
+        const [img] = stage.children[0].children;
         assert.strictEqual(img.alt, '提問圖 1');
         assert.strictEqual(img.src, pngDataUrl);
-        assert.strictEqual(img.style.maxWidth, '100%');
-        assert.strictEqual(meta.textContent, `imagePreviewSize:${Math.round(pngDataUrl.length / 1024)}`);
+        Object.assign(img, { naturalWidth: 300, naturalHeight: 200 });
+        img.listeners.load();
+        assert.strictEqual(info.textContent, '300 × 200 px · 1 KB');
 
         await img.listeners.error();
         assert.strictEqual(img.replacedWith, canvas);
-        assert.strictEqual(canvas.width, 4096);
+        assert.strictEqual(canvas.width, 16384);
         assert.strictEqual(canvas.height, 2048);
+    }
+
+    // 3d. 兩個版本：預設第一個，原圖非同步合併；合併失敗時說明，不影響另一個版本
+    {
+        const { openImagePreviewWindow, previewDocument } = createPreviewHarness();
+        openImagePreviewWindow(pngDataUrl, {
+            views: [
+                { label: '原圖', stitched: true, images: async () => [{ dataUrl: pngDataUrl, cssWidth: 500 }, { dataUrl: pngDataUrl, cssWidth: 500 }] },
+                { label: 'AI', note: '說明', images: [{ dataUrl: pngDataUrl }, { dataUrl: pngDataUrl }] }
+            ]
+        });
+        const [bar, originalInfo, aiInfo, stage] = previewDocument.body.children[0].children;
+        const inputs = bar.children[1].children.map((label) => label.children[0]);
+        assert.deepStrictEqual(inputs.map((input) => [input.type, input.checked]), [['radio', true], ['radio', false]]);
+        assert.strictEqual(originalInfo.textContent, 'loading');
+        await new Promise((resolve) => setImmediate(resolve));
+
+        const [original, ai] = stage.children;
+        assert.strictEqual(original.children[0].style.width, '500px');
+        for (const section of [original, ai]) {
+            section.children.forEach((img) => {
+                Object.assign(img, { naturalWidth: 1000, naturalHeight: 600 });
+                img.listeners.load();
+            });
+        }
+        assert.strictEqual(originalInfo.textContent, '1000 × 1200 px · 1 KB', '上下相接的原圖以總高度表示');
+        assert.strictEqual(aiInfo.textContent, 'previewImageCount:2:1000 × 600 px · 1 KB · 說明');
+    }
+    {
+        const { openImagePreviewWindow, previewDocument, sandbox } = createPreviewHarness();
+        sandbox.console.error = () => {};
+        openImagePreviewWindow(pngDataUrl, {
+            views: [{ label: 'a', images: async () => { throw new Error('x'); } }, { label: 'b', images: [{ dataUrl: pngDataUrl }] }]
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        const [, originalInfo, , stage] = previewDocument.body.children[0].children;
+        assert.strictEqual(originalInfo.textContent, 'previewOriginalFailed');
+        assert.strictEqual(stage.children[1].children.length, 1);
     }
 
     console.log('image-csp-fallback: ok');

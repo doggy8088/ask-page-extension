@@ -251,23 +251,25 @@
         return { canvas, canvasContext };
     }
 
-    // createImageBitmap 不經過資源載入，因此不受頁面 CSP 的 img-src 限制。
-    async function decodeCapture(dataUrl) {
+    function toPngBlob(dataUrl) {
         const binary = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
         const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-        return await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+        return new Blob([bytes], { type: 'image/png' });
     }
 
     // 截取畫面上的一塊矩形。先縮小再保存，長頁面才不會在高 DPR 螢幕累積過大的畫布。
+    // 給使用者看的原圖另外保留壓縮過的 PNG（original），需要時才由 composeOriginal 解碼合併。
     async function captureRect(context, rect, { maxScale = 1 } = {}) {
-        const bitmap = await decodeCapture(await context.wait(context.deps.requestCapture()));
+        const blob = toPngBlob(await context.wait(context.deps.requestCapture()));
+        // createImageBitmap 不經過資源載入，因此不受頁面 CSP 的 img-src 限制。
+        const bitmap = await createImageBitmap(blob);
         try {
             const scale = bitmap.width / window.innerWidth;
             const source = getPlan().toBitmapRect(rect, scale, bitmap);
             const outputScale = Math.min(scale, maxScale);
             const { canvas, canvasContext } = createCanvas(rect.width * outputScale, rect.height * outputScale);
             canvasContext.drawImage(bitmap, source.x, source.y, source.width, source.height, 0, 0, canvas.width, canvas.height);
-            return { canvas, scale: outputScale };
+            return { canvas, scale: outputScale, original: { blob, source } };
         } finally {
             bitmap.close();
         }
@@ -451,11 +453,11 @@
     async function captureOnScreen(context, rect, { labelRefs = false, maxScale = 1 } = {}) {
         await context.wait(waitForFrames());
         const labels = labelRefs ? collectLabels(context, rect) : [];
-        const { canvas, scale } = await captureRect(context, rect, { maxScale });
+        const { canvas, scale, original } = await captureRect(context, rect, { maxScale });
         return {
             width: rect.width,
             height: rect.height,
-            segments: [{ canvas, y: 0, height: rect.height }],
+            segments: [{ canvas, original, y: 0, height: rect.height }],
             maxScale: scale,
             labels
         };
@@ -514,10 +516,10 @@
                     }
                 }
                 const rect = { x: left + before.originX, y: top + before.originY, width, height: bottom - top };
-                const { canvas } = await captureRect(context, rect);
+                const { canvas, original } = await captureRect(context, rect);
                 const after = measureScroller(scroller);
                 if (Math.abs(after.originY - before.originY) <= 1 && Math.abs(after.originX - before.originX) <= 1) {
-                    captured = { canvas, y: top - startY, height: bottom - top, bottom };
+                    captured = { canvas, original, y: top - startY, height: bottom - top, bottom };
                 }
             }
             if (!captured) {
@@ -691,7 +693,7 @@
         };
     }
 
-    // 執行一次截圖。成功時回傳 { message, data, warnings, images, thumbnails }；
+    // 執行一次截圖。成功時回傳 { message, data, warnings, images, thumbnails, original }；
     // 參數或頁面狀態造成的失敗擲出 ScreenshotInputError，其餘錯誤原樣擲出。
     async function takeScreenshot(options, deps) {
         const warnings = [];
@@ -743,9 +745,31 @@
             },
             warnings,
             images: outputs.map((output) => encodeCanvas(output.canvas)),
-            thumbnails: outputs.map((output) => encodeThumbnail(output.canvas))
+            thumbnails: outputs.map((output) => encodeThumbnail(output.canvas)),
+            original: { cssWidth: capture.width, strips: capture.segments.map((segment) => segment.original) }
         };
     }
 
-    root.AskPageScreenshotCapture = Object.freeze({ takeScreenshot, ScreenshotInputError });
+    // 把 takeScreenshot 保留的原始截圖合併成螢幕原始解析度的 PNG；超過畫布上限時分成上下相接的多張。
+    async function composeOriginal({ cssWidth, strips }) {
+        const images = [];
+        for (const piece of getPlan().planOriginalPieces(strips.map((strip) => strip.source))) {
+            const { canvas, canvasContext } = createCanvas(piece.width, piece.height);
+            for (const { index, y } of piece.strips) {
+                const { blob, source } = strips[index];
+                const bitmap = await createImageBitmap(blob);
+                canvasContext.drawImage(bitmap, source.x, source.y, source.width, source.height, 0, y, source.width, source.height);
+                bitmap.close();
+            }
+            // 開啟預覽後這個分頁會退到背景，toBlob 可能被延後，因此使用同步的 toDataURL。
+            const dataUrl = canvas.toDataURL('image/png');
+            if (!dataUrl.startsWith('data:image/png')) {
+                throw new Error('無法輸出原始截圖。');
+            }
+            images.push({ dataUrl, cssWidth });
+        }
+        return images;
+    }
+
+    root.AskPageScreenshotCapture = Object.freeze({ takeScreenshot, composeOriginal, ScreenshotInputError });
 })(typeof globalThis !== 'undefined' ? globalThis : this);

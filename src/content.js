@@ -10,10 +10,11 @@ console.log('[AskPage] Document ready state:', document.readyState);
 // Global state to prevent multiple dialogs
 let isDialogVisible = false;
 let conversationHistory = [];
-// take_screenshot 送給模型的完整圖片（traceId → data URL 陣列），供使用者從工具軌跡開啟。
-// 只留在這個分頁的記憶體，不寫入對話紀錄；總張數超過上限時移除最舊的。
-const TOOL_TRACE_ORIGINAL_IMAGES_MAX = 30;
-const toolTraceOriginalImages = new Map();
+// take_screenshot 的圖片（traceId → { images, original }），供使用者從工具軌跡開啟：
+// images 是送給模型的版本，original 是螢幕原始解析度的截圖。
+// 只留在這個分頁的記憶體，不寫入對話紀錄；總容量超過上限時移除最舊的。
+const TOOL_TRACE_SCREENSHOTS_MAX_BYTES = 150 * 1024 * 1024;
+const toolTraceScreenshots = new Map();
 let conversationCompactionState = null;
 let conversationSelectedText = '';
 let inquiryConversationContext = null;
@@ -2459,7 +2460,84 @@ function getImageMimeTypeFromDataUrl(imageDataUrl) {
 // 頁面 CSP 的 img-src 若不允許 data:（例如 img-src 'self'），<img src="data:..."> 與 blob: 都會載入失敗。
 // 此時改用 createImageBitmap 解碼後畫到 canvas，不經過資源載入，因此不受 CSP 限制。
 const IMAGE_CANVAS_FALLBACK_MAX_EDGE = 480;
-const IMAGE_PREVIEW_CANVAS_MAX_EDGE = 4096;
+const IMAGE_PREVIEW_CANVAS_MAX_EDGE = 16384;
+// 圖片預覽頁籤的樣式。預覽頁會繼承網頁的 CSP，<style> 可能被擋下，因此以 adoptedStyleSheets 套用。
+// 版本切換只用 CSS：原本的分頁關閉或重新整理後，內容腳本的事件監聽會失效，但已開啟的預覽頁仍要能切換。
+const IMAGE_PREVIEW_STYLES = `
+* { box-sizing: border-box; }
+html { color-scheme: dark; }
+body {
+  margin: 0;
+  background: #070d18;
+  color: #edf6ff;
+  font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+.viewer { display: flex; flex-direction: column; height: 100vh; }
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding: 10px 20px;
+  background: linear-gradient(90deg, rgba(22, 135, 255, 0.18), transparent 46%), #0b1626;
+}
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand img { width: 38px; height: 38px; filter: drop-shadow(0 0 12px rgba(22, 135, 255, 0.5)); }
+.brand-name { font-size: 20px; font-weight: 900; letter-spacing: 0.12em; white-space: nowrap; }
+.brand h1 {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 1px solid rgba(111, 140, 173, 0.5);
+  color: #a9bdd6;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+.switch {
+  display: flex;
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  border: 1px solid #5f7896;
+  border-radius: 999px;
+  background: #070d18;
+}
+.switch label {
+  position: relative;
+  padding: 5px 16px;
+  border-radius: 999px;
+  color: #a9bdd6;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.switch label:hover { color: #edf6ff; }
+.switch label:has(:checked) { background: #0a6be0; color: #fff; }
+.switch label:has(:focus-visible) { outline: 2px solid #75d8ff; outline-offset: 2px; }
+.info {
+  margin: 0;
+  padding: 6px 20px;
+  border-block: 1px solid rgba(111, 140, 173, 0.24);
+  background: #0b1626;
+  color: #a9bdd6;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.stage:focus-visible { outline: 2px solid #75d8ff; outline-offset: -2px; }
+.view { display: flex; flex-direction: column; align-items: center; gap: 20px; width: max-content; min-width: 100%; }
+.view.stitched { gap: 0; }
+.view.fit { width: auto; padding: 24px; }
+.view img, .view canvas { display: block; height: auto; background: #fff; }
+.view.fit img, .view.fit canvas { max-width: 100%; border-radius: 8px; }
+.viewer:has(.switch label + label :checked) [data-view="0"],
+.viewer:has(.switch label:first-of-type :checked) [data-view="1"] { display: none; }
+@media (forced-colors: active) {
+  .switch label:has(:checked) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+}
+`;
 
 function setImageDataUrlSource(img, imageDataUrl, options = {}) {
     img.addEventListener('error', async () => {
@@ -7970,7 +8048,7 @@ function clearConversationHistory() {
 
 function resetConversationState() {
     conversationHistory = [];
-    toolTraceOriginalImages.clear();
+    toolTraceScreenshots.clear();
     conversationCompactionState = null;
     conversationSelectedText = '';
     clearInquiryConversationContext();
@@ -10606,10 +10684,6 @@ async function createDialog() {
             return false;
         }
 
-        const previewTitle = options.title || getLocalizedText('screenshotPreviewTitle');
-        const previewHeading = options.heading || getLocalizedText('screenshotPreviewHeading');
-        const previewAlt = options.alt || getLocalizedText('screenshotPreviewAlt');
-        const imageSize = Math.round(imageDataUrl.length / 1024);
         const previewLocale = typeof AskPageI18n !== 'undefined' && AskPageI18n.locale
             ? AskPageI18n.locale.replace('_', '-')
             : 'zh-TW';
@@ -10618,7 +10692,7 @@ async function createDialog() {
             : 'ltr';
 
         // blob: 與 about:blank 文件都會繼承頁面 CSP，<style> 與 <img src="data:..."> 可能被擋下，
-        // 因此以 DOM API、CSSOM 與 canvas 建立預覽內容。必須同步開窗，才能保留使用者點擊的手勢。
+        // 因此以 DOM API、adoptedStyleSheets 與 canvas 建立預覽內容。必須同步開窗，才能保留使用者點擊的手勢。
         const previewWindow = window.open('', '_blank');
         if (!previewWindow) {
             console.warn('[AskPage] Image preview window was blocked by the browser.');
@@ -10627,49 +10701,110 @@ async function createDialog() {
 
         previewWindow.opener = null;
         const previewDocument = previewWindow.document;
-        previewDocument.title = previewTitle;
+        previewDocument.title = options.title || getLocalizedText('screenshotPreviewTitle');
         previewDocument.documentElement.lang = previewLocale;
         previewDocument.documentElement.dir = previewDirection;
-        Object.assign(previewDocument.body.style, {
-            margin: '0',
-            padding: '24px',
-            background: '#f0f2f5',
-            color: '#1f2937',
-            fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+        const styleSheet = new previewWindow.CSSStyleSheet();
+        styleSheet.replaceSync(IMAGE_PREVIEW_STYLES);
+        previewDocument.adoptedStyleSheets = [styleSheet];
+
+        const createPreviewElement = (tagName, className = '', text = '') => {
+            const element = previewDocument.createElement(tagName);
+            element.className = className;
+            element.textContent = text;
+            return element;
+        };
+        const viewer = createPreviewElement('div', 'viewer');
+        const bar = createPreviewElement('header', 'bar');
+        const brand = createPreviewElement('div', 'brand');
+        const brandMark = createPreviewElement('img');
+        brandMark.alt = '';
+        brandMark.src = chrome.runtime.getURL('icons/askpage-mark.png');
+        brand.append(
+            brandMark,
+            createPreviewElement('span', 'brand-name', getLocalizedText('askPage')),
+            createPreviewElement('h1', '', options.heading || getLocalizedText('screenshotPreviewHeading'))
+        );
+        bar.append(brand);
+        viewer.append(bar);
+        const stage = createPreviewElement('main', 'stage');
+        stage.tabIndex = 0;
+
+        const views = options.views || [{ images: [{ dataUrl: imageDataUrl }], note: options.note, fit: true }];
+        if (views.length > 1) {
+            const viewSwitch = createPreviewElement('div', 'switch');
+            viewSwitch.setAttribute('role', 'radiogroup');
+            viewSwitch.setAttribute('aria-label', getLocalizedText('previewVersionSwitch'));
+            views.forEach((view, index) => {
+                const label = createPreviewElement('label');
+                const input = createPreviewElement('input');
+                input.type = 'radio';
+                input.name = 'askpage-preview-version';
+                input.checked = index === 0;
+                label.append(input, createPreviewElement('span', '', view.label));
+                viewSwitch.append(label);
+            });
+            bar.append(viewSwitch);
+        }
+
+        views.forEach((view, index) => {
+            const info = createPreviewElement('p', 'info', getLocalizedText('loading'));
+            const section = createPreviewElement('section', `view${view.fit ? ' fit' : ''}${view.stitched ? ' stitched' : ''}`);
+            info.dataset.view = String(index);
+            section.dataset.view = String(index);
+            viewer.append(info);
+            stage.append(section);
+            const showImages = (images) => appendPreviewImages(section, info, images, {
+                ...view,
+                alt: options.alt || getLocalizedText('screenshotPreviewAlt'),
+                createPreviewElement
+            });
+            if (Array.isArray(view.images)) {
+                showImages(view.images);
+                return;
+            }
+            view.images().then(showImages).catch((error) => {
+                console.error('[AskPage] Failed to compose the original screenshot:', error);
+                info.textContent = getLocalizedText('previewOriginalFailed');
+            });
         });
 
-        const main = previewDocument.createElement('main');
-        Object.assign(main.style, {
-            maxWidth: options.actualSize ? 'none' : 'min(1200px, 100%)',
-            margin: '0 auto',
-            textAlign: 'center'
-        });
-
-        const heading = previewDocument.createElement('h1');
-        heading.textContent = previewHeading;
-
-        const img = previewDocument.createElement('img');
-        img.alt = previewAlt;
-        Object.assign(img.style, {
-            maxWidth: options.actualSize ? 'none' : '100%',
-            height: 'auto',
-            borderRadius: '8px',
-            boxShadow: '0 8px 28px rgba(15, 23, 42, 0.22)',
-            background: '#fff'
-        });
-        setImageDataUrlSource(img, imageDataUrl, { maxEdge: IMAGE_PREVIEW_CANVAS_MAX_EDGE });
-
-        const meta = previewDocument.createElement('div');
-        meta.textContent = [getLocalizedText('imagePreviewSize', { size: imageSize }), options.note].filter(Boolean).join(' · ');
-        Object.assign(meta.style, {
-            marginTop: '12px',
-            color: '#64748b',
-            fontSize: '13px'
-        });
-
-        main.append(heading, img, meta);
-        previewDocument.body.append(main);
+        viewer.append(stage);
+        previewDocument.body.append(viewer);
         return true;
+    }
+
+    // 逐張加入圖片，載入後在資訊列顯示像素尺寸與檔案大小。stitched 代表多張上下相接為同一張圖。
+    function appendPreviewImages(section, info, images, { note, stitched, alt, createPreviewElement }) {
+        const sizes = [];
+        const bytes = images.reduce((total, { dataUrl }) => total + (dataUrl.length - dataUrl.indexOf(',') - 1) * 0.75, 0);
+        const fileSize = bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+        const updateInfo = (size) => {
+            sizes.push(size);
+            const width = Math.max(...sizes.map((item) => item.width));
+            const heights = sizes.map((item) => item.height);
+            const height = stitched ? heights.reduce((total, value) => total + value, 0) : Math.max(...heights);
+            const dimensions = `${width} × ${height} px`;
+            info.textContent = [
+                images.length > 1 && !stitched ? getLocalizedText('previewImageCount', { count: images.length, size: dimensions }) : dimensions,
+                fileSize,
+                note
+            ].filter(Boolean).join(' · ');
+        };
+        images.forEach(({ dataUrl, cssWidth }) => {
+            const img = createPreviewElement('img');
+            img.alt = alt;
+            if (cssWidth) {
+                // 以原本頁面上的大小顯示，高 DPR 螢幕才會是一個影像像素對一個螢幕像素。
+                img.style.width = `${cssWidth}px`;
+            }
+            img.addEventListener('load', () => updateInfo({ width: img.naturalWidth, height: img.naturalHeight }), { once: true });
+            section.append(img);
+            setImageDataUrlSource(img, dataUrl, {
+                maxEdge: IMAGE_PREVIEW_CANVAS_MAX_EDGE,
+                onCanvas: (canvas, naturalSize) => updateInfo(naturalSize)
+            });
+        });
     }
 
     function renderInputContextImages() {
@@ -13819,22 +13954,24 @@ async function createDialog() {
         });
     }
 
-    function rememberToolTraceImages(traceId, images) {
-        if (!Array.isArray(images) || !images.length) {
+    function rememberToolTraceScreenshots(traceId, { images, original } = {}) {
+        if (!Array.isArray(images) || !images.length || !original) {
             return;
         }
-        toolTraceOriginalImages.set(traceId, images);
+        toolTraceScreenshots.set(traceId, { images, original });
         let total = 0;
-        for (const [id, stored] of [...toolTraceOriginalImages].reverse()) {
-            total += stored.length;
-            if (total > TOOL_TRACE_ORIGINAL_IMAGES_MAX) {
-                toolTraceOriginalImages.delete(id);
+        for (const [id, stored] of [...toolTraceScreenshots].reverse()) {
+            total += stored.original.strips.reduce((size, { blob }) => size + blob.size, 0)
+                + stored.images.reduce((size, dataUrl) => size + dataUrl.length, 0);
+            // 最新的一次即使超過上限也保留。
+            if (total > TOOL_TRACE_SCREENSHOTS_MAX_BYTES && id !== traceId) {
+                toolTraceScreenshots.delete(id);
             }
         }
     }
 
-    // 工具列會重新渲染，也可能由對話紀錄還原，因此監聽掛在訊息區，點擊時才依 traceId 找原圖。
-    // 原圖已不在記憶體時（例如重新整理頁面後）改開縮圖，並在預覽頁說明。
+    // 工具列會重新渲染，也可能由對話紀錄還原，因此監聽掛在訊息區，點擊時才依 traceId 找圖片。
+    // 圖片已不在記憶體時（例如重新整理頁面後）改開縮圖，並在預覽頁說明。
     function handleToolTraceImageDoubleClick(event) {
         const image = event.target?.closest?.('.askpage-tool-trace-image');
         if (!image) {
@@ -13842,14 +13979,27 @@ async function createDialog() {
         }
         event.preventDefault();
         event.stopPropagation();
-        const traceId = image.closest('[data-askpage-trace-id]')?.getAttribute('data-askpage-trace-id');
-        const original = toolTraceOriginalImages.get(traceId)?.[Array.from(image.parentElement.children).indexOf(image)];
-        // CSP 備援會把 <img> 換成 <canvas>。
-        const thumbnail = () => (image.tagName === 'CANVAS' ? image.toDataURL() : image.getAttribute('src'));
-        openImagePreviewWindow(original || thumbnail(), {
-            alt: getLocalizedText('toolTraceScreenshotAlt'),
-            actualSize: true,
-            note: original ? '' : getLocalizedText('toolScreenshotThumbnailOnly')
+        const alt = getLocalizedText('toolTraceScreenshotAlt');
+        const screenshots = toolTraceScreenshots.get(image.closest('[data-askpage-trace-id]')?.getAttribute('data-askpage-trace-id'));
+        if (!screenshots) {
+            // CSP 備援會把 <img> 換成 <canvas>。
+            openImagePreviewWindow(image.tagName === 'CANVAS' ? image.toDataURL() : image.getAttribute('src'), {
+                alt,
+                note: getLocalizedText('toolScreenshotThumbnailOnly')
+            });
+            return;
+        }
+        openImagePreviewWindow(screenshots.images[0], {
+            alt,
+            views: [{
+                label: getLocalizedText('previewVersionOriginal'),
+                images: () => globalThis.AskPageScreenshotCapture.composeOriginal(screenshots.original),
+                stitched: true
+            }, {
+                label: getLocalizedText('previewVersionAi'),
+                images: screenshots.images.map((dataUrl) => ({ dataUrl })),
+                note: getLocalizedText('previewVersionAiNote')
+            }]
         });
     }
 
@@ -13938,7 +14088,7 @@ async function createDialog() {
         if (!entry || entry.silent) {
             return null;
         }
-        rememberToolTraceImages(entry.traceId, toolResult?.images);
+        rememberToolTraceScreenshots(entry.traceId, toolResult || {});
         const effectiveResult = toolResult?.skippedBySteer
             ? {
                 ...toolResult,
@@ -17056,7 +17206,8 @@ async function createDialog() {
             : { error: `找不到符合 selector 的元素：${truncateToolText(selector, 80)}。請先用 find 取得 ref。` };
     }
 
-    // 回傳 { result, images, thumbnails }：images 送給模型，thumbnails 只用於工具軌跡的預覽。
+    // 回傳 { result, images, thumbnails, original }：images 送給模型；
+    // thumbnails 用於工具軌跡的預覽，original 供使用者從預覽開啟，兩者都不送給模型。
     async function executeTakeScreenshotTool(toolArgs, toolContext) {
         const { options, error: argumentError, warnings: argumentWarnings } = globalThis.AskPageScreenshotPlan.normalizeScreenshotArgs(toolArgs);
         if (argumentError) {
@@ -17068,7 +17219,7 @@ async function createDialog() {
 
         const { takeScreenshot, ScreenshotInputError } = globalThis.AskPageScreenshotCapture;
         try {
-            const { message, data, warnings, images, thumbnails } = await takeScreenshot(options, {
+            const { message, data, warnings, images, thumbnails, original } = await takeScreenshot(options, {
                 requestCapture: () => requestViewportCapture(toolContext.signal),
                 wait: (promise) => awaitWithAskTaskCancellation(promise, toolContext.signal),
                 hideUi: hideAskPageUiForCapture,
@@ -17078,7 +17229,7 @@ async function createDialog() {
                 resolveTarget: resolveScreenshotTarget,
                 getSelectionRange: () => getSelectionSnapshot().range
             });
-            return { result: createToolResult(true, message, data, [...argumentWarnings, ...warnings]), images, thumbnails };
+            return { result: createToolResult(true, message, data, [...argumentWarnings, ...warnings]), images, thumbnails, original };
         } catch (error) {
             const message = error instanceof ScreenshotInputError ? error.message : {
                 'permission-required': '瀏覽器目前不允許擷取這個分頁。請告知使用者：在這個頁面按一下頁問的工具列圖示或快速鍵重新開啟，再試一次。在此之前請改用 read_page 等文字工具，不要重試。',

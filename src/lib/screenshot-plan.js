@@ -28,7 +28,10 @@
         maxPadding: 200,
         defaultPadding: 8,
         maxWaitMs: 3000,
-        maxLabels: 80
+        maxLabels: 80,
+        // 瀏覽器對單張畫布的邊長與面積都有上限，合併原圖時超過就分成多張。
+        originalMaxEdge: 16384,
+        originalMaxPixels: 64 * 1024 * 1024
     });
 
     // 各 mode 會用到的參數；其餘參數忽略並提醒模型。
@@ -153,6 +156,24 @@
             width: Math.max(1, Math.min(bitmap.width, Math.round((rect.x + rect.width) * scale)) - x),
             height: Math.max(1, Math.min(bitmap.height, Math.round((rect.y + rect.height) * scale)) - y)
         };
+    }
+
+    // 把各段原始截圖由上往下排進一張或多張畫布，不縮放。sources 為各段在自己影像上的矩形。
+    function planOriginalPieces(sources) {
+        const { originalMaxEdge, originalMaxPixels } = LIMITS;
+        const width = Math.max(...sources.map((source) => source.width));
+        const maxHeight = Math.min(originalMaxEdge, Math.floor(originalMaxPixels / width));
+        const pieces = [];
+        sources.forEach((source, index) => {
+            let piece = pieces[pieces.length - 1];
+            if (!piece || piece.height + source.height > maxHeight) {
+                piece = { width, height: 0, strips: [] };
+                pieces.push(piece);
+            }
+            piece.strips.push({ index, y: piece.height });
+            piece.height += source.height;
+        });
+        return pieces;
     }
 
     // 決定可閱讀輸出的縮放比例。maxScale 大於 1 時保留高 DPR 的細節，但仍受單張上限約束。
@@ -326,6 +347,7 @@
         normalizeScreenshotArgs,
         intersectRects,
         toBitmapRect,
+        planOriginalPieces,
         getReadableMaxHeight,
         planReadableTiles,
         planOverview,

@@ -39,7 +39,7 @@ const sandbox = {
             if (captureError) {
                 throw captureError;
             }
-            return { message: 'ok', data: { mode: options.mode }, warnings: ['w'], images: ['IMAGE'], thumbnails: ['THUMB'] };
+            return { message: 'ok', data: { mode: options.mode }, warnings: ['w'], images: ['IMAGE'], thumbnails: ['THUMB'], original: 'ORIGINAL' };
         }
     },
     agentReadPageDefaultMaxChars: 12000,
@@ -77,49 +77,56 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 // ---------- 按兩下縮圖開啟原圖 ----------
 {
-    const originals = new Map();
+    const stored = new Map();
     const opened = [];
     const traceSandbox = {
-        toolTraceOriginalImages: originals,
-        TOOL_TRACE_ORIGINAL_IMAGES_MAX: 3,
+        toolTraceScreenshots: stored,
+        TOOL_TRACE_SCREENSHOTS_MAX_BYTES: 100,
+        AskPageScreenshotCapture: { composeOriginal: (original) => original },
         getLocalizedText: (key) => key,
-        openImagePreviewWindow: (dataUrl, options) => opened.push([dataUrl, options.note, options.actualSize])
+        openImagePreviewWindow: (dataUrl, options) => opened.push([dataUrl, options])
     };
     vm.createContext(traceSandbox);
-    vm.runInContext(`${section('    function rememberToolTraceImages(', '    function buildToolTraceMessage(')}
-        Object.assign(globalThis, { rememberToolTraceImages, handleToolTraceImageDoubleClick });`, traceSandbox);
-    const { rememberToolTraceImages, handleToolTraceImageDoubleClick } = traceSandbox;
+    vm.runInContext(`${section('    function rememberToolTraceScreenshots(', '    function buildToolTraceMessage(')}
+        Object.assign(globalThis, { rememberToolTraceScreenshots, handleToolTraceImageDoubleClick });`, traceSandbox);
+    const { rememberToolTraceScreenshots, handleToolTraceImageDoubleClick } = traceSandbox;
+    const shot = (size, images = ['A']) => ({ images, original: { strips: [{ blob: { size } }] } });
 
-    const doubleClick = (traceId, index, tagName = 'IMG') => {
+    const doubleClick = (traceId, tagName = 'IMG') => {
         const image = {
             tagName,
             closest: (selector) => (selector === '.askpage-tool-trace-image' ? image : { getAttribute: () => traceId }),
             getAttribute: () => 'THUMB',
             toDataURL: () => 'CANVAS_THUMB'
         };
-        const children = ['first', 'second'];
-        children[index] = image;
-        image.parentElement = { children };
         handleToolTraceImageDoubleClick({ target: image, preventDefault() {}, stopPropagation() {} });
         return opened.pop();
     };
 
-    rememberToolTraceImages('t1', ['A1', 'A2']);
-    rememberToolTraceImages('t2', undefined);
-    assert.deepStrictEqual([...originals.keys()], ['t1'], '沒有圖片的工具結果不佔用名額');
-    assert.deepStrictEqual(doubleClick('t1', 1), ['A2', '', true], '開啟對應順序的原圖');
-    assert.deepStrictEqual(doubleClick('t1', 0, 'CANVAS'), ['A1', '', true]);
-    assert.deepStrictEqual(doubleClick('gone', 0), ['THUMB', 'toolScreenshotThumbnailOnly', true], '原圖不在時改開縮圖並說明');
-    assert.deepStrictEqual(doubleClick('gone', 0, 'CANVAS'), ['CANVAS_THUMB', 'toolScreenshotThumbnailOnly', true]);
+    const first = shot(40, ['A1', 'A2']);
+    rememberToolTraceScreenshots('t1', first);
+    rememberToolTraceScreenshots('t2', { result: {} });
+    assert.deepStrictEqual([...stored.keys()], ['t1'], '沒有圖片的工具結果不保存');
+    const [, { views }] = doubleClick('t1');
+    assert.deepStrictEqual(plain(views.map((view) => view.label)), ['previewVersionOriginal', 'previewVersionAi'], '預設顯示原圖');
+    assert.strictEqual(views[0].images(), first.original, '開啟時才合併原圖');
+    assert.deepStrictEqual(plain(views[1].images), [{ dataUrl: 'A1' }, { dataUrl: 'A2' }], '列出這次傳送給 AI 的所有圖片');
 
-    rememberToolTraceImages('t3', ['C']);
-    assert.deepStrictEqual([...originals.keys()], ['t1', 't3'], '總張數未超過上限時全部保留');
-    rememberToolTraceImages('t4', ['D']);
-    assert.deepStrictEqual([...originals.keys()], ['t3', 't4'], '總張數超過上限時移除最舊的');
+    for (const [tagName, expected] of [['IMG', 'THUMB'], ['CANVAS', 'CANVAS_THUMB']]) {
+        const [dataUrl, options] = doubleClick('gone', tagName);
+        assert.deepStrictEqual([dataUrl, options.note, options.views], [expected, 'toolScreenshotThumbnailOnly', undefined], '圖片不在時改開縮圖並說明');
+    }
+
+    rememberToolTraceScreenshots('t3', shot(50));
+    assert.deepStrictEqual([...stored.keys()], ['t1', 't3'], '總容量未超過上限時全部保留');
+    rememberToolTraceScreenshots('t4', shot(30));
+    assert.deepStrictEqual([...stored.keys()], ['t3', 't4'], '總容量超過上限時移除最舊的');
+    rememberToolTraceScreenshots('t5', shot(500));
+    assert.deepStrictEqual([...stored.keys()], ['t5'], '最新的一次一定保留');
 
     handleToolTraceImageDoubleClick({ target: { closest: () => null }, preventDefault: assert.fail });
     assert.strictEqual(opened.length, 0, '按兩下其他內容時不處理');
-    assert.match(section('function resetConversationState() {', '\n}'), /toolTraceOriginalImages\.clear\(\)/, '清除對話時一併移除原圖');
+    assert.match(section('function resetConversationState() {', '\n}'), /toolTraceScreenshots\.clear\(\)/, '清除對話時一併移除圖片');
 }
 
 (async () => {
@@ -128,7 +135,8 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
     const success = await run({ mode: 'viewport' });
     assert.deepStrictEqual([success.result.success, success.images, success.thumbnails, success.result.warnings], [true, ['IMAGE'], ['THUMB'], ['w']]);
-    assert.ok(!JSON.stringify(success.result).includes('IMAGE'), '文字結果不可夾帶圖片資料');
+    assert.strictEqual(success.original, 'ORIGINAL');
+    assert.doesNotMatch(JSON.stringify(success.result), /IMAGE|ORIGINAL/, '文字結果不可夾帶圖片資料');
 
     calls.length = 0;
     assert.strictEqual((await run({ mode: 'nope' })).result.success, false);

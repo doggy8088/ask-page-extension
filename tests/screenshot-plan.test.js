@@ -108,6 +108,22 @@ assert.strictEqual(planOverview({ width: 1280, height: 720 }).columns.length, 1)
     assert.strictEqual(plan.findQuietRow(pixels, width, rows.length), 2);
 }
 
+// ---------- 合併原圖 ----------
+{
+    const strip = (width, height) => ({ x: 0, y: 0, width, height });
+    assert.deepStrictEqual(plan.planOriginalPieces([strip(3024, 1720), strip(3024, 1700), strip(3024, 300)]), [
+        { width: 3024, height: 3720, strips: [{ index: 0, y: 0 }, { index: 1, y: 1720 }, { index: 2, y: 3420 }] }
+    ], '一般長度合併成一張，各段緊密相接');
+
+    const sources = Array.from({ length: 20 }, () => strip(7680, 2160));
+    const pieces = plan.planOriginalPieces(sources);
+    assert.ok(pieces.length > 1, '超過畫布上限時分成多張');
+    pieces.forEach((piece) => {
+        assert.ok(piece.height <= plan.LIMITS.originalMaxEdge && piece.width * piece.height <= plan.LIMITS.originalMaxPixels);
+    });
+    assert.deepStrictEqual(pieces.flatMap((piece) => piece.strips.map((item) => item.index)), sources.map((_, index) => index), '每一段都保留且順序不變');
+}
+
 // ---------- 標籤 ----------
 {
     const bounds = { width: 200, height: 100 };
