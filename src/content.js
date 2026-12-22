@@ -16166,6 +16166,10 @@ async function createDialog() {
                             type: 'integer',
                             description: '僅 element、selection：目標四周多留的範圍（CSS px），0 到 200，預設 8。'
                         },
+                        label_refs: {
+                            type: 'boolean',
+                            description: '在圖上以外框標出可互動元素的 ref，之後可直接用 click、type 操作。適合找圖示按鈕等沒有文字的元素。適用 viewport、region，以及一個畫面放得下的 element；預設 false。'
+                        },
                         wait_ms: {
                             type: 'integer',
                             description: '截圖前先等待的毫秒數，0 到 3000，預設 0。剛操作完、動畫或載入尚未結束時使用。'

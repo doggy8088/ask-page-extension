@@ -12,6 +12,13 @@
     const JPEG_QUALITY = 0.85;
     const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
     const THUMBNAIL_EDGE = 480;
+    const INTERACTIVE_SELECTOR = [
+        'a[href]', 'button', 'input:not([type="hidden"])', 'select', 'textarea', 'summary', 'label[for]',
+        '[contenteditable=""]', '[contenteditable="true"]', '[onclick]', '[tabindex]:not([tabindex="-1"])',
+        '[role="button"]', '[role="link"]', '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="tab"]',
+        '[role="menuitem"]', '[role="option"]', '[role="combobox"]', '[role="textbox"]', '[role="slider"]'
+    ].join(',');
+
     const getPlan = () => root.AskPageScreenshotPlan;
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -321,9 +328,36 @@
 
     // ---------- 輸出 ----------
 
-    // capture：{ width, height, segments, origin: { x, y }, maxScale }
+    function drawLabels(canvasContext, tile, scale, labels, canvas) {
+        const { placeLabels } = getPlan();
+        const items = labels
+            .map(({ ref, rect }) => ({
+                text: ref,
+                rect: { x: rect.x * scale, y: (rect.y - tile.y) * scale, width: rect.width * scale, height: rect.height * scale }
+            }))
+            .filter(({ rect }) => rect.y + rect.height > 0 && rect.y < canvas.height);
+        canvasContext.font = 'bold 12px sans-serif';
+        canvasContext.textBaseline = 'middle';
+        const placed = placeLabels(items, canvas, (text) => ({
+            width: Math.ceil(canvasContext.measureText(text).width) + 6,
+            height: 15
+        }));
+        for (const { rect } of placed) {
+            canvasContext.strokeStyle = '#d6006c';
+            canvasContext.lineWidth = 1.5;
+            canvasContext.strokeRect(rect.x, rect.y, rect.width, rect.height);
+        }
+        for (const { text, label } of placed) {
+            canvasContext.fillStyle = '#d6006c';
+            canvasContext.fillRect(label.x, label.y, label.width, label.height);
+            canvasContext.fillStyle = '#ffffff';
+            canvasContext.fillText(text, label.x + 3, label.y + label.height / 2 + 0.5);
+        }
+    }
+
+    // capture：{ width, height, segments, origin: { x, y }, maxScale, labels }
     function renderOutput(capture, detail) {
-        const { width, height, segments, origin } = capture;
+        const { width, height, segments, origin, labels = [] } = capture;
         const plan = getPlan();
         const outputs = [];
         const toPageRect = (y, partHeight) => ({
@@ -342,6 +376,9 @@
                 drawSegments(canvasContext, segments, {
                     ...column, outputWidth: overview.columnWidth, scale: overview.scale
                 });
+            }
+            if (overview.columns.length === 1) {
+                drawLabels(canvasContext, { y: 0 }, overview.scale, labels, canvas);
             }
             outputs.push({
                 canvas,
@@ -362,6 +399,7 @@
         tiles.forEach((tile, index) => {
             const { canvas, canvasContext } = createCanvas(tile.outputWidth, tile.outputHeight);
             drawSegments(canvasContext, segments, { y: tile.y, height: tile.height, outputWidth: canvas.width, scale: canvas.height / tile.height });
+            drawLabels(canvasContext, tile, scale, labels, canvas);
             outputs.push({
                 canvas,
                 info: {
@@ -373,16 +411,53 @@
         return { outputs, coveredHeight };
     }
 
+    // ---------- 標籤 ----------
+
+    function collectLabels(context, rect) {
+        const { deps } = context;
+        const plan = getPlan();
+        const labels = [];
+        for (const element of walkElements(document)) {
+            if (!element.matches(INTERACTIVE_SELECTOR) || deps.isExtensionNode(element)) {
+                continue;
+            }
+            const visible = plan.intersectRects(toRect(element.getBoundingClientRect()), rect);
+            if (!visible || visible.width < 4 || visible.height < 4) {
+                continue;
+            }
+            // 被其他內容蓋住的元素不標示，避免模型點到看不見的東西。
+            const top = element.getRootNode().elementFromPoint?.(visible.x + visible.width / 2, visible.y + visible.height / 2);
+            if (!top || !(element.contains(top) || top.contains(element) || (top.tagName === 'LABEL' && top.control === element))) {
+                continue;
+            }
+            if (getComputedStyle(element).visibility === 'hidden') {
+                continue;
+            }
+            if (labels.length >= plan.LIMITS.maxLabels) {
+                context.warnings.push(`可互動元素過多，只標示前 ${plan.LIMITS.maxLabels} 個；可改用 region 縮小範圍。`);
+                break;
+            }
+            labels.push({
+                ref: deps.registerRef(element),
+                name: deps.describeElement(element),
+                rect: { ...visible, x: visible.x - rect.x, y: visible.y - rect.y }
+            });
+        }
+        return labels;
+    }
+
     // ---------- 擷取方式 ----------
 
-    async function captureOnScreen(context, rect, { maxScale = 1 } = {}) {
+    async function captureOnScreen(context, rect, { labelRefs = false, maxScale = 1 } = {}) {
         await context.wait(waitForFrames());
+        const labels = labelRefs ? collectLabels(context, rect) : [];
         const { canvas, scale } = await captureRect(context, rect, { maxScale });
         return {
             width: rect.width,
             height: rect.height,
             segments: [{ canvas, y: 0, height: rect.height }],
-            maxScale: scale
+            maxScale: scale,
+            labels
         };
     }
 
@@ -479,7 +554,7 @@
     }
 
     // element 與 selection 共用：放得進畫面就截一張，放不下才捲動合併。
-    async function captureTarget(context, { anchor, getRect, padding, detail }) {
+    async function captureTarget(context, { anchor, getRect, padding, labelRefs = false, detail }) {
         const { pageState, warnings } = context;
         const plan = getPlan();
         const expand = (rect) => ({
@@ -503,6 +578,9 @@
         const { visible, originX, originY } = measureScroller(scroller);
         const canScroll = isDocumentScroller(scroller) ? scroller.scrollHeight > scroller.clientHeight + 1 : true;
         if (!visible || (rect.height > visible.height + 1 && canScroll)) {
+            if (labelRefs) {
+                warnings.push('目標超出一個畫面，合併擷取時不標示 ref；需要標籤請改用 mode=viewport 或 region。');
+            }
             const startY = Math.max(0, rect.y - originY);
             const endY = Math.min(scroller.scrollHeight, rect.y - originY + rect.height);
             const wanted = detail === 'readable' ? Math.min(endY, startY + plan.getReadableMaxHeight(rect.width)) : endY;
@@ -522,7 +600,7 @@
         }
         const documentScroller = getDocumentScroller();
         const origin = { x: clip.x + documentScroller.scrollLeft, y: clip.y + documentScroller.scrollTop };
-        const capture = await captureOnScreen(context, clip, { maxScale: Infinity });
+        const capture = await captureOnScreen(context, clip, { labelRefs, maxScale: Infinity });
         return { ...capture, origin, reachedEnd: true };
     }
 
@@ -546,7 +624,7 @@
                 throw new ScreenshotInputError(`指定的矩形完全在可視範圍外；目前可視範圍為 ${viewport.width}×${viewport.height}。`);
             }
             const capture = await captureOnScreen(context, rect, {
-                maxScale: mode === 'region' ? Infinity : 1
+                labelRefs: options.labelRefs, maxScale: mode === 'region' ? Infinity : 1
             });
             return {
                 ...capture,
@@ -570,7 +648,7 @@
             if (width < 1 || height < 1) {
                 throw new ScreenshotInputError('目標目前不可見（尺寸為 0），無法截圖。');
             }
-            return await captureTarget(context, { anchor, getRect, padding: options.padding, detail });
+            return await captureTarget(context, { anchor, getRect, padding: options.padding, labelRefs: options.labelRefs, detail });
         }
 
         let scroller = documentScroller;
@@ -660,7 +738,8 @@
                     coveredHeight: Math.round(coveredHeight)
                 } : {}),
                 truncated,
-                ...(truncated ? { nextStartY } : {})
+                ...(truncated ? { nextStartY } : {}),
+                ...(capture.labels?.length ? { labels: capture.labels.map(({ ref, name }) => `${ref} ${name}`.trim()) } : {})
             },
             warnings,
             images: outputs.map((output) => encodeCanvas(output.canvas)),
