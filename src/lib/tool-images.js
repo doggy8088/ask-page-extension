@@ -160,7 +160,8 @@
             let end = index;
             for (; end < items.length && isResult(items[end]); end++) {
                 const content = items[end][field];
-                if (!Array.isArray(content) || !content.some(isImagePart)) {
+                // 舊圖片已被清理的結果只剩文字陣列，也要轉回字串，否則只接受字串的 API 仍會拒絕。
+                if (!Array.isArray(content)) {
                     continue;
                 }
                 parts.push(...content.filter(isImagePart));

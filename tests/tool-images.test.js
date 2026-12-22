@@ -117,6 +117,21 @@ for (const format of ['openai', 'gemini', 'anthropic']) {
     assert.ok(!transcript.includes(jpeg('secret-base64').split(',')[1]), '摘要提示詞不可夾帶 base64');
 }
 
+// ---------- 清理過舊圖片後再改用獨立訊息 ----------
+{
+    const items = [];
+    for (let index = 0; index <= toolImages.MAX_TOOL_IMAGES; index++) {
+        items.push({ role: 'assistant', content: null, tool_calls: [{ id: `p${index}` }] }, { role: 'tool', tool_call_id: `p${index}`, content: `r${index}` });
+        toolImages.attachToolImages('openai', items, [{ id: `p${index}`, images: [jpeg(`p${index}`)] }], 'inline');
+    }
+    toolImages.pruneToolImages('openai', items);
+    assert.strictEqual(toolImages.downgradeDelivery('openai', items, 'inline'), 'message');
+    const results = items.filter((item) => item.role === 'tool');
+    assert.ok(results.every((item) => typeof item.content === 'string'), '只剩文字的舊結果也要轉回字串');
+    assert.match(results[0].content, /^r0\n./, '保留原本的結果與圖片已省略的說明');
+    assert.strictEqual(countImages(items), toolImages.KEEP_TOOL_IMAGES, '保留的圖片移到獨立訊息，不可遺失');
+}
+
 // ---------- 三個工具迴圈 ----------
 function createSandbox() {
     const sandbox = {
