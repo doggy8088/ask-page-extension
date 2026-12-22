@@ -29,6 +29,8 @@ const TOOL_RISK_MAP = Object.freeze({
     inspect_learning_context: TOOL_RISK.READ_ONLY,
     // /learn 用：只在內容腳本記憶體產生技能草稿；真正寫入要等使用者按下「建立技能」。
     propose_skill: TOOL_RISK.READ_ONLY,
+    // 會捲動頁面、暫時隱藏固定元素，結束後還原；不捲動的 mode 由 classifyToolCallRisk 降為唯讀。
+    take_screenshot: TOOL_RISK.REVERSIBLE_MUTATION,
     // 點擊會觸發頁面自身的 click 處理器，可能送出表單或導向外部資源。
     click: TOOL_RISK.EXTERNAL_SIDE_EFFECT,
     // type / select_option / fill_form_fields 雖然只是填值，但實作會派發
@@ -85,6 +87,9 @@ function classifyToolCallRisk(name, args = {}) {
     const baseRisk = classifyToolRisk(name);
     if ((name === 'type' || name === 'fill_form_fields') && args && coerceSubmitFlag(args.submit)) {
         return TOOL_RISK.EXTERNAL_SIDE_EFFECT;
+    }
+    if (name === 'take_screenshot' && ['viewport', 'region'].includes(String(args?.mode ?? '').trim().toLowerCase())) {
+        return TOOL_RISK.READ_ONLY;
     }
     return baseRisk;
 }

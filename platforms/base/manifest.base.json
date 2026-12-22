@@ -45,6 +45,7 @@
         "lib/tool-policy.js",
         "lib/tool-governance.js",
         "lib/anthropic-tools.js",
+        "lib/tool-images.js",
         "lib/context-compaction.js",
         "lib/skill-schema.js",
         "lib/agent-progress.js",
@@ -52,6 +53,8 @@
         "agent-cursor.js",
         "lib/debug-logger.js",
         "lib/conversation-persistence.js",
+        "lib/screenshot-plan.js",
+        "lib/screenshot-capture.js",
         "lib/learn-context.js",
         "content.js"
       ]

@@ -97,6 +97,7 @@ npm run package      # 同步產出三平台 ZIP 套件於 dist/
 - `幫我翻譯選取範圍`：模型可先讀取目前選取內容，再把翻譯結果回填到選取範圍
 - `幫我將所有欄位寫入假資料`：模型可先檢查表單欄位，再逐一填入假資料
 - `幫我點擊送出按鈕`：模型可直接呼叫 `run_js` 尋找並點擊目標元素
+- `這個頁面的版面有沒有跑掉？`：模型可自行呼叫 `take_screenshot` 查看畫面，再回答您的問題
 - `幫我執行一段 JavaScript 找出所有必填欄位`：模型可直接呼叫 `run_js` 在目前頁面主世界執行程式碼
 
 目前內建的頁面工具包括：
@@ -105,7 +106,11 @@ npm run package      # 同步產出三平台 ZIP 套件於 dist/
 - `get_page_metadata`
 - `inspect_form_fields`
 - `fill_form_fields`
+- `take_screenshot`
 - `run_js`
+
+> [!IMPORTANT]
+> 在代理模式中，模型可自行決定擷取目前畫面、整頁、指定元素或捲動區，截圖會傳送給您選擇的 AI 供應商。詢問模式不提供這個工具，但送出提問時仍會傳送頁面內容。參數與限制請參閱 [TOOLS.md](docs/TOOLS.md)。
 
 > [!NOTE]
 > 頁面工具可由 Gemini、OpenAI、Azure OpenAI、Anthropic 與 OpenAI Compatible 供應商使用。Anthropic 會把工具定義改寫成 `input_schema`，並在工具回合保留模型的思考區塊，確保擴充思考不會被 API 拒絕。OpenAI 相容端點若不支援 tool calling，會自動退回一般文字模式。
