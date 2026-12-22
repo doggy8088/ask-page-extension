@@ -52,6 +52,7 @@
         "agent-cursor.js",
         "lib/debug-logger.js",
         "lib/conversation-persistence.js",
+        "lib/screenshot-plan.js",
         "lib/learn-context.js",
         "content.js"
       ]
