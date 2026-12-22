@@ -62,6 +62,8 @@ AskPage 也支援使用者在設定頁建立自訂斜線指令。每筆資料包
 4. 只有要修改樣式或 DOM 結構時，才對最小的 ref 用 `read_page(mode='html')` 並限制 `depth`
 5. 其餘批次或非標準互動才用 `run_js` 搭配 `askpage.ref()`
 
+需要看版面、樣式、圖表、圖片或確認操作後的視覺結果時，才使用 `take_screenshot`；文字內容仍以文字工具讀取。
+
 工具回傳送回模型前一律以 6000 字元截斷（OpenAI 風格與 Gemini 路徑一致）。
 
 Ollama Cloud 另有可選的 `web_search` 工具。使用者在 Ollama Cloud provider 設定中啟用「Web search」後，模型可透過 function calling 搜尋網路；此工具呼叫的是 Ollama 的獨立 Web Search API，不是頁面操作工具。
@@ -279,7 +281,59 @@ Ollama Cloud 另有可選的 `web_search` 工具。使用者在 Ollama Cloud pro
 | --- | --- | --- |
 | `code` | `string` | 要執行的 JavaScript 程式碼，必填 |
 
-### 12. 已移除的舊工具
+### 12. `take_screenshot`
+
+- **用途**：擷取頁面畫面，以圖片回傳給模型
+- **適用情境**：判斷版面、樣式、圖表、圖片與圖示，或確認操作後的視覺結果；讀取文字請用 `read_page`、`find` 或 `get_page_text`
+- **執行期間**：頁問的對話框、指示器與虛擬滑鼠會暫時隱藏，結束、失敗或取消後還原介面、頁面樣式與捲動位置
+
+| `mode` | 擷取範圍 | 會捲動頁面 | 風險 |
+| --- | --- | --- | --- |
+| `viewport` | 目前看得到的範圍 | 否 | `read-only` |
+| `full_page` | 從頁首到頁尾，最多 20 個畫面高度 | 是 | `reversible-mutation` |
+| `scroll` | 從 `start_y` 或目前位置往下，可指定內部捲動容器 | 是 | `reversible-mutation` |
+| `element` | 指定元素，超過一個畫面時分段合併 | 需要時 | `reversible-mutation` |
+| `region` | 可視範圍內的矩形 | 否 | `read-only` |
+| `selection` | 使用者目前選取的內容 | 需要時 | `reversible-mutation` |
+
+| 參數 | 型別 | 適用 `mode` | 說明 |
+| --- | --- | --- | --- |
+| `mode` | `string` | 全部 | 必填 |
+| `ref` | `string` | `element`、`scroll` | 目標元素，或捲動容器與其內任一元素 |
+| `selector` | `string` | `element`、`scroll` | 沒有 `ref` 時使用的 CSS selector |
+| `detail` | `string` | 全部 | `readable` 維持文字可閱讀，最多 6 張；`overview` 縮成一張，內容很長時分成多欄。`full_page` 預設 `overview`，其他預設 `readable` |
+| `start_y` | `integer` | `scroll` | 起始位置（CSS px，從內容頂端算起），預設為目前捲動位置 |
+| `max_segments` | `integer` | `scroll` | 最多擷取幾個畫面高度，1 到 10，預設 4 |
+| `x`、`y`、`width`、`height` | `number` | `region` | 以可視範圍左上角為原點的矩形（CSS px），必填 |
+| `padding` | `integer` | `element`、`selection` | 目標四周多留的範圍，0 到 200，預設 8 |
+| `label_refs` | `boolean` | `viewport`、`region`、`element` | 在圖上標出可互動元素的 ref，最多 80 個；分段合併時不標示 |
+| `wait_ms` | `integer` | 全部 | 截圖前等待的毫秒數，0 到 3000 |
+
+回傳的 `data` 重點欄位：
+
+- `images`：每張圖的尺寸、縮放比例與 `pageRect`（對應的內容座標）。多欄總覽另有 `columns`。
+- `truncated`、`nextStartY`：內容尚未截完時，以 `mode=scroll`、`start_y=nextStartY` 接續。
+- `containerRef`：擷取內部捲動容器時的 ref，此時座標以容器內容為準。
+- `labels`：`label_refs` 標出的 ref 與名稱。
+
+圖片的傳送方式依供應商而定：
+
+| 供應商 | 傳送方式 |
+| --- | --- |
+| Anthropic、OpenAI Responses API、Gemini 3 以上 | 放在工具結果內 |
+| Chat Completions 相容端點、Gemini 2.5、看不出版本的 Gemini 別名 | 工具結果只有文字，圖片以緊接在後的使用者訊息送出 |
+
+模型拒收圖片時，頁問會改用下一種方式重送；仍被拒收就移除圖片，並請模型改用文字工具。同一次任務累積超過 12 張工具截圖時，只保留最新 4 張。完整圖片不寫入對話紀錄，只有工具軌跡的縮圖會隨對話保存。
+
+已知限制：
+
+- 分頁必須在前景，且需要 `activeTab` 授權。從圖示或快速鍵開啟頁問時會自動取得；授權失效時（例如跨網站跳轉），模型會請使用者重新開啟頁問。
+- 瀏覽器限制每秒最多擷取兩次，長頁面約每個畫面 0.6 秒。
+- 合併時，固定在畫面上的元素最多出現一次；需要查看時請用 `viewport`。
+- 捲動會觸發頁面自己的捲動事件，例如延遲載入、無限捲動或已讀標記；還原捲動位置不會撤銷這些效果。
+- 無限捲動頁面以開始擷取時的高度為準；跨網域 iframe 只能截到看得見的部分。
+
+### 13. 已移除的舊工具
 
 以下工具目前已從內建工具集合中移除，若要達成相同行為，請改用 `run_js`：
 
