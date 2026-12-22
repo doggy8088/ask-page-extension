@@ -4013,31 +4013,10 @@ async function captureViewportScreenshot(signal = null) {
         // 給瀏覽器一點時間來隱藏對話框
         await awaitWithAskTaskCancellation(new Promise(resolve => setTimeout(resolve, 100)), signal);
 
-        // 使用 chrome.tabs API 捕獲當前標籤頁的截圖
-        const canvas = await awaitWithAskTaskCancellation(new Promise((resolve, reject) => {
-            console.log('[AskPage] Sending screenshot request to background script');
-            chrome.runtime.sendMessage({ action: 'capture-screenshot' }, (response) => {
-                console.log('[AskPage] Received response from background script:', response);
-
-                if (chrome.runtime.lastError) {
-                    console.error('[AskPage] Chrome runtime error:', chrome.runtime.lastError);
-                    reject(chrome.runtime.lastError);
-                    return;
-                }
-                if (response && response.success) {
-                    console.log('[AskPage] Screenshot capture successful');
-                    console.log('[AskPage] Screenshot data URL length:', response.dataUrl ? response.dataUrl.length : 0);
-                    console.log('[AskPage] Screenshot data URL prefix:', response.dataUrl ? response.dataUrl.substring(0, 50) + '...' : 'N/A');
-                    resolve(response.dataUrl);
-                } else {
-                    console.error('[AskPage] Screenshot capture failed, response:', response);
-                    reject(new Error(response?.error || 'Screenshot capture failed'));
-                }
-            });
-        }), signal);
+        const dataUrl = await requestViewportCapture(signal);
 
         console.log('[AskPage] Screenshot capture completed successfully');
-        return canvas;
+        return dataUrl;
     } catch (error) {
         if (isAskTaskCancellationError(error)) {
             throw error;
@@ -4055,6 +4034,20 @@ async function captureViewportScreenshot(signal = null) {
         }
         restoreAgentMini();
     }
+}
+
+// 請背景腳本擷取目前分頁的可視範圍。失敗時擲出帶有 code 的錯誤，由呼叫端決定如何告知使用者或模型。
+async function requestViewportCapture(signal = null) {
+    const response = await awaitWithAskTaskCancellation(
+        chrome.runtime.sendMessage({ action: 'capture-screenshot' }),
+        signal
+    );
+    if (!response?.success || !response.dataUrl) {
+        const error = new Error(response?.error || 'Screenshot capture failed');
+        error.code = response?.errorCode || 'capture-failed';
+        throw error;
+    }
+    return response.dataUrl;
 }
 
 function getVisibleElementRect(element) {

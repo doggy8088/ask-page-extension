@@ -53,6 +53,62 @@ async function pingConversationWriter(tabId, writerId) {
     }
 }
 
+// Chrome 限制 captureVisibleTab 每秒最多 2 次；所有截圖共用一條佇列並保留間隔，避免超過配額。
+const SCREENSHOT_CAPTURE_INTERVAL_MS = 550;
+let screenshotCaptureQueue = Promise.resolve();
+let lastScreenshotCaptureAt = 0;
+
+function createScreenshotError(code, message) {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+}
+
+// captureVisibleTab 截的是視窗目前作用中的分頁，不一定是發出請求的分頁。
+async function getCapturableTab(tabId) {
+    const tab = Number.isInteger(tabId) ? await chrome.tabs.get(tabId).catch(() => null) : null;
+    if (!tab?.active) {
+        throw createScreenshotError('tab-not-active', '這個分頁目前不在前景，無法截圖。');
+    }
+    return tab;
+}
+
+async function captureSenderTabNow(tabId) {
+    const waitMs = lastScreenshotCaptureAt + SCREENSHOT_CAPTURE_INTERVAL_MS - Date.now();
+    if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+
+    const { windowId } = await getCapturableTab(tabId);
+    lastScreenshotCaptureAt = Date.now();
+    let dataUrl;
+    try {
+        dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+    } catch (error) {
+        const message = error?.message || String(error);
+        throw createScreenshotError(
+            /activeTab|all_urls/i.test(message) ? 'permission-required' : 'capture-failed',
+            message
+        );
+    }
+
+    // 截圖期間使用者可能切換分頁；再次確認，避免把其他分頁的畫面交給模型。
+    const tabAfterCapture = await getCapturableTab(tabId);
+    if (tabAfterCapture.windowId !== windowId) {
+        throw createScreenshotError('tab-not-active', '截圖期間分頁被移到其他視窗。');
+    }
+    if (!dataUrl) {
+        throw createScreenshotError('capture-failed', '瀏覽器沒有回傳截圖。');
+    }
+    return dataUrl;
+}
+
+function captureSenderTab(tabId) {
+    const capture = screenshotCaptureQueue.then(() => captureSenderTabNow(tabId));
+    screenshotCaptureQueue = capture.catch(() => {});
+    return capture;
+}
+
 // 記錄開啟偏好設定時要直接切換到的頁籤，由 settings.js 讀取後清除
 async function rememberPendingOptionsTab(tabId) {
     if (!tabId || !OPTIONS_TAB_IDS.includes(tabId)) {
@@ -877,41 +933,15 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
     // 處理截圖請求
     if (request.action === 'capture-screenshot') {
-        console.log('[AskPage] ===== PROCESSING SCREENSHOT REQUEST =====');
-        console.log('[AskPage] Processing screenshot request');
-        console.log('[AskPage] Sender tab ID:', sender.tab?.id);
-        console.log('[AskPage] Sender tab URL:', sender.tab?.url);
-
-        // 捕獲當前活動標籤頁的截圖
-        console.log('[AskPage] Calling chrome.tabs.captureVisibleTab...');
-        chrome.tabs.captureVisibleTab(null, { format: 'png' }, (dataUrl) => {
-            if (chrome.runtime.lastError) {
-                console.error('[AskPage] ===== SCREENSHOT CAPTURE FAILED =====');
-                console.error('[AskPage] Screenshot capture failed:', chrome.runtime.lastError);
-                console.error('[AskPage] Error message:', chrome.runtime.lastError.message);
-                sendResponse({
-                    success: false,
-                    error: chrome.runtime.lastError.message
-                });
-            } else {
-                console.log('[AskPage] ===== SCREENSHOT CAPTURE SUCCESS =====');
-                console.log('[AskPage] Screenshot captured successfully');
-                console.log('[AskPage] Data URL length:', dataUrl ? dataUrl.length : 0);
-                console.log('[AskPage] Data URL type check:', dataUrl ? dataUrl.startsWith('data:image/png;base64,') : false);
-                console.log('[AskPage] Data URL preview:', dataUrl ? dataUrl.substring(0, 50) + '...' : 'N/A');
-
-                // 驗證 base64 數據
-                if (dataUrl && dataUrl.includes(',')) {
-                    const base64Part = dataUrl.split(',')[1];
-                    console.log('[AskPage] Base64 part length:', base64Part.length);
-                    console.log('[AskPage] Base64 validation:', /^[A-Za-z0-9+/]+=*$/.test(base64Part));
-                }
-
-                sendResponse({
-                    success: true,
-                    dataUrl: dataUrl
-                });
-            }
+        captureSenderTab(sender.tab?.id).then((dataUrl) => {
+            sendResponse({ success: true, dataUrl });
+        }).catch((error) => {
+            console.error('[AskPage] Screenshot capture failed:', error);
+            sendResponse({
+                success: false,
+                error: error?.message || String(error),
+                errorCode: error?.code || 'capture-failed'
+            });
         });
 
         // 返回 true 表示將異步發送響應
