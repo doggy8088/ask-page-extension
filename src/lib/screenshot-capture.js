@@ -85,6 +85,34 @@
         };
     }
 
+    function* walkElements(rootNode) {
+        for (const element of rootNode.querySelectorAll('*')) {
+            yield element;
+            if (element.shadowRoot) {
+                yield* walkElements(element.shadowRoot);
+            }
+        }
+    }
+
+    // SPA 常由內部容器捲動，文件本身只有一個視窗高；找出主要容器供模型改用 scroll。
+    function findMainScroller(isExtensionNode) {
+        const viewport = getViewport();
+        let best = null;
+        let bestArea = viewport.width * viewport.height * 0.3;
+        for (const element of walkElements(document)) {
+            if (isDocumentScroller(element) || isExtensionNode(element) || element.scrollHeight <= element.clientHeight + 50) {
+                continue;
+            }
+            const visible = getPlan().intersectRects(toRect(element.getBoundingClientRect()), viewport);
+            const area = visible ? visible.width * visible.height : 0;
+            if (area > bestArea && isScrollable(element)) {
+                best = element;
+                bestArea = area;
+            }
+        }
+        return best;
+    }
+
     // ---------- 暫時改寫樣式與還原 ----------
 
     function createPageState() {
@@ -134,6 +162,42 @@
                 }
             }
         };
+    }
+
+    // 固定與黏性元素會在每一段重複出現。sticky 改成一般定位後只出現在原本的位置；
+    // fixed 用 opacity 隱藏，不影響版面，也不會被子元素的 visibility 蓋過。
+    function suppressRepeatedElements(context, { scroller, keep, isFirst }) {
+        const { deps, pageState } = context;
+        const viewport = getViewport();
+        let hiddenCount = 0;
+        for (const element of walkElements(document)) {
+            const position = getComputedStyle(element).position;
+            if ((position !== 'fixed' && position !== 'sticky') || deps.isExtensionNode(element)) {
+                continue;
+            }
+            if (position === 'sticky') {
+                pageState.setStyle(element, 'position', 'relative');
+                ['top', 'right', 'bottom', 'left'].forEach((side) => pageState.setStyle(element, side, 'auto'));
+                continue;
+            }
+            const isRelated = [scroller, keep].some((target) => (
+                target && !isDocumentScroller(target) && (element.contains(target) || target.contains(element))
+            ));
+            if (isRelated) {
+                continue;
+            }
+            // 整頁擷取的第一段保留畫面上半部的固定元素（通常是頁首），讓它剛好出現一次。
+            const rect = element.getBoundingClientRect();
+            if (isFirst && !keep && rect.top + rect.height / 2 < viewport.height / 2) {
+                continue;
+            }
+            if (rect.width > 0 && rect.height > 0) {
+                hiddenCount++;
+            }
+            pageState.setStyle(element, 'transition-property', 'none');
+            pageState.setStyle(element, 'opacity', '0');
+        }
+        return hiddenCount;
     }
 
     // ---------- 等待 ----------
@@ -322,8 +386,100 @@
         };
     }
 
-    // element 與 selection 共用：捲到目標後截一張。
-    async function captureTarget(context, { anchor, getRect, padding }) {
+    // 由上往下捲動並逐段截圖。startY、endY 為 scroller 的內容座標；endY 為 null 時跟著內容長度變化。
+    async function captureByScrolling(context, { scroller, startY, endY = null, maxSegments, xRange = null, keep = null }) {
+        const { pageState, warnings } = context;
+        const segments = [];
+        let nextY = startY;
+        let hiddenCount = 0;
+        let width = 0;
+        let left = 0;
+        // 內容不能捲動時只會截一張，沒有重複的問題；此時整個版面可能就放在 fixed 容器內，不可隱藏。
+        const canRepeat = scroller.scrollHeight > scroller.clientHeight + 1;
+        const suppress = (isFirst) => {
+            if (canRepeat) {
+                hiddenCount = Math.max(hiddenCount, suppressRepeatedElements(context, { scroller, keep, isFirst }));
+            }
+        };
+        const getEnd = () => (endY === null ? scroller.scrollHeight : Math.min(endY, scroller.scrollHeight));
+
+        pageState.rememberScroll(scroller);
+        pageState.setStyle(scroller, 'scroll-snap-type', 'none');
+        while (nextY < getEnd() - 0.5 && segments.length < maxSegments) {
+            const isFirst = segments.length === 0;
+            suppress(isFirst);
+            let captured = null;
+            // 使用者可能在擷取期間自行捲動；截圖前後位置不同時重截一次。
+            for (let attempt = 0; attempt < 2 && !captured; attempt++) {
+                scrollToContentY(scroller, nextY);
+                await settle(context);
+                suppress(isFirst);
+                await context.wait(waitForFrames());
+                const before = measureScroller(scroller);
+                if (!before.visible) {
+                    throw new ScreenshotInputError('捲動容器目前不在可視範圍內，無法截圖。');
+                }
+                const visibleTop = before.visible.y - before.originY;
+                const visibleBottom = visibleTop + before.visible.height;
+                const top = Math.max(nextY, visibleTop);
+                const bottom = Math.min(getEnd(), visibleBottom);
+                if (bottom - top < 1 || top - nextY > 1) {
+                    break;
+                }
+                if (isFirst) {
+                    const from = xRange ? Math.max(xRange.x, before.visible.x - before.originX) : before.visible.x - before.originX;
+                    const to = Math.min(
+                        xRange ? xRange.x + xRange.width : Infinity,
+                        before.visible.x - before.originX + before.visible.width
+                    );
+                    left = from;
+                    width = to - from;
+                    if (width < 1) {
+                        break;
+                    }
+                }
+                const rect = { x: left + before.originX, y: top + before.originY, width, height: bottom - top };
+                const { canvas } = await captureRect(context, rect);
+                const after = measureScroller(scroller);
+                if (Math.abs(after.originY - before.originY) <= 1 && Math.abs(after.originX - before.originX) <= 1) {
+                    captured = { canvas, y: top - startY, height: bottom - top, bottom };
+                }
+            }
+            if (!captured) {
+                if (!segments.length) {
+                    throw new ScreenshotInputError('無法捲動到指定位置，可能是頁面限制捲動，或擷取期間有人捲動了頁面。');
+                }
+                warnings.push('擷取期間無法繼續往下捲動，只回傳已完成的部分。');
+                break;
+            }
+            segments.push(captured);
+            nextY = captured.bottom;
+        }
+        if (!segments.length) {
+            throw new ScreenshotInputError(`起始位置超出內容高度（${Math.round(getEnd())}）。`);
+        }
+        if (hiddenCount) {
+            warnings.push(`合併時已隱藏 ${hiddenCount} 個固定在畫面上的元素；需要查看時請用 mode=viewport。`);
+        }
+        return {
+            width,
+            height: nextY - startY,
+            segments,
+            origin: { x: left, y: startY },
+            contentHeight: scroller.scrollHeight,
+            reachedEnd: nextY >= getEnd() - 0.5
+        };
+    }
+
+    function scrollToContentY(scroller, y) {
+        // 容器可能只有一部分在視窗內，要讓目標位置對齊「看得到的」頂端。
+        const { visible, originY } = measureScroller(scroller);
+        const hiddenTop = visible ? visible.y - originY - scroller.scrollTop : 0;
+        scroller.scrollTo({ left: scroller.scrollLeft, top: Math.max(0, y - hiddenTop), behavior: 'instant' });
+    }
+
+    // element 與 selection 共用：放得進畫面就截一張，放不下才捲動合併。
+    async function captureTarget(context, { anchor, getRect, padding, detail }) {
         const { pageState, warnings } = context;
         const plan = getPlan();
         const expand = (rect) => ({
@@ -344,10 +500,17 @@
         }
 
         const rect = expand(getRect());
-        const { visible } = measureScroller(scroller);
+        const { visible, originX, originY } = measureScroller(scroller);
         const canScroll = isDocumentScroller(scroller) ? scroller.scrollHeight > scroller.clientHeight + 1 : true;
         if (!visible || (rect.height > visible.height + 1 && canScroll)) {
-            throw new ScreenshotInputError('目標超出一個畫面，目前無法擷取；請改為指定較小的元素。');
+            const startY = Math.max(0, rect.y - originY);
+            const endY = Math.min(scroller.scrollHeight, rect.y - originY + rect.height);
+            const wanted = detail === 'readable' ? Math.min(endY, startY + plan.getReadableMaxHeight(rect.width)) : endY;
+            const capture = await captureByScrolling(context, {
+                scroller, startY, endY: wanted, maxSegments: plan.LIMITS.fullPageMaxSegments,
+                xRange: { x: rect.x - originX, width: rect.width }, keep: anchor
+            });
+            return { ...capture, scroller, reachedEnd: capture.reachedEnd && wanted >= endY - 0.5 };
         }
 
         const clip = plan.intersectRects(rect, viewport);
@@ -374,7 +537,7 @@
     async function runMode(context, options) {
         const plan = getPlan();
         const documentScroller = getDocumentScroller();
-        const { mode } = options;
+        const { mode, detail } = options;
 
         if (mode === 'viewport' || mode === 'region') {
             const viewport = getViewport();
@@ -407,10 +570,47 @@
             if (width < 1 || height < 1) {
                 throw new ScreenshotInputError('目標目前不可見（尺寸為 0），無法截圖。');
             }
-            return await captureTarget(context, { anchor, getRect, padding: options.padding });
+            return await captureTarget(context, { anchor, getRect, padding: options.padding, detail });
         }
 
-        throw new ScreenshotInputError(`目前尚未支援 mode=${mode}。`);
+        let scroller = documentScroller;
+        if (mode === 'scroll' && (options.ref || options.selector)) {
+            const element = resolveElementTarget(context, options);
+            // ref 常指向容器內的內容，往上找到真正會捲動的那一層。
+            scroller = isDocumentScroller(element) ? documentScroller : (isScrollable(element) ? element : findScrollParent(element));
+            if (scroller !== element && !isDocumentScroller(element)) {
+                context.warnings.push('指定的元素本身不能捲動，已改用包含它的捲動容器。');
+            }
+            if (!isDocumentScroller(scroller)) {
+                context.pageState.rememberScroll(scroller);
+                scroller.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+            }
+        } else if (documentScroller.scrollHeight <= documentScroller.clientHeight + 4) {
+            const mainScroller = findMainScroller(context.deps.isExtensionNode);
+            if (mainScroller) {
+                context.warnings.push(`這個頁面由內部容器捲動，這次只截到目前畫面；請改用 mode=scroll、ref=${context.deps.registerRef(mainScroller)}、start_y=0。`);
+            }
+        }
+
+        const measured = measureScroller(scroller);
+        const width = measured.visible?.width || getViewport().width;
+        const startY = mode === 'full_page' ? 0 : (options.startY ?? scroller.scrollTop);
+        const readableEnd = detail === 'readable' ? startY + plan.getReadableMaxHeight(width) : Infinity;
+        // 整頁的高度在開始時就固定，不追逐無限捲動載入的內容。
+        const fullEnd = mode === 'full_page' ? scroller.scrollHeight : null;
+        const endY = Number.isFinite(readableEnd) ? Math.min(readableEnd, fullEnd ?? readableEnd) : fullEnd;
+        if (mode === 'full_page') {
+            context.pageState.rememberScroll(scroller);
+            scroller.scrollTo({ left: 0, top: scroller.scrollTop, behavior: 'instant' });
+        }
+        const capture = await captureByScrolling(context, {
+            scroller, startY, endY, maxSegments: mode === 'full_page' ? plan.LIMITS.fullPageMaxSegments : options.maxSegments
+        });
+        return {
+            ...capture,
+            scroller,
+            reachedEnd: startY + capture.height >= (fullEnd ?? scroller.scrollHeight) - 1
+        };
     }
 
     // 執行一次截圖。成功時回傳 { message, data, warnings, images, thumbnails }；

@@ -67,11 +67,11 @@ vm.runInContext([
 ].join('\n'), sandbox);
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-// ---------- 工具定義與參數驗證的列舉相容 ----------
+// ---------- 工具定義與參數驗證的列舉一致 ----------
 {
     const definition = section('                name: \'take_screenshot\',', '                name: \'run_js\',');
     const modes = /mode: \{\s*type: 'string',\s*enum: \[([^\]]+)\]/.exec(definition)[1].match(/\w+/g);
-    assert.ok(modes.length > 0 && modes.every((mode) => plan.MODES.includes(mode)));
+    assert.deepStrictEqual([...modes].sort(), [...plan.MODES].sort());
     assert.match(definition, /required: \['mode'\]/);
 }
 
