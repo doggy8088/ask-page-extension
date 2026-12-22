@@ -505,6 +505,7 @@
     "failure": { "message": "失敗" },
     "toolTraceArguments": { "message": "引数" },
     "toolTraceResult": { "message": "結果" },
+    "toolTraceScreenshotAlt": { "message": "ツールが撮影したスクリーンショット" },
     "toolTraceStopped": { "message": "中断しました" },
     "reasoningTraceLabel": { "message": "思考プロセス" },
     "usageDetails": { "message": "（$details$）", "placeholders": { "details": { "content": "$1" } } },

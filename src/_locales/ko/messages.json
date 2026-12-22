@@ -505,6 +505,7 @@
     "failure": { "message": "실패" },
     "toolTraceArguments": { "message": "인수" },
     "toolTraceResult": { "message": "결과" },
+    "toolTraceScreenshotAlt": { "message": "도구가 캡처한 스크린샷" },
     "toolTraceStopped": { "message": "중단됨" },
     "reasoningTraceLabel": { "message": "사고 과정" },
     "usageDetails": { "message": "($details$)", "placeholders": { "details": { "content": "$1" } } },

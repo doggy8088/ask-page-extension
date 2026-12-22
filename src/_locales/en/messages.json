@@ -505,6 +505,7 @@
     "failure": { "message": "failed" },
     "toolTraceArguments": { "message": "Arguments" },
     "toolTraceResult": { "message": "Result" },
+    "toolTraceScreenshotAlt": { "message": "Screenshot taken by the tool" },
     "toolTraceStopped": { "message": "Stopped" },
     "reasoningTraceLabel": { "message": "Thinking" },
     "usageDetails": { "message": " ($details$)", "placeholders": { "details": { "content": "$1" } } },

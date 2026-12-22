@@ -505,6 +505,7 @@
     "failure": { "message": "失敗" },
     "toolTraceArguments": { "message": "參數" },
     "toolTraceResult": { "message": "結果" },
+    "toolTraceScreenshotAlt": { "message": "工具擷取的畫面" },
     "toolTraceStopped": { "message": "已中止" },
     "reasoningTraceLabel": { "message": "思考過程" },
     "usageDetails": { "message": " ($details$)", "placeholders": { "details": { "content": "$1" } } },

@@ -2372,6 +2372,19 @@
   letter-spacing: 0.08em;
 }
 
+#gemini-qna-messages .gemini-msg-assistant .askpage-tool-trace-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#gemini-qna-messages .gemini-msg-assistant .askpage-tool-trace-image {
+  max-width: 100%;
+  max-height: 240px;
+  border: 1px solid rgba(93, 129, 170, 0.24);
+  border-radius: 8px;
+}
+
 /* 區段標籤已說明內容，程式碼區塊只保留浮在右上角的操作按鈕 */
 #gemini-qna-messages .gemini-msg-assistant .askpage-tool-trace-section .askpage-code-block {
   position: relative;
