@@ -268,7 +268,7 @@
 
     // 固定與黏性元素會在每一段重複出現。sticky 改成一般定位後只出現在原本的位置；
     // fixed 用 opacity 隱藏，不影響版面，也不會被子元素的 visibility 蓋過。
-    function suppressRepeatedElements(context, { scroller, keep, isFirst }) {
+    function suppressRepeatedElements(context, { scroller, keep, isFirst, startY }) {
         const { deps, pageState } = context;
         const viewport = getViewport();
         let hiddenCount = 0;
@@ -286,9 +286,13 @@
             if (holdsTarget || scrollsWithContent(element, scroller)) {
                 continue;
             }
-            // 整頁擷取的第一段保留畫面上半部的固定元素（通常是頁首），讓它剛好出現一次。
+            // 從頭擷取時，第一段保留畫面上半部的固定元素（通常是頁首），讓它剛好出現一次。
+            // 從中間接續，或固定元素不屬於擷取的容器時，它只會蓋住內容，因此隱藏。
+            const belongsToCapture = keep
+                ? keep.contains(element)
+                : startY < 1 && (isDocumentScroller(scroller) || scroller.contains(element));
             const rect = element.getBoundingClientRect();
-            if (isFirst && (!keep || keep.contains(element)) && rect.top + rect.height / 2 < viewport.height / 2) {
+            if (isFirst && belongsToCapture && rect.top + rect.height / 2 < viewport.height / 2) {
                 continue;
             }
             if (rect.width > 0 && rect.height > 0) {
@@ -571,7 +575,7 @@
         const canRepeat = scroller.scrollHeight > scroller.clientHeight + 1;
         const suppress = (isFirst) => {
             if (canRepeat) {
-                hiddenCount = Math.max(hiddenCount, suppressRepeatedElements(context, { scroller, keep, isFirst }));
+                hiddenCount = Math.max(hiddenCount, suppressRepeatedElements(context, { scroller, keep, isFirst, startY }));
             }
         };
         const getEnd = () => (endY === null ? scroller.scrollHeight : Math.min(endY, scroller.scrollHeight));
@@ -649,6 +653,16 @@
         const { visible, originY } = measureScroller(scroller);
         const hiddenTop = visible ? visible.y - originY - scroller.scrollTop : 0;
         scroller.scrollTo({ left: scroller.scrollLeft, top: Math.max(0, y - hiddenTop), behavior: 'instant' });
+        // 容器比畫面高時，捲到底仍看不到最後一段（或捲到頂仍看不到開頭），要再捲動外層。
+        for (let outer = findScrollParent(scroller); outer; outer = isDocumentScroller(outer) ? null : findScrollParent(outer)) {
+            const current = measureScroller(scroller);
+            const screenY = current.originY + y;
+            if (current.visible && screenY >= current.visible.y - 1 && screenY < current.visible.y + current.visible.height - 1) {
+                return;
+            }
+            const outerTop = isDocumentScroller(outer) ? 0 : getContentBox(outer).y;
+            outer.scrollBy({ top: screenY - outerTop, behavior: 'instant' });
+        }
     }
 
     // element 與 selection 共用：放得進畫面就截一張，放不下才捲動合併。
