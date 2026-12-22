@@ -108,6 +108,25 @@ assert.strictEqual(planOverview({ width: 1280, height: 720 }).columns.length, 1)
     assert.strictEqual(plan.findQuietRow(pixels, width, rows.length), 2);
 }
 
+// ---------- 上層容器的裁切 ----------
+{
+    const rect = { x: 100, y: 100, width: 600, height: 150 };
+    const pane = { position: 'relative', transformed: false, clipsX: true, clipsY: true, box: { x: 100, y: 50, width: 300, height: 300 } };
+    const clip = (position, ...ancestors) => plan.clipRectByAncestors(rect, position, ancestors);
+    const paneClip = { x: 100, y: 100, width: 300, height: 150 };
+
+    assert.deepStrictEqual(clip('static', pane), paneClip, '比容器寬的元素只保留容器內的部分');
+    assert.deepStrictEqual(clip('static', { ...pane, clipsY: false, box: { ...pane.box, height: 20 } }), paneClip, '只裁切橫向的容器不影響高度');
+    assert.deepStrictEqual(clip('static', { ...pane, clipsX: false, clipsY: false }), rect, '不裁切的上層不影響結果');
+    assert.deepStrictEqual(clip('fixed', pane), rect, 'fixed 元素不受容器裁切');
+    assert.deepStrictEqual(clip('fixed', { ...pane, transformed: true }), paneClip, '有 transform 的上層是 fixed 的包含區塊');
+    assert.deepStrictEqual(clip('absolute', { ...pane, position: 'static' }), rect, 'absolute 不受 static 上層裁切');
+    assert.deepStrictEqual(clip('absolute', pane), paneClip);
+    const fixedLayer = { position: 'fixed', transformed: false, clipsX: false, clipsY: false, box: rect };
+    assert.deepStrictEqual(clip('static', fixedLayer, pane), rect, 'fixed 圖層內的元素也不受外層容器裁切');
+    assert.strictEqual(clip('static', { ...pane, box: { x: 0, y: 0, width: 50, height: 50 } }), null, '完全被裁掉');
+}
+
 // ---------- 合併原圖 ----------
 {
     const strip = (width, height) => ({ x: 0, y: 0, width, height });

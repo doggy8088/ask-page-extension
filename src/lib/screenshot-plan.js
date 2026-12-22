@@ -147,6 +147,33 @@
     }
 
     // CSS px 矩形換算成截圖上的像素矩形。比例由截圖實際寬度推算，同時涵蓋 DPR 與瀏覽器縮放。
+    // 依 CSS 的裁切規則縮小矩形。position 為目標的定位方式；ancestors 由內而外，每項為
+    // { position, transformed, clipsX, clipsY, box }。absolute 與 fixed 不受非包含區塊的上層裁切。
+    // 完全被裁掉時回傳 null。
+    function clipRectByAncestors(rect, position, ancestors) {
+        let clipped = rect;
+        let current = position;
+        for (const ancestor of ancestors) {
+            const isContainingBlock = ancestor.transformed
+                || (current !== 'fixed' && (current !== 'absolute' || ancestor.position !== 'static'));
+            if (!isContainingBlock) {
+                continue;
+            }
+            current = ancestor.position;
+            const { box, clipsX, clipsY } = ancestor;
+            clipped = intersectRects(clipped, {
+                x: clipsX ? box.x : clipped.x,
+                width: clipsX ? box.width : clipped.width,
+                y: clipsY ? box.y : clipped.y,
+                height: clipsY ? box.height : clipped.height
+            });
+            if (!clipped) {
+                return null;
+            }
+        }
+        return clipped;
+    }
+
     function toBitmapRect(rect, scale, bitmap) {
         const x = Math.max(0, Math.round(rect.x * scale));
         const y = Math.max(0, Math.round(rect.y * scale));
@@ -346,6 +373,7 @@
         LIMITS,
         normalizeScreenshotArgs,
         intersectRects,
+        clipRectByAncestors,
         toBitmapRect,
         planOriginalPieces,
         getReadableMaxHeight,

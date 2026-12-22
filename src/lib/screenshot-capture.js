@@ -72,6 +72,31 @@
         return getDocumentScroller();
     }
 
+    // 目標在畫面上實際看得到的矩形：排除被上層 overflow 裁掉的部分，否則會截到容器外的其他內容。
+    // includeSelf 用於選取範圍：anchor 是選取內容的共同上層，它本身也可能裁切內容。
+    function clipToAncestors(anchor, rect, { stopAt = null, includeSelf = false } = {}) {
+        const ancestors = [];
+        for (let current = includeSelf ? anchor : getParent(anchor); current && current !== stopAt; current = getParent(current)) {
+            if (isDocumentScroller(current)) {
+                break;
+            }
+            const style = getComputedStyle(current);
+            const canClip = !/^(inline|contents)$/.test(style.display);
+            const bounds = current.getBoundingClientRect();
+            ancestors.push({
+                position: style.position,
+                transformed: style.transform !== 'none',
+                clipsX: canClip && style.overflowX !== 'visible',
+                clipsY: canClip && style.overflowY !== 'visible',
+                box: {
+                    x: bounds.left + current.clientLeft, y: bounds.top + current.clientTop,
+                    width: current.clientWidth, height: current.clientHeight
+                }
+            });
+        }
+        return getPlan().clipRectByAncestors(rect, includeSelf ? 'static' : getComputedStyle(anchor).position, ancestors);
+    }
+
     // 捲動容器內容區在可視範圍中的位置，以及內容座標與畫面座標的對應。
     function measureScroller(scroller) {
         const viewport = getViewport();
@@ -556,7 +581,7 @@
     }
 
     // element 與 selection 共用：放得進畫面就截一張，放不下才捲動合併。
-    async function captureTarget(context, { anchor, getRect, padding, labelRefs = false, detail }) {
+    async function captureTarget(context, { anchor, getRect, isRange = false, padding, labelRefs = false, detail }) {
         const { pageState, warnings } = context;
         const plan = getPlan();
         const expand = (rect) => ({
@@ -576,7 +601,16 @@
             await settle(context);
         }
 
-        const rect = expand(getRect());
+        const fullRect = expand(getRect());
+        const rect = clipToAncestors(anchor, fullRect, { stopAt: scroller, includeSelf: isRange });
+        if (!rect) {
+            throw new ScreenshotInputError('目標被外層容器裁切，目前看不到，無法截圖。');
+        }
+        const warnIfClipped = ({ width, height }) => {
+            if (height < fullRect.height - 1 - padding * 2 || width < fullRect.width - 1 - padding * 2) {
+                warnings.push('目標有一部分被外層容器裁切或在可視範圍外，只截到看得見的部分。');
+            }
+        };
         const { visible, originX, originY } = measureScroller(scroller);
         const canScroll = isDocumentScroller(scroller) ? scroller.scrollHeight > scroller.clientHeight + 1 : true;
         if (!visible || (rect.height > visible.height + 1 && canScroll)) {
@@ -590,16 +624,16 @@
                 scroller, startY, endY: wanted, maxSegments: plan.LIMITS.fullPageMaxSegments,
                 xRange: { x: rect.x - originX, width: rect.width }, keep: anchor
             });
+            warnIfClipped({ width: capture.width, height: rect.height });
             return { ...capture, scroller, reachedEnd: capture.reachedEnd && wanted >= endY - 0.5 };
         }
 
-        const clip = plan.intersectRects(rect, viewport);
+        const shown = clipToAncestors(anchor, fullRect, { includeSelf: isRange });
+        const clip = shown && plan.intersectRects(shown, viewport);
         if (!clip) {
             throw new ScreenshotInputError('目標無法捲動到可視範圍內，可能被隱藏或固定在畫面外。');
         }
-        if (clip.height < rect.height - 1 - padding * 2 || clip.width < rect.width - 1 - padding * 2) {
-            warnings.push('目標有一部分在可視範圍外，只截到看得見的部分。');
-        }
+        warnIfClipped(clip);
         const documentScroller = getDocumentScroller();
         const origin = { x: clip.x + documentScroller.scrollLeft, y: clip.y + documentScroller.scrollTop };
         const capture = await captureOnScreen(context, clip, { labelRefs, maxScale: Infinity });
@@ -650,7 +684,7 @@
             if (width < 1 || height < 1) {
                 throw new ScreenshotInputError('目標目前不可見（尺寸為 0），無法截圖。');
             }
-            return await captureTarget(context, { anchor, getRect, padding: options.padding, labelRefs: options.labelRefs, detail });
+            return await captureTarget(context, { anchor, getRect, isRange: Boolean(range), padding: options.padding, labelRefs: options.labelRefs, detail });
         }
 
         let scroller = documentScroller;
