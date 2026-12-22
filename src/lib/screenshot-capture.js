@@ -72,6 +72,27 @@
         return getDocumentScroller();
     }
 
+    // 這些屬性會讓元素成為 fixed 子孫的包含區塊，fixed 子孫因此跟著它移動，而不是固定在畫面上。
+    function isFixedContainingBlock(style) {
+        return [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter, style.backdropFilter]
+            .some((value) => value && value !== 'none')
+            || /paint|layout|strict|content/.test(style.contain || '')
+            || /transform|translate|scale|rotate|perspective|filter/.test(style.willChange || '');
+    }
+
+    // fixed 元素是否跟著 scroller 的內容捲動。
+    function scrollsWithContent(element, scroller) {
+        for (let current = getParent(element); current; current = getParent(current)) {
+            if (isFixedContainingBlock(getComputedStyle(current))) {
+                return isDocumentScroller(scroller) ? !isDocumentScroller(current) : scroller.contains(current);
+            }
+            if (current === scroller) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     // 目標在畫面上實際看得到的矩形：排除被上層 overflow 裁掉的部分，否則會截到容器外的其他內容。
     // includeSelf 用於選取範圍：anchor 是選取內容的共同上層，它本身也可能裁切內容。
     function clipToAncestors(anchor, rect, { stopAt = null, includeSelf = false } = {}) {
@@ -85,7 +106,7 @@
             const bounds = current.getBoundingClientRect();
             ancestors.push({
                 position: style.position,
-                transformed: style.transform !== 'none',
+                transformed: isFixedContainingBlock(style),
                 clipsX: canClip && style.overflowX !== 'visible',
                 clipsY: canClip && style.overflowY !== 'visible',
                 box: {
@@ -110,8 +131,10 @@
             width: scroller.clientWidth,
             height: scroller.clientHeight
         };
+        // 容器本身也可能被外層裁切；每一段只能前進看得到的高度，否則會漏掉內容。
+        const shown = clipToAncestors(scroller, content);
         return {
-            visible: getPlan().intersectRects(content, viewport),
+            visible: shown && getPlan().intersectRects(shown, viewport),
             originX: content.x - scroller.scrollLeft,
             originY: content.y - scroller.scrollTop
         };
@@ -212,15 +235,13 @@
                 ['top', 'right', 'bottom', 'left'].forEach((side) => pageState.setStyle(element, side, 'auto'));
                 continue;
             }
-            const isRelated = [scroller, keep].some((target) => (
-                target && !isDocumentScroller(target) && (element.contains(target) || target.contains(element))
-            ));
-            if (isRelated) {
+            const holdsTarget = [scroller, keep].some((target) => target && !isDocumentScroller(target) && element.contains(target));
+            if (holdsTarget || scrollsWithContent(element, scroller)) {
                 continue;
             }
             // 整頁擷取的第一段保留畫面上半部的固定元素（通常是頁首），讓它剛好出現一次。
             const rect = element.getBoundingClientRect();
-            if (isFirst && !keep && rect.top + rect.height / 2 < viewport.height / 2) {
+            if (isFirst && (!keep || keep.contains(element)) && rect.top + rect.height / 2 < viewport.height / 2) {
                 continue;
             }
             if (rect.width > 0 && rect.height > 0) {

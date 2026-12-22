@@ -511,7 +511,7 @@
     "toolTraceArguments": { "message": "Arguments" },
     "toolTraceResult": { "message": "Result" },
     "toolTraceScreenshotAlt": { "message": "Screenshot taken by the tool" },
-    "openToolScreenshot": { "message": "Double-click to open the full image in a new tab" },
+    "openToolScreenshot": { "message": "Double-click or press Enter to open the full image in a new tab" },
     "toolScreenshotThumbnailOnly": { "message": "The full image is no longer in memory. This is the thumbnail." },
     "toolTraceStopped": { "message": "Stopped" },
     "reasoningTraceLabel": { "message": "Thinking" },

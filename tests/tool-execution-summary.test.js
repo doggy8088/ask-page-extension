@@ -127,7 +127,7 @@ assert.ok(!('toolSummary' in history[1]), '沒有工具執行時不要保存空�
 
 // 4. 兩個會丟棄工具軌跡的迴圈要累積結果並回傳摘要；Gemini 仍以 steps 保存。
 assert.strictEqual(
-    (contentScript.match(/executedToolResults\.push\(\.\.\.toolResults\);/g) || []).length,
+    (contentScript.match(/executedToolResults\.push\(\.\.\.toolResults\.map\(toToolSummaryEntry\)\);/g) || []).length,
     2,
     'OpenAI 風格與 Anthropic 迴圈都要累積工具結果'
 );

@@ -511,7 +511,7 @@
     "toolTraceArguments": { "message": "인수" },
     "toolTraceResult": { "message": "결과" },
     "toolTraceScreenshotAlt": { "message": "도구가 캡처한 스크린샷" },
-    "openToolScreenshot": { "message": "두 번 클릭하면 새 탭에서 원본 이미지를 엽니다" },
+    "openToolScreenshot": { "message": "두 번 클릭하거나 Enter를 누르면 새 탭에서 원본 이미지를 엽니다" },
     "toolScreenshotThumbnailOnly": { "message": "원본 이미지가 메모리에 없어 썸네일을 표시합니다" },
     "toolTraceStopped": { "message": "중단됨" },
     "reasoningTraceLabel": { "message": "사고 과정" },

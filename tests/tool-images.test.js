@@ -158,6 +158,7 @@ function createSandbox() {
     };
     vm.createContext(sandbox);
     vm.runInContext([
+        section('function toToolSummaryEntry(', 'function buildToolExecutionSummary('),
         section('    function toResponsesMessageContent(', '    function getResponsesApiOutputText('),
         section('    async function runOpenAIStyleToolLoop(', '    async function runGeminiToolLoop('),
         section('    async function runGeminiToolLoop(', '    async function askGemini('),

@@ -511,7 +511,7 @@
     "toolTraceArguments": { "message": "参数" },
     "toolTraceResult": { "message": "结果" },
     "toolTraceScreenshotAlt": { "message": "工具截取的画面" },
-    "openToolScreenshot": { "message": "双击在新标签页打开原图" },
+    "openToolScreenshot": { "message": "双击或按 Enter 在新标签页打开原图" },
     "toolScreenshotThumbnailOnly": { "message": "原图已不在内存中，此处显示的是缩略图" },
     "toolTraceStopped": { "message": "已中止" },
     "reasoningTraceLabel": { "message": "思考过程" },

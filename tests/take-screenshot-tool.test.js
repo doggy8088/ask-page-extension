@@ -88,18 +88,18 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     };
     vm.createContext(traceSandbox);
     vm.runInContext(`${section('    function rememberToolTraceScreenshots(', '    function buildToolTraceMessage(')}
-        Object.assign(globalThis, { rememberToolTraceScreenshots, handleToolTraceImageDoubleClick });`, traceSandbox);
-    const { rememberToolTraceScreenshots, handleToolTraceImageDoubleClick } = traceSandbox;
+        Object.assign(globalThis, { rememberToolTraceScreenshots, handleToolTraceImageOpen });`, traceSandbox);
+    const { rememberToolTraceScreenshots, handleToolTraceImageOpen } = traceSandbox;
     const shot = (size, images = ['A']) => ({ images, original: { strips: [{ blob: { size } }] } });
 
-    const doubleClick = (traceId, tagName = 'IMG') => {
+    const doubleClick = (traceId, tagName = 'IMG', event = { type: 'dblclick' }) => {
         const image = {
             tagName,
             closest: (selector) => (selector === '.askpage-tool-trace-image' ? image : { getAttribute: () => traceId }),
             getAttribute: () => 'THUMB',
             toDataURL: () => 'CANVAS_THUMB'
         };
-        handleToolTraceImageDoubleClick({ target: image, preventDefault() {}, stopPropagation() {} });
+        handleToolTraceImageOpen({ ...event, target: image, preventDefault() {}, stopPropagation() {} });
         return opened.pop();
     };
 
@@ -117,6 +117,13 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
         assert.deepStrictEqual([dataUrl, options.note, options.views], [expected, 'toolScreenshotThumbnailOnly', undefined], '圖片不在時改開縮圖並說明');
     }
 
+    for (const event of [{ type: 'keydown', key: 'Enter' }, { type: 'keydown', key: ' ' }, { type: 'click', detail: 0 }]) {
+        assert.ok(doubleClick('t1', 'CANVAS', event), '鍵盤與輔助技術也能開啟');
+    }
+    for (const event of [{ type: 'keydown', key: 'a' }, { type: 'keydown', key: 'Enter', repeat: true }, { type: 'click', detail: 1 }]) {
+        assert.strictEqual(doubleClick('t1', 'IMG', event), undefined, '其他按鍵與滑鼠單擊不開啟');
+    }
+
     rememberToolTraceScreenshots('t3', shot(50));
     assert.deepStrictEqual([...stored.keys()], ['t1', 't3'], '總容量未超過上限時全部保留');
     rememberToolTraceScreenshots('t4', shot(30));
@@ -124,9 +131,42 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     rememberToolTraceScreenshots('t5', shot(500));
     assert.deepStrictEqual([...stored.keys()], ['t5'], '最新的一次一定保留');
 
-    handleToolTraceImageDoubleClick({ target: { closest: () => null }, preventDefault: assert.fail });
+    handleToolTraceImageOpen({ target: { closest: () => null }, preventDefault: assert.fail });
     assert.strictEqual(opened.length, 0, '按兩下其他內容時不處理');
     assert.match(section('function resetConversationState() {', '\n}'), /toolTraceScreenshots\.clear\(\)/, '清除對話時一併移除圖片');
+}
+
+// ---------- selector 選取目標 ----------
+{
+    const targetSandbox = {
+        document: { querySelectorAll: () => targetSandbox.matches },
+        isAgentExtensionNode: (element) => element.extension === true,
+        isElementVisible: (element) => element.visible === true,
+        truncateToolText: (text) => text
+    };
+    vm.createContext(targetSandbox);
+    vm.runInContext(`${section('    function resolveScreenshotTarget(', '    // 回傳 { result, images')}
+        this.resolveScreenshotTarget = resolveScreenshotTarget;`, targetSandbox);
+    const resolve = (matches) => {
+        targetSandbox.matches = matches;
+        return targetSandbox.resolveScreenshotTarget({ selector: '.x' });
+    };
+    const hidden = { visible: false };
+    const visible = { visible: true };
+    const extension = { visible: true, extension: true };
+    assert.strictEqual(resolve([extension, hidden, visible]).element, visible, '略過頁問介面與隱藏的重複元素');
+    assert.strictEqual(resolve([hidden]).element, hidden, '全部隱藏時交由截圖流程回報尺寸為 0');
+    assert.match(resolve([extension]).error, /找不到/);
+}
+
+// ---------- 摘要用的工具結果不保留圖片 ----------
+{
+    const entrySandbox = {};
+    vm.createContext(entrySandbox);
+    vm.runInContext(`${section('function toToolSummaryEntry(', 'function buildToolExecutionSummary(')}
+        this.toToolSummaryEntry = toToolSummaryEntry;`, entrySandbox);
+    const entry = entrySandbox.toToolSummaryEntry({ id: '1', name: 'take_screenshot', result: { success: true }, images: ['I'], thumbnails: ['T'], original: {} });
+    assert.deepStrictEqual(plain(entry), { name: 'take_screenshot', result: { success: true } });
 }
 
 (async () => {

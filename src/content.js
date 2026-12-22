@@ -7650,6 +7650,11 @@ const TOOL_SUMMARY_MESSAGE_MAX_CHARS = 200;
 // 工具結果只存在單輪請求內；回合結束時留下一段摘要，下一輪才不會完全失去
 // 「上一輪做了什麼」。只記工具名稱、成敗與結果訊息，不記 tool_call id 或頁面 ref，
 // 避免重播失效的參照。
+// 整個任務期間都會保留，因此只留產生摘要需要的欄位；截圖不可跟著留在記憶體。
+function toToolSummaryEntry({ name, result, skippedBySteer }) {
+    return { name, result, skippedBySteer };
+}
+
 function buildToolExecutionSummary(toolResults = []) {
     const entries = (Array.isArray(toolResults) ? toolResults : [])
         .filter((entry) => entry && entry.name && entry.name !== 'update_todo' && entry.skippedBySteer !== true)
@@ -9945,7 +9950,9 @@ async function createDialog() {
     messagesEl.addEventListener('touchmove', handleMessagesUserScrollIntent, { passive: true });
     messagesEl.addEventListener('keydown', handleMessagesScrollKey, true);
     messagesEl.addEventListener('scroll', handleMessagesScroll, { passive: true });
-    messagesEl.addEventListener('dblclick', handleToolTraceImageDoubleClick);
+    ['dblclick', 'click', 'keydown'].forEach((eventType) => {
+        messagesEl.addEventListener(eventType, handleToolTraceImageOpen);
+    });
 
     // 阻止 wheel 與 touchmove 事件冒泡到宿主頁面，避免觸發背景頁面的滾動 (特別是具有自訂滾動/滾動攔截的頁面)
     overlay.addEventListener('wheel', (event) => {
@@ -13950,7 +13957,12 @@ async function createDialog() {
     function enhanceTraceImages(container) {
         container.querySelectorAll?.('img.askpage-tool-trace-image').forEach((image) => {
             image.title = getLocalizedText('openToolScreenshot');
-            setImageDataUrlSource(image, image.getAttribute('src'));
+            const makeFocusable = (element) => {
+                element.tabIndex = 0;
+                element.setAttribute('role', 'button');
+            };
+            makeFocusable(image);
+            setImageDataUrlSource(image, image.getAttribute('src'), { onCanvas: makeFocusable });
         });
     }
 
@@ -13970,11 +13982,14 @@ async function createDialog() {
         }
     }
 
-    // 工具列會重新渲染，也可能由對話紀錄還原，因此監聽掛在訊息區，點擊時才依 traceId 找圖片。
+    // 按兩下、Enter、空白鍵，或輔助技術觸發的 click（detail 為 0）都會開啟。
+    // 工具列會重新渲染，也可能由對話紀錄還原，因此監聽掛在訊息區，觸發時才依 traceId 找圖片。
     // 圖片已不在記憶體時（例如重新整理頁面後）改開縮圖，並在預覽頁說明。
-    function handleToolTraceImageDoubleClick(event) {
+    function handleToolTraceImageOpen(event) {
         const image = event.target?.closest?.('.askpage-tool-trace-image');
-        if (!image) {
+        const isIgnored = (event.type === 'click' && event.detail !== 0)
+            || (event.type === 'keydown' && (event.repeat || (event.key !== 'Enter' && event.key !== ' ')));
+        if (!image || isIgnored) {
             return;
         }
         event.preventDefault();
@@ -17197,11 +17212,13 @@ async function createDialog() {
         }
         let element = null;
         try {
-            element = document.querySelector(selector);
+            // 響應式頁面常有隱藏的重複元素，優先選擇有顯示的；畫面外的元素之後會捲動過去。
+            const matches = Array.from(document.querySelectorAll(selector)).filter((match) => !isAgentExtensionNode(match));
+            element = matches.find(isElementVisible) || matches[0];
         } catch (error) {
             return { error: `selector 格式不正確：${truncateToolText(selector, 80)}` };
         }
-        return element && !isAgentExtensionNode(element)
+        return element
             ? { element }
             : { error: `找不到符合 selector 的元素：${truncateToolText(selector, 80)}。請先用 find 取得 ref。` };
     }
@@ -19345,7 +19362,7 @@ async function createDialog() {
                 });
             });
             globalThis.AskPageToolImages?.attachToolImages('openai', messages, toolResults, toolContext?.toolImages?.delivery);
-            executedToolResults.push(...toolResults);
+            executedToolResults.push(...toolResults.map(toToolSummaryEntry));
 
             if (task?.steerBuffer?.hasPending()) {
                 const drainedSteer = drainSteerPayloadForTask(task, {
@@ -21379,7 +21396,7 @@ async function createDialog() {
                 provider: providerLabel
             })));
 
-            executedToolResults.push(...toolResults);
+            executedToolResults.push(...toolResults.map(toToolSummaryEntry));
             const userTurnContentBlocks = toolResults.map((toolResult) => buildAnthropicToolResultBlock(toolResult));
             globalThis.AskPageToolImages?.attachToolImages('anthropic', userTurnContentBlocks, toolResults, toolContext?.toolImages?.delivery);
             if (task?.steerBuffer?.hasPending()) {
