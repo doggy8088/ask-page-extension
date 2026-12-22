@@ -4073,20 +4073,17 @@ function hideAgentMiniForScreenshot() {
 }
 
 // take_screenshot 用：一次隱藏所有頁問介面，整段擷取期間只隱藏與還原一次，避免畫面反覆閃爍。
+// 對話框以 clip-path 隱藏：不會被截到，也不攔截頁面的點擊判定，但保留輸入框的焦點與訊息區的捲動位置。
+// 改用 display 或 visibility 會讓使用者正在輸入的文字跑到網頁上。
 function hideAskPageUiForCapture() {
     const overlay = getActiveDialogOverlay();
-    const previousDisplay = overlay?.style.display;
-    if (overlay) {
-        overlay.style.display = 'none';
-    }
+    overlay?.style.setProperty('clip-path', 'inset(100%)', 'important');
     globalThis.AskPageAgentCursor?.clear();
     const restoreAgentMini = hideAgentMiniForScreenshot();
     const glow = document.getElementById(AGENT_GLOW_OVERLAY_ID);
     glow?.style.setProperty('visibility', 'hidden', 'important');
     return () => {
-        if (overlay) {
-            overlay.style.display = previousDisplay;
-        }
+        overlay?.style.removeProperty('clip-path');
         restoreAgentMini();
         glow?.style.removeProperty('visibility');
     };

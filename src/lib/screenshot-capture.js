@@ -30,8 +30,22 @@
         return document.scrollingElement || document.documentElement;
     }
 
+    // html 也設定了 overflow 時，body 的 overflow 不會套用到視窗，body 會自己捲動。
+    function isBodyScroller() {
+        const { body, documentElement } = document;
+        return Boolean(body) && getDocumentScroller() !== body && isScrollable(body)
+            && getComputedStyle(documentElement).overflowY !== 'visible';
+    }
+
     function isDocumentScroller(element) {
-        return element === getDocumentScroller() || element === document.documentElement || element === document.body;
+        return element === getDocumentScroller() || element === document.documentElement
+            || (element === document.body && !isBodyScroller());
+    }
+
+    // 沒有指定容器時要捲動的對象。
+    function getPageScroller() {
+        const scroller = getDocumentScroller();
+        return scroller.scrollHeight <= scroller.clientHeight + 1 && isBodyScroller() ? document.body : scroller;
     }
 
     function getViewport() {
@@ -60,13 +74,19 @@
         return element.parentElement || element.getRootNode?.().host || null;
     }
 
+    // 固定在畫面上、不隨任何內容捲動的元素。
+    function isPinned(element) {
+        return getComputedStyle(element).position === 'fixed' && !scrollsWithContent(element, getDocumentScroller());
+    }
+
+    // 找出捲動後會帶動 element 的容器；element 固定在畫面上時回傳 null。
     function findScrollParent(element) {
-        for (let current = getParent(element); current; current = getParent(current)) {
-            if (isDocumentScroller(current)) {
-                break;
-            }
-            if (isScrollable(current)) {
+        for (let current = element; current && !isDocumentScroller(current); current = getParent(current)) {
+            if (current !== element && isScrollable(current)) {
                 return current;
+            }
+            if (isPinned(current)) {
+                return null;
             }
         }
         return getDocumentScroller();
@@ -639,7 +659,8 @@
             x: rect.x - padding, y: rect.y - padding, width: rect.width + padding * 2, height: rect.height + padding * 2
         });
         // 選取範圍的共同上層可能就是捲動容器本身。
-        const scroller = isRange && !isDocumentScroller(anchor) && isScrollable(anchor) ? anchor : findScrollParent(anchor);
+        const scrollParent = isRange && !isDocumentScroller(anchor) && isScrollable(anchor) ? anchor : findScrollParent(anchor);
+        const scroller = scrollParent || getDocumentScroller();
         pageState.rememberScroll(anchor);
         const viewport = getViewport();
         const isFullyVisible = () => {
@@ -668,7 +689,7 @@
             }
         };
         const { visible, originX, originY } = measureScroller(scroller);
-        const canScroll = isDocumentScroller(scroller) ? scroller.scrollHeight > scroller.clientHeight + 1 : true;
+        const canScroll = Boolean(scrollParent) && (isDocumentScroller(scroller) ? scroller.scrollHeight > scroller.clientHeight + 1 : true);
         if (!visible || (rect.height > visible.height + 1 && canScroll)) {
             if (labelRefs) {
                 warnings.push('目標超出一個畫面，合併擷取時不標示 ref；需要標籤請改用 mode=viewport 或 region。');
@@ -743,11 +764,11 @@
             return await captureTarget(context, { anchor, getRect, isRange: Boolean(range), padding: options.padding, labelRefs: options.labelRefs, detail });
         }
 
-        let scroller = documentScroller;
+        let scroller = getPageScroller();
         if (mode === 'scroll' && (options.ref || options.selector)) {
             const element = resolveElementTarget(context, options);
             // ref 常指向容器內的內容，往上找到真正會捲動的那一層。
-            scroller = isDocumentScroller(element) ? documentScroller : (isScrollable(element) ? element : findScrollParent(element));
+            scroller = isDocumentScroller(element) ? getPageScroller() : (isScrollable(element) ? element : findScrollParent(element) || getPageScroller());
             if (scroller !== element && !isDocumentScroller(element)) {
                 context.warnings.push('指定的元素本身不能捲動，已改用包含它的捲動容器。');
             }
@@ -755,7 +776,7 @@
                 context.pageState.rememberScroll(scroller);
                 scroller.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
             }
-        } else if (documentScroller.scrollHeight <= documentScroller.clientHeight + 4) {
+        } else if (scroller.scrollHeight <= scroller.clientHeight + 4) {
             const mainScroller = findMainScroller(context.deps.isExtensionNode);
             if (mainScroller) {
                 context.warnings.push(`這個頁面由內部容器捲動，這次只截到目前畫面；請改用 mode=scroll、ref=${context.deps.registerRef(mainScroller)}、start_y=0。`);
