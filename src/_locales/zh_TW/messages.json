@@ -506,6 +506,8 @@
     "toolTraceArguments": { "message": "參數" },
     "toolTraceResult": { "message": "結果" },
     "toolTraceScreenshotAlt": { "message": "工具擷取的畫面" },
+    "openToolScreenshot": { "message": "按兩下在新頁籤開啟原圖" },
+    "toolScreenshotThumbnailOnly": { "message": "原圖已不在記憶體中，這裡顯示的是縮圖" },
     "toolTraceStopped": { "message": "已中止" },
     "reasoningTraceLabel": { "message": "思考過程" },
     "usageDetails": { "message": " ($details$)", "placeholders": { "details": { "content": "$1" } } },

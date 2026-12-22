@@ -506,6 +506,8 @@
     "toolTraceArguments": { "message": "引数" },
     "toolTraceResult": { "message": "結果" },
     "toolTraceScreenshotAlt": { "message": "ツールが撮影したスクリーンショット" },
+    "openToolScreenshot": { "message": "ダブルクリックで元の画像を新しいタブに表示" },
+    "toolScreenshotThumbnailOnly": { "message": "元の画像はメモリに残っていないため、サムネイルを表示しています" },
     "toolTraceStopped": { "message": "中断しました" },
     "reasoningTraceLabel": { "message": "思考プロセス" },
     "usageDetails": { "message": "（$details$）", "placeholders": { "details": { "content": "$1" } } },

@@ -2383,6 +2383,7 @@
   max-height: 240px;
   border: 1px solid rgba(93, 129, 170, 0.24);
   border-radius: 8px;
+  cursor: zoom-in;
 }
 
 /* 區段標籤已說明內容，程式碼區塊只保留浮在右上角的操作按鈕 */

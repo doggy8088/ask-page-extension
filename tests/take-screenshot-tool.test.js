@@ -75,6 +75,53 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
     assert.match(definition, /required: \['mode'\]/);
 }
 
+// ---------- 按兩下縮圖開啟原圖 ----------
+{
+    const originals = new Map();
+    const opened = [];
+    const traceSandbox = {
+        toolTraceOriginalImages: originals,
+        TOOL_TRACE_ORIGINAL_IMAGES_MAX: 3,
+        getLocalizedText: (key) => key,
+        openImagePreviewWindow: (dataUrl, options) => opened.push([dataUrl, options.note, options.actualSize])
+    };
+    vm.createContext(traceSandbox);
+    vm.runInContext(`${section('    function rememberToolTraceImages(', '    function buildToolTraceMessage(')}
+        Object.assign(globalThis, { rememberToolTraceImages, handleToolTraceImageDoubleClick });`, traceSandbox);
+    const { rememberToolTraceImages, handleToolTraceImageDoubleClick } = traceSandbox;
+
+    const doubleClick = (traceId, index, tagName = 'IMG') => {
+        const image = {
+            tagName,
+            closest: (selector) => (selector === '.askpage-tool-trace-image' ? image : { getAttribute: () => traceId }),
+            getAttribute: () => 'THUMB',
+            toDataURL: () => 'CANVAS_THUMB'
+        };
+        const children = ['first', 'second'];
+        children[index] = image;
+        image.parentElement = { children };
+        handleToolTraceImageDoubleClick({ target: image, preventDefault() {}, stopPropagation() {} });
+        return opened.pop();
+    };
+
+    rememberToolTraceImages('t1', ['A1', 'A2']);
+    rememberToolTraceImages('t2', undefined);
+    assert.deepStrictEqual([...originals.keys()], ['t1'], '沒有圖片的工具結果不佔用名額');
+    assert.deepStrictEqual(doubleClick('t1', 1), ['A2', '', true], '開啟對應順序的原圖');
+    assert.deepStrictEqual(doubleClick('t1', 0, 'CANVAS'), ['A1', '', true]);
+    assert.deepStrictEqual(doubleClick('gone', 0), ['THUMB', 'toolScreenshotThumbnailOnly', true], '原圖不在時改開縮圖並說明');
+    assert.deepStrictEqual(doubleClick('gone', 0, 'CANVAS'), ['CANVAS_THUMB', 'toolScreenshotThumbnailOnly', true]);
+
+    rememberToolTraceImages('t3', ['C']);
+    assert.deepStrictEqual([...originals.keys()], ['t1', 't3'], '總張數未超過上限時全部保留');
+    rememberToolTraceImages('t4', ['D']);
+    assert.deepStrictEqual([...originals.keys()], ['t3', 't4'], '總張數超過上限時移除最舊的');
+
+    handleToolTraceImageDoubleClick({ target: { closest: () => null }, preventDefault: assert.fail });
+    assert.strictEqual(opened.length, 0, '按兩下其他內容時不處理');
+    assert.match(section('function resetConversationState() {', '\n}'), /toolTraceOriginalImages\.clear\(\)/, '清除對話時一併移除原圖');
+}
+
 (async () => {
     const context = { signal, task: { signal }, toolImages: { delivery: 'inline' } };
     const run = async (args, toolContext = context) => plain(await sandbox.executeTakeScreenshotTool(args, toolContext));

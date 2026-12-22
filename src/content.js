@@ -10,6 +10,10 @@ console.log('[AskPage] Document ready state:', document.readyState);
 // Global state to prevent multiple dialogs
 let isDialogVisible = false;
 let conversationHistory = [];
+// take_screenshot 送給模型的完整圖片（traceId → data URL 陣列），供使用者從工具軌跡開啟。
+// 只留在這個分頁的記憶體，不寫入對話紀錄；總張數超過上限時移除最舊的。
+const TOOL_TRACE_ORIGINAL_IMAGES_MAX = 30;
+const toolTraceOriginalImages = new Map();
 let conversationCompactionState = null;
 let conversationSelectedText = '';
 let inquiryConversationContext = null;
@@ -7966,6 +7970,7 @@ function clearConversationHistory() {
 
 function resetConversationState() {
     conversationHistory = [];
+    toolTraceOriginalImages.clear();
     conversationCompactionState = null;
     conversationSelectedText = '';
     clearInquiryConversationContext();
@@ -9862,6 +9867,7 @@ async function createDialog() {
     messagesEl.addEventListener('touchmove', handleMessagesUserScrollIntent, { passive: true });
     messagesEl.addEventListener('keydown', handleMessagesScrollKey, true);
     messagesEl.addEventListener('scroll', handleMessagesScroll, { passive: true });
+    messagesEl.addEventListener('dblclick', handleToolTraceImageDoubleClick);
 
     // 阻止 wheel 與 touchmove 事件冒泡到宿主頁面，避免觸發背景頁面的滾動 (特別是具有自訂滾動/滾動攔截的頁面)
     overlay.addEventListener('wheel', (event) => {
@@ -10634,7 +10640,7 @@ async function createDialog() {
 
         const main = previewDocument.createElement('main');
         Object.assign(main.style, {
-            maxWidth: 'min(1200px, 100%)',
+            maxWidth: options.actualSize ? 'none' : 'min(1200px, 100%)',
             margin: '0 auto',
             textAlign: 'center'
         });
@@ -10645,7 +10651,7 @@ async function createDialog() {
         const img = previewDocument.createElement('img');
         img.alt = previewAlt;
         Object.assign(img.style, {
-            maxWidth: '100%',
+            maxWidth: options.actualSize ? 'none' : '100%',
             height: 'auto',
             borderRadius: '8px',
             boxShadow: '0 8px 28px rgba(15, 23, 42, 0.22)',
@@ -10654,7 +10660,7 @@ async function createDialog() {
         setImageDataUrlSource(img, imageDataUrl, { maxEdge: IMAGE_PREVIEW_CANVAS_MAX_EDGE });
 
         const meta = previewDocument.createElement('div');
-        meta.textContent = getLocalizedText('imagePreviewSize', { size: imageSize });
+        meta.textContent = [getLocalizedText('imagePreviewSize', { size: imageSize }), options.note].filter(Boolean).join(' · ');
         Object.assign(meta.style, {
             marginTop: '12px',
             color: '#64748b',
@@ -13808,7 +13814,42 @@ async function createDialog() {
     // 頁面 CSP 可能擋下 data: 圖片，改用既有的 canvas 備援顯示。
     function enhanceTraceImages(container) {
         container.querySelectorAll?.('img.askpage-tool-trace-image').forEach((image) => {
+            image.title = getLocalizedText('openToolScreenshot');
             setImageDataUrlSource(image, image.getAttribute('src'));
+        });
+    }
+
+    function rememberToolTraceImages(traceId, images) {
+        if (!Array.isArray(images) || !images.length) {
+            return;
+        }
+        toolTraceOriginalImages.set(traceId, images);
+        let total = 0;
+        for (const [id, stored] of [...toolTraceOriginalImages].reverse()) {
+            total += stored.length;
+            if (total > TOOL_TRACE_ORIGINAL_IMAGES_MAX) {
+                toolTraceOriginalImages.delete(id);
+            }
+        }
+    }
+
+    // 工具列會重新渲染，也可能由對話紀錄還原，因此監聽掛在訊息區，點擊時才依 traceId 找原圖。
+    // 原圖已不在記憶體時（例如重新整理頁面後）改開縮圖，並在預覽頁說明。
+    function handleToolTraceImageDoubleClick(event) {
+        const image = event.target?.closest?.('.askpage-tool-trace-image');
+        if (!image) {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const traceId = image.closest('[data-askpage-trace-id]')?.getAttribute('data-askpage-trace-id');
+        const original = toolTraceOriginalImages.get(traceId)?.[Array.from(image.parentElement.children).indexOf(image)];
+        // CSP 備援會把 <img> 換成 <canvas>。
+        const thumbnail = () => (image.tagName === 'CANVAS' ? image.toDataURL() : image.getAttribute('src'));
+        openImagePreviewWindow(original || thumbnail(), {
+            alt: getLocalizedText('toolTraceScreenshotAlt'),
+            actualSize: true,
+            note: original ? '' : getLocalizedText('toolScreenshotThumbnailOnly')
         });
     }
 
@@ -13897,6 +13938,7 @@ async function createDialog() {
         if (!entry || entry.silent) {
             return null;
         }
+        rememberToolTraceImages(entry.traceId, toolResult?.images);
         const effectiveResult = toolResult?.skippedBySteer
             ? {
                 ...toolResult,
