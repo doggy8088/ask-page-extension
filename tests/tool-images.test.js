@@ -27,7 +27,15 @@ for (const [status, body, expected] of [
     [400, 'this model does not support multimodal function responses', true],
     [400, 'Unsupported parameter: temperature', false],
     [429, 'image rate limit', false],
-    [500, 'image decode failed', false]
+    [500, 'image decode failed', false],
+    [400, "Invalid type for 'messages[2].content': expected a string, but got an array instead.", true],
+    [400, "Invalid type for 'input[2].output': expected a string, but got an array instead.", true],
+    [422, '{"loc":["body","messages",2,"content"],"msg":"Input should be a valid string"}', true],
+    [400, 'No tool call found for function_call_output with call_id call_1.', false],
+    [400, "Invalid type for 'input[2].call_id': expected a string, but got null instead. (function_call_output)", false],
+    [400, 'function_result call_id does not match any function_call', false],
+    [400, "Invalid 'messages[3].content': string too long.", false],
+    [400, 'Unknown model revision', false]
 ]) {
     assert.strictEqual(toolImages.isImageRejectedError(httpError(status, body)), expected, `${status} ${body}`);
 }

@@ -191,12 +191,18 @@
     }
 
     // 供應商拒收圖片的錯誤沒有統一格式，只能依狀態碼與內容判斷。
+    // 不可只比對 function_call_output 等容器名稱：無效的 call_id 也會提到它們，與圖片無關。
     function isImageRejectedError(error) {
         if (![400, 404, 415, 422].includes(Number(error?.status))) {
             return false;
         }
         const text = `${error?.apiMessage || ''}\n${error?.body || ''}\n${error?.message || ''}`.toLowerCase();
-        return /image|vision|multi-?modal|modalit|mime.?type|function_call_output|function_result|messages\[\d+\]\.content|content must be a string/.test(text);
+        if (/image|\bvision\b|multi-?modal|modalit|mime.?type|unsupported content|only (supports? )?text/.test(text)) {
+            return true;
+        }
+        // 有些相容 API 的工具結果只接受字串，錯誤只會說 content 或 output 應為字串，不會提到圖片。
+        return /(expected|should be|must be) (an? )?(valid )?str(ing)?\b/.test(text)
+            && /(^|[^a-z_])(content|output|result)\b/.test(text);
     }
 
     // Gemini 官方文件註明工具結果內的圖片只支援 Gemini 3 以上；
