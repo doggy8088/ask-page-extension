@@ -1125,7 +1125,7 @@ function createServiceWorkerFetch({ providerType, providerLabel, apiKey, getEndp
         }
 
         const normalizedApiKey = String(apiKey || '').trim();
-        if (!normalizedApiKey) {
+        if (!normalizedApiKey && providerType !== 'openai-compatible' && providerType !== 'ollama') {
             throw new Error(getLocalizedText('serviceWorkerApiKeyRequired', { provider: providerLabel }));
         }
 
@@ -1295,6 +1295,17 @@ function createServiceWorkerFetch({ providerType, providerLabel, apiKey, getEndp
             }
         });
     };
+}
+
+function getOpenAICompatibleFetch(providerType, providerLabel, apiKey, endpoint) {
+    if (providerType === 'ollama-cloud') {
+        return createOllamaCloudServiceWorkerFetch(apiKey);
+    }
+    if (['openai-compatible', 'ollama'].includes(providerType)
+        && AskPageEndpoint.isLoopbackOrPrivateHost(new URL(endpoint).hostname)) {
+        return createServiceWorkerFetch({ providerType, providerLabel, apiKey, getEndpoint: url => url });
+    }
+    return fetch;
 }
 
 function createOllamaCloudServiceWorkerFetch(apiKey) {
@@ -20554,9 +20565,7 @@ async function createDialog() {
             apiKey = await decryptApiKey(encryptedApiKey);
         }
         throwIfAskTaskCancelled(taskContext);
-        const providerFetch = providerType === 'ollama-cloud'
-            ? createOllamaCloudServiceWorkerFetch(apiKey)
-            : fetch;
+        const providerFetch = getOpenAICompatibleFetch(providerType, providerLabel, apiKey, endpoint);
 
         const traceReporter = createExecutionTraceReporter();
         const handleStatusUpdate = createProgressStatusHandler(traceReporter);
