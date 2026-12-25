@@ -189,7 +189,7 @@ function createBackgroundSandbox({ userAgent, userScripts, hasSessionStorage = t
     assert.strictEqual('minimum_chrome_version' in manifests.safari, false);
     assert.deepStrictEqual(manifests.safari.host_permissions, ['<all_urls>']);
     assert.strictEqual('service_worker' in manifests.safari.background, false);
-    assert.deepStrictEqual(manifests.safari.background.scripts, ['platform-adapter.js', 'background.js']);
+    assert.deepStrictEqual(manifests.safari.background.scripts, ['platform-adapter.js', 'endpoint-utils.js', 'background.js']);
 
     const configBlocks = [...xcodeProject.matchAll(/isa = XCBuildConfiguration;\s*buildSettings = \{([\s\S]*?)\};/g)]
         .map((match) => match[1]);
