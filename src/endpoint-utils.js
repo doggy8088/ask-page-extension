@@ -100,6 +100,16 @@
         };
     }
 
+    function getOpenAICompatibleUrls(endpoint) {
+        const url = new URL(endpoint);
+        const basePath = url.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|responses)$/, '');
+        const base = url.origin + basePath;
+        return {
+            responses: base + '/responses' + url.search,
+            chatCompletions: base + '/chat/completions' + url.search
+        };
+    }
+
     function validateProviders(providers) {
         if (!Array.isArray(providers)) {
             return { ok: true };
@@ -162,6 +172,7 @@
     root.AskPageEndpoint = Object.freeze({
         PROVIDER_ENDPOINT_FIELDS,
         validateEndpoint,
+        getOpenAICompatibleUrls,
         validateProviders,
         validateConfig,
         isLoopbackOrPrivateHost

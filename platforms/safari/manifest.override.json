@@ -11,6 +11,7 @@
     "service_worker": null,
     "scripts": [
       "platform-adapter.js",
+      "endpoint-utils.js",
       "background.js"
     ]
   }

@@ -1125,7 +1125,7 @@ function createServiceWorkerFetch({ providerType, providerLabel, apiKey, getEndp
         }
 
         const normalizedApiKey = String(apiKey || '').trim();
-        if (!normalizedApiKey) {
+        if (!normalizedApiKey && providerType !== 'openai-compatible' && providerType !== 'ollama') {
             throw new Error(getLocalizedText('serviceWorkerApiKeyRequired', { provider: providerLabel }));
         }
 
@@ -1296,6 +1296,17 @@ function createServiceWorkerFetch({ providerType, providerLabel, apiKey, getEndp
             }
         });
     };
+}
+
+function getOpenAICompatibleFetch(providerType, providerLabel, apiKey, endpoint) {
+    if (providerType === 'ollama-cloud') {
+        return createOllamaCloudServiceWorkerFetch(apiKey);
+    }
+    if (['openai-compatible', 'ollama'].includes(providerType)
+        && AskPageEndpoint.isLoopbackOrPrivateHost(new URL(endpoint).hostname)) {
+        return createServiceWorkerFetch({ providerType, providerLabel, apiKey, getEndpoint: url => url });
+    }
+    return fetch;
 }
 
 function createOllamaCloudServiceWorkerFetch(apiKey) {
@@ -20720,9 +20731,7 @@ async function createDialog() {
             apiKey = await decryptApiKey(encryptedApiKey);
         }
         throwIfAskTaskCancelled(taskContext);
-        const providerFetch = providerType === 'ollama-cloud'
-            ? createOllamaCloudServiceWorkerFetch(apiKey)
-            : fetch;
+        const providerFetch = getOpenAICompatibleFetch(providerType, providerLabel, apiKey, endpoint);
 
         const traceReporter = createExecutionTraceReporter();
         const handleStatusUpdate = createProgressStatusHandler(traceReporter);
@@ -20740,12 +20749,9 @@ async function createDialog() {
         });
         const streamingEnabled = isStreamingSupported(providerType, selectedModel);
         const streamedAnswer = streamingEnabled ? createStreamingAssistantMessageRenderer() : null;
-        const cleanEndpoint = endpoint.replace(/\/$/, '');
         const useResponsesApi = shouldUseResponsesApi(selectedModel);
-        const baseEndpoint = cleanEndpoint.replace(/\/(chat\/completions|responses)$/, '');
-        const url = useResponsesApi
-            ? `${baseEndpoint}/responses`
-            : (cleanEndpoint.endsWith('/chat/completions') ? cleanEndpoint : `${cleanEndpoint}/chat/completions`);
+        const urls = AskPageEndpoint.getOpenAICompatibleUrls(endpoint);
+        const url = useResponsesApi ? urls.responses : urls.chatCompletions;
         const maxOutputTokens = getOpenAIStyleMaxOutputTokens(selectedModel);
         const webSearchEnabled = providerType === 'ollama-cloud' && !!activeConfig?.webSearchEnabled;
         const toolOptions = buildTaskToolOptions(taskContext, {

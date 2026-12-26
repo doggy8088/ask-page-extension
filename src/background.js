@@ -1,8 +1,8 @@
 if (typeof globalThis.AskPagePlatform === 'undefined' && typeof importScripts === 'function') {
     try {
-        importScripts('platform-adapter.js');
+        importScripts('platform-adapter.js', 'endpoint-utils.js');
     } catch (error) {
-        console.warn('[AskPage] Failed to load platform-adapter.js:', error);
+        console.warn('[AskPage] Failed to load platform-adapter.js or endpoint-utils.js:', error);
     }
 }
 
@@ -620,6 +620,8 @@ const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_API_REVISION = '2026-05-20';
 const GEMINI_ALLOWED_ENDPOINTS = new Set(['interactions']);
 const SERVICE_WORKER_PROVIDER_CONFIG = {
+    'openai-compatible': { endpointField: 'openaiCompatibleEndpoint', label: 'OpenAI Compatible' },
+    ollama: { endpointField: 'ollamaEndpoint', label: 'Ollama' },
     gemini: {
         baseUrl: GEMINI_API_BASE_URL,
         allowedEndpoints: GEMINI_ALLOWED_ENDPOINTS,
@@ -657,12 +659,12 @@ function getServiceWorkerProxyRequest(message, expectedProviderType = '') {
 
     const config = getServiceWorkerProviderConfig(providerType);
     const endpoint = String(message.endpoint || '').trim();
-    if (!config.allowedEndpoints.has(endpoint)) {
+    if (!config.endpointField && !config.allowedEndpoints.has(endpoint)) {
         throw new Error('不允許的 ' + config.label + ' API 端點。');
     }
 
     const apiKey = String(message.apiKey || '').trim();
-    if (!apiKey) {
+    if (!apiKey && !config.endpointField) {
         throw new Error(config.label + ' API Key 不可為空。');
     }
 
@@ -697,16 +699,34 @@ function getServiceWorkerRequestHeaders(providerType, apiKey) {
 
     return {
         'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + apiKey
+        ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {})
     };
 }
 
-function getServiceWorkerRequestUrl(providerType, endpoint) {
+async function getServiceWorkerRequestUrl(providerType, endpoint) {
     if (providerType === 'ollama-cloud' && endpoint === OLLAMA_CLOUD_WEB_SEARCH_ENDPOINT) {
         return OLLAMA_CLOUD_WEB_SEARCH_URL;
     }
 
     const providerConfig = getServiceWorkerProviderConfig(providerType);
+    if (providerConfig.endpointField) {
+        const { PROVIDERS = [] } = await chrome.storage.local.get(['PROVIDERS']);
+        const utils = globalThis.AskPageEndpoint;
+        for (const provider of PROVIDERS) {
+            if (provider?.type !== providerType) {
+                continue;
+            }
+            const result = utils.validateEndpoint(provider[providerConfig.endpointField] || 'http://localhost:11434/v1');
+            if (!result.ok || !utils.isLoopbackOrPrivateHost(new URL(result.normalized).hostname)) {
+                continue;
+            }
+            const urls = utils.getOpenAICompatibleUrls(result.normalized);
+            if (endpoint === urls.responses || endpoint === urls.chatCompletions) {
+                return endpoint;
+            }
+        }
+        throw new Error('不允許的 ' + providerConfig.label + ' API 端點。');
+    }
     return providerConfig.baseUrl + '/' + endpoint;
 }
 
@@ -755,8 +775,16 @@ chrome.runtime.onConnect.addListener((port) => {
     const abortController = new AbortController();
     let requestStarted = false;
     let requestFinished = false;
+    let keepAliveTimer = null;
+    const stopKeepAlive = () => {
+        if (keepAliveTimer !== null) {
+            clearInterval(keepAliveTimer);
+            keepAliveTimer = null;
+        }
+    };
 
     port.onDisconnect.addListener(() => {
+        stopKeepAlive();
         if (!requestFinished) {
             abortController.abort();
         }
@@ -786,7 +814,16 @@ chrome.runtime.onConnect.addListener((port) => {
                     proxyRequest = getServiceWorkerProxyRequest(message);
                 }
                 const { providerType, endpoint, apiKey, requestBody } = proxyRequest;
-                requestUrl = getServiceWorkerRequestUrl(providerType, endpoint);
+                requestUrl = await getServiceWorkerRequestUrl(providerType, endpoint);
+                if (abortController.signal.aborted) {
+                    return;
+                }
+
+                // Chrome / Edge 的 MV3 背景服務閒置 30 秒會終止，開著 Port 並不足以保活。
+                // 本機模型可能長時間等候標頭或下一段串流，只在通過端點驗證的請求期間維持活動。
+                if (getServiceWorkerProviderConfig(providerType).endpointField && globalThis.AskPagePlatform?.name !== 'safari') {
+                    keepAliveTimer = setInterval(() => chrome.runtime.getPlatformInfo(), 25000);
+                }
                 const response = await fetch(requestUrl, {
                     method: 'POST',
                     headers: getServiceWorkerRequestHeaders(providerType, apiKey),
@@ -855,6 +892,8 @@ chrome.runtime.onConnect.addListener((port) => {
                         message: resolvedError?.message || 'Service Worker 請求失敗。'
                     }
                 });
+            } finally {
+                stopKeepAlive();
             }
         })();
     });
