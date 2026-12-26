@@ -7660,13 +7660,13 @@ const TOOL_SUMMARY_MESSAGE_MAX_CHARS = 200;
 // 「上一輪做了什麼」。只記工具名稱、成敗與結果訊息，不記 tool_call id 或頁面 ref，
 // 避免重播失效的參照。
 // 整個任務期間都會保留，因此只留產生摘要需要的欄位；截圖不可跟著留在記憶體。
-function toToolSummaryEntry({ name, result, skippedBySteer }) {
-    return { name, result, skippedBySteer };
+function toToolSummaryEntry({ name, result, skippedBySteer, skippedDuplicate }) {
+    return { name, result, skippedBySteer, skippedDuplicate };
 }
 
 function buildToolExecutionSummary(toolResults = []) {
     const entries = (Array.isArray(toolResults) ? toolResults : [])
-        .filter((entry) => entry && entry.name && entry.name !== 'update_todo' && entry.skippedBySteer !== true)
+        .filter((entry) => entry?.name && entry.name !== 'update_todo' && !entry.skippedBySteer && !entry.skippedDuplicate)
         .slice(-TOOL_SUMMARY_MAX_ENTRIES);
     if (!entries.length) {
         return '';
@@ -16487,10 +16487,18 @@ async function createDialog() {
         ));
     }
 
+    function buildOllamaCloudWebSearchRequest(toolArgs) {
+        return {
+            query: String(toolArgs.query || '').trim(),
+            max_results: normalizeOllamaCloudWebSearchMaxResults(toolArgs.max_results)
+        };
+    }
+
     async function executeOllamaCloudWebSearch(toolArgs, webSearchContext = {}) {
         const cancellationContext = webSearchContext.task || webSearchContext.signal;
         throwIfAskTaskCancelled(cancellationContext);
-        const query = String(toolArgs.query || '').trim();
+        const request = buildOllamaCloudWebSearchRequest(toolArgs);
+        const { query, max_results: maxResults } = request;
         if (!query) {
             return createToolResult(false, 'query 參數不可為空。');
         }
@@ -16499,17 +16507,13 @@ async function createDialog() {
             return createToolResult(false, 'Ollama Cloud Web Search 尚未完成設定。');
         }
 
-        const maxResults = normalizeOllamaCloudWebSearchMaxResults(toolArgs.max_results);
         const responseData = await fetchJsonWithRetry({
             providerLabel: 'Ollama Cloud Web Search',
             url: `${OLLAMA_CLOUD_API_ORIGIN}/${OLLAMA_CLOUD_WEB_SEARCH_ENDPOINT}`,
             options: {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    query,
-                    max_results: maxResults
-                })
+                body: JSON.stringify(request)
             },
             buildHttpError: (response, errorBody) => createHttpError(
                 response.status,
@@ -18037,10 +18041,13 @@ async function createDialog() {
                 if (toolResult.result.data?.httpStatus === 429) {
                     throw new Error(toolResult.result.message);
                 }
-                searches.set(key, toolResult);
+                // 治理層擋下的要求尚未送出，後續修正參數的搜尋仍應執行。
+                if (key && !toolResult.result.data?.governance) {
+                    searches.set(key, toolResult);
+                }
             }
             // 搜尋排名會浮動，重複查詢時只比較成敗。圖片未包含在文字結果內，不能據此判定沒有變化。
-            if (toolResult.images?.length) {
+            if (!key || toolResult.images?.length) {
                 recent.length = 0;
             } else {
                 const outcome = toolCall.name === 'web_search' ? toolResult.result.success : getModelToolResultText(toolResult.result);
@@ -18054,10 +18061,18 @@ async function createDialog() {
     }
 
     function getToolCallKey({ name, args }) {
-        if (name === 'web_search' && typeof args?.query === 'string') {
-            return JSON.stringify([name, args.query.trim(), normalizeOllamaCloudWebSearchMaxResults(args.max_results)]);
+        const params = args && typeof args === 'object' ? args : {};
+        try {
+            if (name === 'web_search' && !params._parseError) {
+                // 比對與執行使用同樣的參數快照，不能把無效要求當成有效搜尋的重複項。
+                const snapshot = globalThis.AskPageToolGovernance?.snapshotToolArguments?.(params) ?? params;
+                return JSON.stringify([name, buildOllamaCloudWebSearchRequest(snapshot)]);
+            }
+            return JSON.stringify([name, Object.keys(params).sort().map((key) => [key, params[key]])]);
+        } catch {
+            // 無法比對的參數交由原執行流程回報單筆錯誤，以免中止整批。
+            return null;
         }
-        return JSON.stringify([name, Object.keys(args || {}).sort().map((key) => [key, args[key]])]);
     }
 
     // 同一段呼叫與結果連續重複三次才攔下下一次，涵蓋 A、AB 到整批重複的循環。

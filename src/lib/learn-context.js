@@ -178,7 +178,7 @@
         if (!event || event.type !== 'tool-result' || !Array.isArray(event.results)) {
             return false;
         }
-        return event.results.some((result) => result.ok !== true);
+        return event.results.some((result) => !result.skippedDuplicate && result.ok !== true);
     }
 
     function appendEvent(store, task, event) {
@@ -320,6 +320,7 @@
             warnings,
             durationMs: Number.isFinite(durationMs) ? Math.round(durationMs) : null,
             skippedBySteer: container.skippedBySteer === true,
+            skippedDuplicate: container.skippedDuplicate === true,
             // 只記 data 的鍵名與長度；頁面內容、截圖、選取文字都不進軌跡。
             dataKeys: hasData ? Object.keys(data).slice(0, 20) : [],
             dataChars: data === null || data === undefined ? 0 : safeJsonLength(data)
@@ -405,7 +406,7 @@
             if (event.type === 'tool-result') {
                 (event.results || []).forEach((result) => {
                     pending.delete(result.id);
-                    if (result.skippedBySteer) {
+                    if (result.skippedBySteer || result.skippedDuplicate) {
                         skippedCalls += 1;
                         return;
                     }
@@ -561,7 +562,8 @@
                 name: result.name,
                 ok: result.ok,
                 message: truncate(result.message, 120),
-                skippedBySteer: result.skippedBySteer
+                skippedBySteer: result.skippedBySteer,
+                skippedDuplicate: result.skippedDuplicate
             }));
         }
         return stripped;
@@ -634,7 +636,7 @@
             }
             lines.push(
                 `  calls: ${task.totalCalls}, failed: ${task.failedCalls}, blocked: ${task.blockedCalls}, `
-                + `steer-skipped: ${task.skippedCalls}, orphaned: ${task.orphanCalls}, parse-errors: ${task.parseErrors}`
+                + `skipped: ${task.skippedCalls}, orphaned: ${task.orphanCalls}, parse-errors: ${task.parseErrors}`
             );
             if (task.failures.length) {
                 lines.push(`  failing tools: ${task.failures.map((item) => `${item.name} x${item.count}`).join(', ')}`);

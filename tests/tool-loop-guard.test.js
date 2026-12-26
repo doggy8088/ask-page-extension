@@ -157,7 +157,7 @@ function runSearch(batches, fetchImpl = async () => Response.json({ results: [] 
 
     // 一般批次以實際送出的查詢及 max_results 判斷重複，保留每個呼叫 ID 的回覆。
     const sameRound = runSearch([['A', 'B', { max_results: 5, query: ' A ' }, { query: 'A', max_results: 8 }]]);
-    await sameRound.result;
+    const { toolSummary } = await sameRound.result;
     assert.deepEqual(sameRound.http, [
         { query: 'A', max_results: 5 }, { query: 'B', max_results: 5 }, { query: 'A', max_results: 8 }
     ]);
@@ -165,6 +165,31 @@ function runSearch(batches, fetchImpl = async () => Response.json({ results: [] 
     assert.deepEqual(Array.from(replies, (message) => message.tool_call_id), ['call_0_0', 'call_0_1', 'call_0_2', 'call_0_3']);
     assert.equal(JSON.parse(replies[2].content).data.duplicateOf, 'call_0_0');
     assert.equal(sameRound.traces.filter((event) => event.toolResults?.[0].skippedDuplicate).length, 1);
+    assert.equal(toolSummary.match(/web_search: success/g).length, 3);
+    assert.doesNotMatch(toolSummary, /webSearchDuplicate/);
+
+    // 無效參數只能讓該筆失敗，不可中止整批或讓後續有效搜尋誤用先前的錯誤。
+    const tooDeep = { query: 'A', extra: JSON.parse('['.repeat(40) + '1' + ']'.repeat(40)) };
+    for (const invalid of [
+        { query: 'A', max_results: { toString: null } },
+        { query: 'A', max_results: {} },
+        tooDeep,
+        { query: 'A', _parseError: 'bad JSON' }
+    ]) {
+        const corrected = runSearch([[invalid, 'A']]);
+        await corrected.result;
+        assert.deepEqual(corrected.http, [{ query: 'A', max_results: 5 }]);
+        const results = corrected.traces.flatMap((event) => event.toolResults || []);
+        assert.deepEqual(results.map((entry) => entry.result.success), [false, true]);
+    }
+    const blocked = runSearch([[tooDeep, tooDeep, tooDeep, 'A', tooDeep]]);
+    await blocked.result;
+    assert.deepEqual(blocked.http, [{ query: 'A', max_results: 5 }]);
+    assert.deepEqual(blocked.traces.flatMap((event) => event.toolResults || []).map((entry) => entry.result.success),
+        [false, false, false, true, false]);
+    const coerced = runSearch([[{ query: 5 }, '5']]);
+    await coerced.result;
+    assert.deepEqual(coerced.http, [{ query: '5', max_results: 5 }]);
 
     // 換 ID、每輪只要求一筆仍須攔截。正常的新搜尋與下一個任務不受影響。
     const cycle = runSearch(alternating.slice(0, 20).map((query) => [query]));

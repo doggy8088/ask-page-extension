@@ -156,12 +156,16 @@ const parse = (text) => JSON.parse(text);
         round: 2,
         toolCalls: [
             { id: 'c3', name: 'click', args: { ref: 'e1' } },
-            { id: 'c4', name: 'scroll', args: { direction: 'down' } }
+            { id: 'c4', name: 'scroll', args: { direction: 'down' } },
+            { id: 'c6', name: 'web_search', args: { query: 'A' } }
         ]
     });
     Learn.recordToolResults(store, 1, {
         round: 2,
-        toolResults: [{ id: 'c4', name: 'scroll', skippedBySteer: true, result: { success: true } }]
+        toolResults: [
+            { id: 'c4', name: 'scroll', skippedBySteer: true, result: { success: true } },
+            { id: 'c6', name: 'web_search', skippedDuplicate: true, result: { success: false } }
+        ]
     });
     Learn.recordToolCalls(store, 1, {
         round: 3,
@@ -170,10 +174,11 @@ const parse = (text) => JSON.parse(text);
 
     const digest = Learn.analyzeTask(store.tasks[0]);
     assert.strictEqual(digest.taskId, 1);
-    assert.strictEqual(digest.totalCalls, 5);
+    assert.strictEqual(digest.totalCalls, 6);
     assert.strictEqual(digest.failedCalls, 1);
     assert.strictEqual(digest.blockedCalls, 1);
-    assert.strictEqual(digest.skippedCalls, 1);
+    assert.strictEqual(digest.skippedCalls, 2);
+    assert.match(Learn.buildLearnPrompt(store), /blocked: 1, skipped: 2, orphaned: 2/);
     assert.strictEqual(digest.orphanCalls, 2, 'c3 與 c5 沒有對應結果');
     assert.strictEqual(digest.parseErrors, 1);
     assert.deepStrictEqual(digest.failures.map((item) => [item.name, item.count]), [['type_text', 1]]);
@@ -202,6 +207,10 @@ const parse = (text) => JSON.parse(text);
     assert.strictEqual(task.omittedSuccessCount, 3, '額滿後成功事件只計數');
     const last = task.events[task.events.length - 1];
     assert.strictEqual(last.results[0].ok, false, '失敗事件必須留下');
+    assert.strictEqual(Learn.recordToolResults(store, 1, {
+        round: 2,
+        toolResults: [{ id: 'duplicate', name: 'web_search', skippedDuplicate: true, result: { success: false } }]
+    }), false, '重複搜尋被略過，不能佔用失敗事件的保留額度');
     assert.ok(Learn.analyzeTask(task).omittedSuccessCount > 0);
 }
 

@@ -77,6 +77,10 @@ const setEnabled = (value) => {
     assert(json.includes('Unexpected end of JSON input'));
     assert(json.includes('.json('));
     assert(json.includes('durationMs'));
+    api.recordTrace('test', { type: 'tool-result', round: 2, toolResults: [{
+        id: 'call-2', name: 'web_search', skippedDuplicate: true, result: { success: true }
+    }] });
+    assert.strictEqual(api.exportData().events.at(-1).details.skippedDuplicate, true);
     // Credentials learned after an earlier event must also be scrubbed on export.
     api.record('late-secret', { message: 'late-private-key' });
     api.registerSecret('late-private-key');
