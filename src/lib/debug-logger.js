@@ -156,6 +156,7 @@
                 const result = call.result || {};
                 record('tool-result', {
                     ...common, id: call.id, name: call.name, success: result.success, durationMs: call.durationMs,
+                    skippedDuplicate: call.skippedDuplicate === true,
                     result: summarize(result.data),
                     error: result.success === false ? {
                         message: result.message,

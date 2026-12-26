@@ -195,6 +195,7 @@ const traceSandbox = {
     containsLocalizedMessageTemplate: () => false,
     isCompletionTraceMessage: (text) => text.startsWith('✅'),
     createApiTokenUsageAccumulator: () => ({}),
+    cloneApiTokenUsageAccumulator: () => ({}),
     getActiveMessagesElement: () => activeMessages,
     scrollActiveMessagesToBottom() {},
     requestAnimationFrame(callback) {
@@ -283,12 +284,27 @@ cancelledReporter.reportToolCalls([
     { id: 'c1', name: 'read_page', args: { mode: 'text' } },
     { id: 'c2', name: 'run_js', args: { code: 'await new Promise(() => {})' } }
 ]);
+assert.match(history[0].renderedHtml, /0\/2 筆工具結果/);
 cancelledReporter.reportToolResults([{ id: 'c1', name: 'read_page', result: { success: true, message: '已讀取。' }, durationMs: 8 }]);
 cancelledReporter.reportCompletion('頁問提早收工');
 assert.strictEqual(history.length, 2);
 assert.match(history[0].renderedHtml, /^<details class="askpage-trace-group" data-state="done"/);
 assert.match(history[0].renderedHtml, /data-state="success"/, '已完成的工具不可被標為已中止');
 assert.match(history[0].renderedHtml, /data-state="stopped"/, '未完成的工具應標為已中止');
+assert.match(history[0].renderedHtml, /1\/2 筆工具結果/, '中止時應區分模型請求數與已回報結果數');
+assert.deepStrictEqual({ ...cancelledReporter.getStats().toolStats }, { rounds: 1, queued: 2, results: 1, duplicates: 0 });
+
+// 最後的統計不受除錯事件保留上限影響。失敗也算有結果，略過的重複搜尋不算。
+const searchReporter = traceSandbox.createExecutionTraceReporter();
+searchReporter.reportToolCalls([{ name: 'web_search' }, { name: 'web_search' }]);
+searchReporter.reportToolResults([
+    { name: 'web_search', result: { success: true } },
+    { name: 'web_search', skippedDuplicate: true, result: { success: true, data: { duplicateOf: 'c1' } } }
+]);
+searchReporter.reportToolCalls([{ name: 'web_search' }]);
+searchReporter.reportToolResults([{ name: 'web_search', result: { success: false } }]);
+assert.deepStrictEqual({ ...searchReporter.getStats().toolStats }, { rounds: 2, queued: 3, results: 2, duplicates: 1 });
+assert.match(history.at(-1).renderedHtml, /2\/3 筆工具結果.*略過 1 筆重複搜尋/);
 
 // 情境四：使用者手動展開外層「執行過程」群組與內層思考／工具列後，串流思考與工具結果重畫仍維持展開。
 history.length = 0;
