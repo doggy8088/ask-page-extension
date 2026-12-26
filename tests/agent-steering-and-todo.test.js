@@ -580,6 +580,7 @@ function getLocalizedText(key, substitutions = {}) {
         vm.runInContext(`
         ${sliceSource('    function toAnthropicContentBlockArray(', '    function createAnthropicStreamAccumulator(')}
         ${sliceSource('    function drainSteerPayloadForTask(', '    async function runOpenAIStyleToolLoop(')}
+        ${sliceSource('const MAX_TOOL_CALLS_PER_ROUND', 'function buildTextProviderTurnMessage(')}
         ${sliceSource('    async function runGeminiToolLoop(', '    async function askGemini(')}
         this.runGeminiToolLoop = runGeminiToolLoop;
         `, sandbox, { filename: 'content.js' });

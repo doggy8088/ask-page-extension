@@ -8,6 +8,7 @@ const vm = require('vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'content.js'), 'utf8');
 const sandbox = {};
 vm.createContext(sandbox);
+vm.runInContext(source.slice(source.indexOf('const MAX_TOOL_CALLS_PER_ROUND'), source.indexOf('function buildTextProviderTurnMessage(')), sandbox);
 const start = source.indexOf('    function parseSseJsonEvent(');
 const end = source.indexOf('    async function fetchOpenAIChatCompletionsStream(', start);
 assert(start >= 0 && end > start);

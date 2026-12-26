@@ -1158,6 +1158,7 @@ function createServiceWorkerFetch({ providerType, providerLabel, apiKey, getEndp
                 },
                 cancel() {
                     streamFinished = true;
+                    cleanupAbortListener();
                     if (port && !portDisconnected) {
                         portDisconnected = true;
                         try {
@@ -7682,6 +7683,18 @@ function buildToolExecutionSummary(toolResults = []) {
     return `[Tool execution summary]\n${lines.join('\n')}`;
 }
 
+const MAX_TOOL_CALLS_PER_ROUND = 32;
+const TOOL_LOOP_REPETITIONS = 3;
+
+// 輪數只能限制向模型往返的次數。先擋下過大的單輪回覆，避免整批建立工具列或只執行部分操作。
+function checkToolBatchSize(calls) {
+    if (calls.length > MAX_TOOL_CALLS_PER_ROUND) {
+        const details = { count: calls.length, limit: MAX_TOOL_CALLS_PER_ROUND };
+        globalThis.AskPageDebug?.record('tool-batch-blocked', details);
+        throw new Error(getLocalizedText('toolBatchLimitExceeded', details));
+    }
+}
+
 function buildTextProviderTurnMessage(turn) {
     const content = turn.role === 'user'
         ? buildTextProviderUserContent(turn.content, turn.screenshotDataUrl, turn.inputImageDataUrls)
@@ -14144,6 +14157,7 @@ async function createDialog() {
         const resolvedState = toolTrace.renderedHtml.match(/data-state="([^"]+)"/)?.[1] || effectiveState || 'pending';
         if (entry.groupEntry) {
             entry.groupEntry.state = resolvedState;
+            entry.groupEntry.skippedDuplicate = toolResult?.skippedDuplicate === true;
             entry.groupEntry.text = toolTrace.text;
             entry.groupEntry.renderedHtml = toolTrace.renderedHtml;
             return { toolTrace, resolvedState };
@@ -14163,6 +14177,8 @@ async function createDialog() {
     function formatTraceGroupSummaryMeta(entries = [], { isRunning = false, streamingReasoningId = '' } = {}) {
         const list = Array.isArray(entries) ? entries : [];
         let toolCount = 0;
+        let resultCount = 0;
+        let duplicateCount = 0;
         let reasoningCount = 0;
         let statusCount = 0;
         let pendingToolEntry = null;
@@ -14177,6 +14193,10 @@ async function createDialog() {
                 toolCount++;
                 if (entry.state === 'pending') {
                     pendingToolEntry = entry;
+                } else if (entry.skippedDuplicate) {
+                    duplicateCount++;
+                } else if (entry.state === 'success' || entry.state === 'failure') {
+                    resultCount++;
                 }
             } else if (entry.kind === 'reasoning') {
                 reasoningCount++;
@@ -14191,7 +14211,12 @@ async function createDialog() {
 
         const countParts = [];
         if (toolCount > 0) {
-            countParts.push(getLocalizedText('traceGroupToolCount', { count: toolCount }));
+            countParts.push(resultCount < toolCount
+                ? getLocalizedText('traceGroupToolProgress', { completed: resultCount, count: toolCount })
+                : getLocalizedText('traceGroupToolCount', { count: toolCount }));
+        }
+        if (duplicateCount > 0) {
+            countParts.push(getLocalizedText('traceGroupDuplicateSearches', { count: duplicateCount }));
         }
         if (reasoningCount > 0) {
             countParts.push(getLocalizedText('traceGroupReasoningCount', { count: reasoningCount }));
@@ -14314,6 +14339,8 @@ async function createDialog() {
         let streamedReasoningGroup = null;
         let streamedReasoningRenderFrame = 0;
         let stepCount = 0;
+        // 即使早期事件已從除錯紀錄移除，任務結束時仍可分辨排入的工具與實際回報的結果。
+        const toolStats = { rounds: 0, queued: 0, results: 0, duplicates: 0 };
         let traceCount = 0;
         let groupCount = 0;
         let activeGroup = null;
@@ -14527,6 +14554,8 @@ async function createDialog() {
                 scheduleStreamedReasoningRender();
             },
             reportToolCalls(toolCalls) {
+                toolStats.rounds++;
+                toolStats.queued += toolCalls.length;
                 // 工具列把每一輪隔開，下一輪出現相同的狀態（例如重試）也要能再次顯示。
                 lastStatus = '';
                 finishStreamedReasoning();
@@ -14560,6 +14589,11 @@ async function createDialog() {
             reportToolResults(toolResults) {
                 const touchedGroups = new Set();
                 toolResults.forEach((toolResult) => {
+                    if (toolResult.skippedDuplicate) {
+                        toolStats.duplicates++;
+                    } else if (!toolResult.skippedBySteer) {
+                        toolStats.results++;
+                    }
                     const entry = pendingToolTraces.shift();
                     if (entry?.silent) {
                         return;
@@ -14600,6 +14634,7 @@ async function createDialog() {
             getStats() {
                 return {
                     stepCount,
+                    toolStats: { ...toolStats },
                     elapsedMilliseconds: performance.now() - startedAt,
                     tokenUsage: cloneApiTokenUsageAccumulator(tokenUsage)
                 };
@@ -14609,7 +14644,7 @@ async function createDialog() {
 
     function logAgentExecutionCompletion(success, stats, errorMessage = '') {
         globalThis.AskPageDebug?.record('task-completion', {
-            success, stepCount: stats.stepCount, elapsedMilliseconds: stats.elapsedMilliseconds,
+            success, stepCount: stats.stepCount, toolStats: stats.toolStats, elapsedMilliseconds: stats.elapsedMilliseconds,
             error: success ? undefined : errorMessage
         });
         const tokenUsageText = formatApiTokenUsageSummary(stats.tokenUsage);
@@ -14791,7 +14826,8 @@ async function createDialog() {
             'quota exceeded',
             'exceeded your current quota',
             'insufficient quota',
-            'quota has been exceeded'
+            'quota has been exceeded',
+            'web search hourly request limit'
         ].some((keyword) => content.includes(keyword));
     }
 
@@ -15177,8 +15213,14 @@ async function createDialog() {
 
             for (const block of blocks) {
                 throwIfAskTaskCancelled(signal);
-                if (handleServerSentEventBlock(block, onEvent) === false) {
-                    return;
+                try {
+                    if (handleServerSentEventBlock(block, onEvent) === false) {
+                        return;
+                    }
+                } catch (error) {
+                    // 例如工具批次超限時，停止讀取並通知背景頁斷開上游請求。
+                    await reader.cancel().catch(() => {});
+                    throw error;
                 }
             }
         }
@@ -17649,6 +17691,16 @@ async function createDialog() {
                 throw error;
             }
             console.error('[AskPage] Tool execution failed:', name, error);
+            if (name === 'web_search' && error.status === 429) {
+                const message = error.analysis?.reasonCode === 'quota-exceeded'
+                    ? getLocalizedText('webSearchQuotaExceeded')
+                    : appendRetrySummary(getLocalizedText('providerRateLimited', { provider: 'Ollama Cloud Web Search' }), error.retryCount);
+                return {
+                    id,
+                    name,
+                    result: createToolResult(false, message, { httpStatus: error.status, retryCount: error.retryCount })
+                };
+            }
             return {
                 id,
                 name,
@@ -17930,6 +17982,8 @@ async function createDialog() {
     // 若使用者中途送出 Steer 引導，已開始的單一工具照常完成，尚未開始的同批次工具直接跳過。
     async function executeToolCalls(toolCalls, onToolStatus = () => {}, toolContext = {}, onToolResult = () => {}) {
         const results = [];
+        const searches = new Map();
+        const recent = toolContext.recentToolRuns || [];
         const cancellationContext = toolContext.task || toolContext.signal;
         for (const [index, toolCall] of toolCalls.entries()) {
             // 點擊、輸入或 run_js 可能讓頁面跳轉，內容腳本隨之消失：每個工具執行前都先把目前的紀錄
@@ -17950,6 +18004,24 @@ async function createDialog() {
                 onToolResult(skippedToolResult);
                 continue;
             }
+            const key = getToolCallKey(toolCall);
+            // 同一輪的相同搜尋只送一次，仍逐筆回覆各自的 ID，避免重送整份搜尋結果。
+            if (searches.has(key)) {
+                const previous = searches.get(key);
+                const duplicate = {
+                    id: toolCall.id,
+                    name: toolCall.name,
+                    durationMs: 0,
+                    skippedDuplicate: true,
+                    result: createToolResult(previous.result.success, getLocalizedText('webSearchDuplicate'), { duplicateOf: previous.id })
+                };
+                results.push(duplicate);
+                onToolResult(duplicate);
+                continue;
+            }
+            if (isRepeatingToolCall(recent, key)) {
+                throw new Error(getLocalizedText('toolLoopDetected', { tool: formatToolDisplayName(toolCall.name) }));
+            }
             onToolStatus({
                 name: toolCall.name,
                 index: index + 1,
@@ -17960,8 +18032,46 @@ async function createDialog() {
             const timedToolResult = { ...toolResult, durationMs: performance.now() - startedAt };
             results.push(timedToolResult);
             onToolResult(timedToolResult);
+            if (toolCall.name === 'web_search') {
+                // 到這裡表示額度已耗盡或重試仍受限，不再為下一筆搜尋重新啟動重試。
+                if (toolResult.result.data?.httpStatus === 429) {
+                    throw new Error(toolResult.result.message);
+                }
+                searches.set(key, toolResult);
+            }
+            // 搜尋排名會浮動，重複查詢時只比較成敗。圖片未包含在文字結果內，不能據此判定沒有變化。
+            if (toolResult.images?.length) {
+                recent.length = 0;
+            } else {
+                const outcome = toolCall.name === 'web_search' ? toolResult.result.success : getModelToolResultText(toolResult.result);
+                recent.push({ key, outcome });
+                if (recent.length > MAX_TOOL_CALLS_PER_ROUND * TOOL_LOOP_REPETITIONS) {
+                    recent.shift();
+                }
+            }
         }
         return results;
+    }
+
+    function getToolCallKey({ name, args }) {
+        if (name === 'web_search' && typeof args?.query === 'string') {
+            return JSON.stringify([name, args.query.trim(), normalizeOllamaCloudWebSearchMaxResults(args.max_results)]);
+        }
+        return JSON.stringify([name, Object.keys(args || {}).sort().map((key) => [key, args[key]])]);
+    }
+
+    // 同一段呼叫與結果連續重複三次才攔下下一次，涵蓋 A、AB 到整批重複的循環。
+    function isRepeatingToolCall(recent, key) {
+        for (let size = 1; size * TOOL_LOOP_REPETITIONS <= recent.length; size++) {
+            const start = recent.length - size * TOOL_LOOP_REPETITIONS;
+            if (recent[start].key === key && recent.slice(start + size).every((run, i) => {
+                const previous = recent[start + i];
+                return run.key === previous.key && run.outcome === previous.outcome;
+            })) {
+                return true;
+            }
+        }
+        return false;
     }
 
     function getAssistantMessageText(message, choice = null) {
@@ -18405,6 +18515,8 @@ async function createDialog() {
                 }
             };
             toolCalls.push(target);
+            // 在辨識出新呼叫時就檢查，避免等待失控的串流結束。參數片段不另計。
+            checkToolBatchSize(toolCalls);
         }
         indexes.set(index, target);
 
@@ -19118,6 +19230,7 @@ async function createDialog() {
         };
 
         const maxToolCallRounds = await getToolCallMaxRounds();
+        const recentToolRuns = [];
         await loadAgentToolOutputLimits();
         for (let round = 0; round < maxToolCallRounds; round++) {
             throwIfAskTaskCancelled(cancellationContext);
@@ -19252,6 +19365,7 @@ async function createDialog() {
             const toolCalls = useTools && Array.isArray(assistantMessage?.tool_calls)
                 ? assistantMessage.tool_calls
                 : [];
+            checkToolBatchSize(toolCalls);
             const answerText = getAssistantMessageText(assistantMessage, responseChoice);
 
             if (reasoningSummaries.length) {
@@ -19307,6 +19421,7 @@ async function createDialog() {
                         hasTodoList: Boolean(agentTodoState?.items?.length)
                     });
                     if (drainedSteer) {
+                        recentToolRuns.length = 0;
                         const intermediateToolSummary = buildToolExecutionSummary(executedToolResults);
                         await onIntermediateAnswer?.({
                             answer: answerText,
@@ -19367,6 +19482,7 @@ async function createDialog() {
                 }))),
                 {
                     ...toolContext,
+                    recentToolRuns,
                     signal,
                     task
                 },
@@ -19396,6 +19512,7 @@ async function createDialog() {
                     hasTodoList: Boolean(agentTodoState?.items?.length)
                 });
                 if (drainedSteer) {
+                    recentToolRuns.length = 0;
                     messages.push(...drainedSteer.payloads.map((payload) => ({
                         role: 'user',
                         content: buildTextProviderUserContent(payload.text, payload.screenshotDataUrl, payload.inputImageDataUrls)
@@ -19582,6 +19699,7 @@ async function createDialog() {
         };
 
         const maxToolCallRounds = await getToolCallMaxRounds();
+        const recentToolRuns = [];
         await loadAgentToolOutputLimits();
         for (let round = 0; round < maxToolCallRounds; round++) {
             throwIfAskTaskCancelled(cancellationContext);
@@ -19769,6 +19887,7 @@ async function createDialog() {
                     .forEach((step) => onReasoningDelta(getGeminiTextContent(step.summary)));
             }
             const functionCalls = steps.filter((step) => step.type === 'function_call');
+            checkToolBatchSize(functionCalls);
             if (responseData.status === 'requires_action' && !functionCalls.length) {
                 throw new Error(buildGeminiEmptyResponseMessage(responseData, providerLabel));
             }
@@ -19792,6 +19911,7 @@ async function createDialog() {
                         hasTodoList: Boolean(agentTodoState?.items?.length)
                     });
                     if (drainedSteer) {
+                        recentToolRuns.length = 0;
                         const intermediateSteps = generatedSteps.splice(0, generatedSteps.length);
                         await onIntermediateAnswer?.({
                             text: textResponse,
@@ -19833,6 +19953,7 @@ async function createDialog() {
                 }))),
                 {
                     ...toolContext,
+                    recentToolRuns,
                     signal,
                     task
                 },
@@ -19864,6 +19985,7 @@ async function createDialog() {
                     hasTodoList: Boolean(agentTodoState?.items?.length)
                 });
                 if (drainedSteer) {
+                    recentToolRuns.length = 0;
                     const preSteerSteps = generatedSteps.splice(0, generatedSteps.length);
                     onPreSteerGeminiSteps?.(preSteerSteps, drainedSteer.entries[0]?.turn || null);
                     input.push(...drainedSteer.payloads.map(buildGeminiUserInputStepFromSteer));
@@ -21122,6 +21244,7 @@ async function createDialog() {
         };
 
         const maxToolCallRounds = await getToolCallMaxRounds();
+        const recentToolRuns = [];
         await loadAgentToolOutputLimits();
         for (let round = 0; round < maxToolCallRounds; round++) {
             throwIfAskTaskCancelled(cancellationContext);
@@ -21262,6 +21385,7 @@ async function createDialog() {
             const toolUseBlocks = useTools
                 ? contentBlocks.filter((block) => block?.type === 'tool_use')
                 : [];
+            checkToolBatchSize(toolUseBlocks);
             const answerText = contentBlocks
                 .filter((block) => block?.type === 'text')
                 .map((block) => block.text || '')
@@ -21331,6 +21455,7 @@ async function createDialog() {
                         hasTodoList: Boolean(agentTodoState?.items?.length)
                     });
                     if (drainedSteer) {
+                        recentToolRuns.length = 0;
                         const intermediateToolSummary = buildToolExecutionSummary(executedToolResults);
                         await onIntermediateAnswer?.({
                             answer: answerText,
@@ -21409,6 +21534,7 @@ async function createDialog() {
                 }))),
                 {
                     ...toolContext,
+                    recentToolRuns,
                     signal,
                     task
                 },
@@ -21431,6 +21557,7 @@ async function createDialog() {
                     hasTodoList: Boolean(agentTodoState?.items?.length)
                 });
                 if (drainedSteer) {
+                    recentToolRuns.length = 0;
                     userTurnContentBlocks.push(...drainedSteer.payloads.flatMap(buildAnthropicSteerContentBlocks));
                 }
             }
