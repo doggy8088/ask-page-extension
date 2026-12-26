@@ -162,6 +162,12 @@ function createBackgroundSandbox({ userAgent, userScripts, hasSessionStorage = t
         assert.deepStrictEqual(manifests[target].commands['clear-conversation'], {
             description: '__MSG_commandClearConversation__'
         }, `${target} 清除對話命令預設不綁定快速鍵`);
+        assert.deepStrictEqual(manifests[target].commands['toggle-mode'], {
+            suggested_key: { default: 'Alt+M', mac: 'MacCtrl+Shift+M' },
+            description: '__MSG_commandToggleMode__'
+        }, `${target} 切換模式使用 Alt+M，macOS 使用 Control+Shift+M`);
+        const messages = JSON.parse(fs.readFileSync(path.join(distDir, '_locales/zh_TW/messages.json'), 'utf8'));
+        assert.strictEqual(messages.commandToggleMode.message, '切換代理與詢問模式');
         assert.strictEqual(manifests[target].version, expectedVersion, `${target} version mismatch`);
         assert.strictEqual(manifests[target].manifest_version, 3, `${target} must use MV3`);
 
@@ -348,7 +354,10 @@ function createBackgroundSandbox({ userAgent, userScripts, hasSessionStorage = t
     onCommand('clear-conversation', { id: 6, url: 'https://github.dev/' });
     onCommand('clear-conversation', { id: 7, url: 'https://example.com/' });
     onCommand('switch-provider', { id: 7, url: 'https://example.com/' });
-    assert.deepStrictEqual(sent, [[7, 'clear-conversation'], [7, 'switch-provider']]);
+    onCommand('toggle-mode');
+    onCommand('toggle-mode', { id: 8, url: 'https://project.github.dev/' });
+    onCommand('toggle-mode', { id: 9, url: 'https://example.com/' });
+    assert.deepStrictEqual(sent, [[7, 'clear-conversation'], [7, 'switch-provider'], [9, 'toggle-mode']]);
 
     const chromeJsResult = await chromeEnv.sandbox.executeMainWorldJavaScript(7, 'return "ok-from-chrome";');
     assert.strictEqual(chromeJsResult.success, true);

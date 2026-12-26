@@ -230,7 +230,7 @@ chrome.commands.onCommand.addListener((command, tab) => {
         ).catch((error) => {
             logSendMessageError('[AskPage] Error sending message:', error);
         });
-    } else if (command === 'switch-provider' || command === 'clear-conversation') {
+    } else if (['switch-provider', 'clear-conversation', 'toggle-mode'].includes(command)) {
         if (!Number.isInteger(tab?.id)) {
             return;
         }

@@ -3,6 +3,7 @@
     "extensionLogoAlt": { "message": "頁問標誌" },
     "extensionDescription": { "message": "以您設定的 AI API 為基礎，針對目前頁面提出問題並取得回答" },
     "commandToggleDialog": { "message": "開啟頁問對話框" },
+    "commandToggleMode": { "message": "切換代理與詢問模式" },
     "commandClearConversation": { "message": "清除對話" },
     "commandSwitchProvider": { "message": "切換 AI 提供者" },
     "settingsMigrationTitle": { "message": "頁問：設定已移轉" },

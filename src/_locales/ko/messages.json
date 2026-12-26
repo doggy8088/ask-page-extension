@@ -3,6 +3,7 @@
     "extensionLogoAlt": { "message": "AskPage 로고" },
     "extensionDescription": { "message": "설정한 AI API로 현재 페이지에 대해 질문하고 답변을 받습니다" },
     "commandToggleDialog": { "message": "AskPage 대화 상자 열기" },
+    "commandToggleMode": { "message": "에이전트 모드와 질문 모드 간 전환" },
     "commandClearConversation": { "message": "대화 지우기" },
     "commandSwitchProvider": { "message": "AI 제공자 전환" },
     "settingsMigrationTitle": { "message": "페이지问: 설정 이전 완료" },

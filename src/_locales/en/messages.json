@@ -3,6 +3,7 @@
     "extensionLogoAlt": { "message": "AskPage logo" },
     "extensionDescription": { "message": "Ask questions about the current page with your configured AI API." },
     "commandToggleDialog": { "message": "Open the AskPage dialog" },
+    "commandToggleMode": { "message": "Switch between agent and inquiry modes" },
     "commandClearConversation": { "message": "Clear conversation" },
     "commandSwitchProvider": { "message": "Switch AI provider" },
     "settingsMigrationTitle": { "message": "AskPage: Settings migrated" },

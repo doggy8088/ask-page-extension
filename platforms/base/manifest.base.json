@@ -88,6 +88,13 @@
       },
       "description": "__MSG_commandToggleDialog__"
     },
+    "toggle-mode": {
+      "suggested_key": {
+        "default": "Alt+M",
+        "mac": "MacCtrl+Shift+M"
+      },
+      "description": "__MSG_commandToggleMode__"
+    },
     "clear-conversation": {
       "description": "__MSG_commandClearConversation__"
     },

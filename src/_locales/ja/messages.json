@@ -3,6 +3,7 @@
     "extensionLogoAlt": { "message": "AskPage のロゴ" },
     "extensionDescription": { "message": "設定した AI API を使って現在のページについて質問できます" },
     "commandToggleDialog": { "message": "AskPage ダイアログを開く" },
+    "commandToggleMode": { "message": "エージェントモードと質問モードを切り替え" },
     "commandClearConversation": { "message": "会話をクリア" },
     "commandSwitchProvider": { "message": "AI プロバイダーを切り替え" },
     "settingsMigrationTitle": { "message": "AskPage：設定を移行しました" },

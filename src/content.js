@@ -1875,6 +1875,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     } else if (request.action === 'clear-conversation') {
         activeDialogState?.clearFromCommand?.();
         sendResponse({ success: true });
+    } else if (request.action === 'toggle-mode') {
+        (async () => {
+            try {
+                await activeDialogState?.toggleModeFromCommand?.();
+                sendResponse({ success: true });
+            } catch (error) {
+                console.error('[AskPage] Failed to toggle mode:', error);
+                sendResponse({ success: false, error: error.message });
+            }
+        })();
+        return true;
     } else {
         console.warn('[AskPage] Unknown action received:', request.action);
         sendResponse({ success: false, error: 'Unknown action' });
@@ -11321,9 +11332,27 @@ async function createDialog() {
         });
     }
 
-    htmlModeBtn.addEventListener('click', async () => {
-        await handleAgentModeToggle();
-    });
+    // 模式切換會先讀再寫設定。按鈕與快速鍵依序執行，避免連按時讀到同一個舊值。
+    let pendingModeToggle = null;
+    async function toggleDialogMode() {
+        while (pendingModeToggle) {
+            await pendingModeToggle;
+        }
+        if (!host.isConnected || isDialogMinimized() || overlay.style.display === 'none') {
+            return;
+        }
+        pendingModeToggle = handleAgentModeToggle();
+        try {
+            await pendingModeToggle;
+        } finally {
+            pendingModeToggle = null;
+        }
+    }
+
+    htmlModeBtn.addEventListener('click', toggleDialogMode);
+    if (activeDialogState?.host === host) {
+        activeDialogState.toggleModeFromCommand = toggleDialogMode;
+    }
 
     clearConversationBtn.addEventListener('click', (event) => {
         if (activeAskTask) {

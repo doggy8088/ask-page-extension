@@ -3,6 +3,7 @@
     "extensionLogoAlt": { "message": "页问标志" },
     "extensionDescription": { "message": "使用您配置的 AI API 针对当前页面提问并获取回答" },
     "commandToggleDialog": { "message": "打开页问对话框" },
+    "commandToggleMode": { "message": "切换代理与询问模式" },
     "commandClearConversation": { "message": "清除对话" },
     "commandSwitchProvider": { "message": "切换 AI 提供商" },
     "settingsMigrationTitle": { "message": "页问：设置已迁移" },
