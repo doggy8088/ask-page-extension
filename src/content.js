@@ -1752,8 +1752,8 @@ function resolveAgentMiniPosition(saved, viewport, size) {
 // 縮小屬於哪個代理任務。放在模組層級而非對話框 closure：任務執行中關閉再重開對話框後，
 // 結束時要還原的是目前的對話框；被取消的舊任務稍晚才結束時，也不可還原新任務縮小的對話框。
 let agentMiniTaskId = null;
-// 只記在目前頁面，關閉對話框或清除對話都不重設。
-let hasAutoMinimizedAgentDialog = false;
+// 每頁只在第一次代理提問時判斷是否縮小。關閉對話框或清除對話都不重設。
+let hasSubmittedAgentPrompt = false;
 
 function minimizeDialogForAgentTask(task) {
     // 舊任務可能在等待設定讀取時被取消、新任務已接手；只有仍在執行的作用中任務可以縮小對話框。
@@ -11832,6 +11832,11 @@ async function createDialog() {
                     ? learnLibrary.summarizeStore(learnStore)
                     : { taskCount: 0, eventCount: 0 };
                 if (!learnLibrary || !learnSummary.taskCount || !learnSummary.eventCount) {
+                    // 本機回覆不會進入 askAI，但 /learn 仍算一次代理提問。
+                    if (!hasSubmittedAgentPrompt && await getAgentModeEnabled()) {
+                        throwIfAskTaskCancelled(signal);
+                        hasSubmittedAgentPrompt = true;
+                    }
                     appendMessage('user', rawQuestion);
                     appendMessage('assistant', getLocalizedText('learnNoTraceMessage'));
                     clearInputContextImages();
@@ -21914,11 +21919,15 @@ async function createDialog() {
             getAgentDisplaySettings(),
             getAgentGlowColor()
         ]);
+        throwIfAskTaskCancelled(taskContext);
         if (taskContext) {
             taskContext.agentModeEnabled = agentModeEnabled;
             taskContext.cursorSettings = agentDisplay.cursor;
-            if (agentModeEnabled && agentDisplay.autoMinimize && !taskContext.skipAutoMinimize && !hasAutoMinimizedAgentDialog) {
-                hasAutoMinimizedAgentDialog = minimizeDialogForAgentTask(taskContext);
+            if (agentModeEnabled && !hasSubmittedAgentPrompt) {
+                hasSubmittedAgentPrompt = true;
+                if (agentDisplay.autoMinimize && !taskContext.skipAutoMinimize) {
+                    minimizeDialogForAgentTask(taskContext);
+                }
             }
         }
         const shouldShowAgentGlow = agentModeEnabled && agentDisplay.glowEnabled;

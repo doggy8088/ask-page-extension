@@ -169,6 +169,8 @@ async function testAgentToggle(agentMode, preference) {
     assert.strictEqual(minimized, false, '手動縮小後任務結束也要還原');
 
     if (agentMode) {
+        // 即使首次提問時關閉自動縮小，後來才啟用也不應縮小追問。
+        preference = true;
         sandbox.activeDialogState = { ...sandbox.activeDialogState };
         sandbox.activeAskTask = { id: 2 };
         sandbox.askGemini = async () => {

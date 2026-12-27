@@ -93,7 +93,7 @@ Object.assign(sandbox, {
 });
 vm.runInContext(`${section(contentSource, '    function rejectDisabledSkill(', '    // 沒有選取文字時')}
 ${section(contentSource, '    function getUserInvocableSkills() {', '    const intelliBox = document.createElement')}
-${section(contentSource, '    function createInlineSlashCommandMarkup(', '    async function triggerInlineSlashCommand(')}
+${section(contentSource, '    function createInlineSlashCommandMarkup(', '    function stripInteractiveCommandAttributes(')}
 ${section(contentSource, '    async function handleAsk() {', '    async function showIntelliBox(')}
 ${section(contentSource, '    function startSnippetMode(', '    function renderSnippetOverlay(')}
 ${section(contentSource, '    function exitSnippetMode()', '    function hideIntelliBox()')}
@@ -271,19 +271,35 @@ async function ask(question) {
     await ask('/learn');
     assert.deepStrictEqual(Array.from(visibleSkills), ['translate']);
 
-    // 透過完整送出流程確認技能展開後仍能判斷是否該縮小。
+    // 重開對話框只換掉對話框實例，重新整理網頁才重設首次提問。
     let minimizeCount = 0;
     sandbox.recordMinimize = () => { minimizeCount++; };
-    vm.runInContext('activeDialogState = { minimizeForAgentTask: recordMinimize };', sandbox);
+    const openDialog = () => vm.runInContext('activeDialogState = { minimizeForAgentTask: recordMinimize };', sandbox);
+    const reloadPage = () => {
+        vm.runInContext('hasSubmittedAgentPrompt = false;', sandbox);
+        openDialog();
+    };
     await setStorage({
         ASKPAGE_SKILLS: skillRecords,
         HTML_MODE_ENABLED: true,
-        AGENT_GLOW_EFFECT_ENABLED: false,
-        CUSTOM_SUMMARY_PROMPT: '摘要重點為 ${主題:價格}'
+        AGENT_GLOW_EFFECT_ENABLED: false
     });
+    openDialog();
+    await sandbox.triggerInlineSlashCommand('/summary');
+    assert.strictEqual(askCalls.at(-1), zhTw.summaryPrompt.message);
+    assert.strictEqual(minimizeCount, 0, '點擊 /summary 時保持展開');
+    vm.runInContext('activeDialogState = null;', sandbox);
+    openDialog();
+    await ask('孔子故鄉?');
+    assert.deepStrictEqual(askCalls, ['孔子故鄉?']);
+    assert.strictEqual(minimizeCount, 0, '摘要完成後關閉再開啟對話框，追問不應自動縮小');
+
+    reloadPage();
+    storageData.CUSTOM_SUMMARY_PROMPT = '摘要重點為 ${主題:價格}';
     await ask('/summary 規格');
     assert.deepStrictEqual(askCalls, ['摘要重點為 規格']);
     assert.strictEqual(minimizeCount, 0, '/summary 帶參數時保持展開');
+    reloadPage();
     sandbox.startSnippetMode((await api.getIntelliCommands()).find((item) => item.cmd === '/summary'));
     let retry;
     const prepare = sandbox.prepareConversationMutation;
@@ -297,11 +313,26 @@ async function ask(question) {
     await retry();
     assert.strictEqual(askCalls.at(-1), '摘要重點為 價格');
     assert.strictEqual(minimizeCount, 0, '從選單填完 /summary 變數，跨分頁同步後重送也保持展開');
+    await ask('/翻譯');
+    assert.strictEqual(minimizeCount, 0, '摘要之後再執行自訂技能也不縮小');
+
+    reloadPage();
     await ask('/learn 表單');
     assert.deepStrictEqual(askCalls, ['Learn prompt']);
     assert.strictEqual(minimizeCount, 0, '/learn 有軌跡並呼叫模型時保持展開');
+    await ask('繼續');
+    assert.strictEqual(minimizeCount, 0, '/learn 之後追問也不縮小');
+
+    reloadPage();
+    sandbox.AskPageLearnContext.summarizeStore = () => ({ taskCount: 0, eventCount: 0 });
+    await ask('/learn');
+    assert.deepStrictEqual(askCalls, []);
+    assert.strictEqual(messages.at(-1).text, zhTw.learnNoTraceMessage.message);
+    await ask('繼續');
+    assert.strictEqual(minimizeCount, 0, '/learn 由本機回覆沒有軌跡後，追問也不縮小');
 
     // 模擬使用者叫回對話框，趁第一個一般代理任務仍在執行時追加指示。
+    reloadPage();
     let minimizeCountAtStart;
     let steer;
     sandbox.askGemini = async (question, selectedText, screenshot, images, task) => {
@@ -313,7 +344,7 @@ async function ask(question) {
     };
     await ask('/翻譯');
     assert.deepStrictEqual(askCalls, ['Translate it']);
-    assert.strictEqual(minimizeCountAtStart, 1, '內建技能不占用首次縮小，第一個自訂代理技能仍會縮小');
+    assert.strictEqual(minimizeCountAtStart, 1, '重新整理後第一個提示詞是自訂代理技能時會縮小');
     assert.strictEqual(steer?.question, '再補充一點');
     assert.strictEqual(minimizeCount, 1, '追加指示不再縮小');
 

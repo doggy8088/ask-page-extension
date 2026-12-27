@@ -38,7 +38,7 @@
     "interfaceIndicatorsTitle": { "message": "インターフェース表示効果" },
     "interfaceIndicatorsDescription": { "message": "AskPage ダイアログ以外でページ上に表示される視覚的な合図を調整します。" },
     "agentAutoMinimize": { "message": "エージェントモードで最初のプロンプトを送信したときにダイアログを自動的に最小化する" },
-    "agentAutoMinimizeHelp": { "message": "自動で最小化されるのはページの読み込みごとに 1 回だけです。/summary と /learn ではダイアログは開いたままで、最初のプロンプトには数えません。タスクの実行中は拡張機能のアイコンをクリックして、ダイアログを最小化したり、再び開いたりできます。" },
+    "agentAutoMinimizeHelp": { "message": "ページを読み込んだ後、エージェントモードで最初に /summary または /learn を実行すると、その後の質問でもダイアログは開いたままになります。タスクの実行中は拡張機能のアイコンをクリックして、ダイアログを最小化したり、再び開いたりできます。" },
     "enableAgentGlowEffect": { "message": "エージェントモード実行中にページの光彩効果を表示" },
     "enableAgentGlowEffectHelp": { "message": "有効にすると、質問の送信からエージェントの応答完了まで、選択した色のグローアニメーションがページの周囲に表示され、AskPage が作業中であることを示します。" },
     "agentCursorStyle": { "message": "仮想カーソルのスタイル" },

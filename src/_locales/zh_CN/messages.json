@@ -38,7 +38,7 @@
     "interfaceIndicatorsTitle": { "message": "界面提示效果" },
     "interfaceIndicatorsDescription": { "message": "调整 AskPage 对话框以外，在网页上显示的视觉提示效果。" },
     "agentAutoMinimize": { "message": "代理模式下，首次发送提示词时自动最小化对话框" },
-    "agentAutoMinimizeHelp": { "message": "每次加载网页后只会自动最小化一次。/summary 和 /learn 会保持对话框打开，不计入第一次。任务执行期间，仍可点击扩展程序图标手动最小化或展开对话框。" },
+    "agentAutoMinimizeHelp": { "message": "每次加载网页后，如果在代理模式下先执行 /summary 或 /learn，本次和后续提问都不会自动最小化对话框。任务执行期间，仍可点击扩展程序图标手动最小化或展开对话框。" },
     "enableAgentGlowEffect": { "message": "代理模式执行时显示网页背光效果" },
     "enableAgentGlowEffectHelp": { "message": "启用后，从发送问题到代理模式回复完成前，网页四周会显示所选颜色的背光动画，提示 AskPage 正在页面上工作。" },
     "agentCursorStyle": { "message": "虚拟鼠标样式" },
