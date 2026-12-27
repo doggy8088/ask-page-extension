@@ -113,6 +113,29 @@ const keydown = section("        if (intelliActive) {\n            const isMenuK
 assert.ok(keydown.indexOf('e.preventDefault();') < keydown.indexOf('await filterIntelli'), 'Tab／Enter／方向鍵在 await 之前就取消預設行為，Tab 不會移走焦點');
 assert.match(keydown, /e\.key === 'Tab'\) \{\s*if \(filtered\.length\) \{\s*selectIntelliCommandOnTabOrClick\(/, 'Tab 依技能設定決定補名稱或直接送出');
 assert.match(keydown, /e\.key === 'Enter' && !e\.shiftKey\) \{\s*if \(filtered\.length\) \{\s*completeIntelliCommand\(/, 'Enter 維持原本的執行流程');
+
+// 鍵盤隔離層只在事件派送當下檢查 preventDefault，等到 await 之後會讓下一次提問多出換行。
+{
+    const input = new EventTarget();
+    let submissions = 0;
+    vm.runInNewContext(section("    input.addEventListener('keydown', async (e) => {", "    btn.addEventListener('click', () => {"), {
+        input, isInputComposing: false, justEndedComposition: false, intelliActive: false,
+        snippetState: { command: '/summary' },
+        clearCompositionEndGuard() {},
+        handleSnippetHistoryShortcut: async () => false,
+        handleAsk() { submissions++; }
+    });
+    const pressEnter = (shiftKey) => {
+        const event = new Event('keydown', { cancelable: true });
+        input.dispatchEvent(Object.assign(event, { key: 'Enter', shiftKey }));
+        return event.defaultPrevented;
+    };
+    assert.strictEqual(pressEnter(true), false, 'Shift+Enter 保留換行');
+    assert.strictEqual(submissions, 0);
+    assert.strictEqual(pressEnter(false), true, '填完 /summary 變數後按 Enter 要同步阻止換行');
+    assert.strictEqual(submissions, 1);
+}
+
 const showBox = section('    async function showIntelliBox(', '    function positionIntelliBox() {');
 assert.match(showBox, /addEventListener\('click', \(e\) => \{[\s\S]*?selectIntelliCommandOnTabOrClick\(item\);/, '滑鼠點選選單項目與 Tab 相同');
 const selectTabOrClick = section('    function selectIntelliCommandOnTabOrClick(item) {', '    function completeIntelliCommandName(item) {');

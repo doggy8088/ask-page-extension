@@ -1,6 +1,6 @@
 'use strict';
 
-// 代理執行中指示器的生命週期：代理任務送出後縮小、結束時自動還原；
+// 代理執行中指示器的生命週期：同一頁只自動縮小一次、結束時自動還原；
 // 被取消的舊任務稍晚才結束時，不可還原新任務縮小的對話框。
 
 const assert = require('assert');
@@ -82,9 +82,6 @@ globalThis.restoreDialogAfterAgentTask = restoreDialogAfterAgentTask;`, sandbox,
 
 // ---------- 整合點 ----------
 const askAISource = section(contentSource, '    async function askAI(', '\n    }\n}\n');
-const steerSource = section(contentSource, '                runningTask.steerBuffer.enqueue({', '            if (activeAskTask && activeAskTask !== runningTask) {');
-assert.match(steerSource, /if \(runningTask\.autoMinimize\) \{\s*minimizeDialogForAgentTask\(runningTask\);/, '追加指示沿用任務的自動縮小設定');
-
 const toggleSource = section(contentSource, "    if (request.action === 'toggle-dialog') {", "    } else if (request.action === 'switch-provider') {");
 async function testAgentToggle(agentMode, preference) {
     let minimized = false;
@@ -170,6 +167,18 @@ async function testAgentToggle(agentMode, preference) {
     `, sandbox);
     await sandbox.askAI('test', '', null, [], task);
     assert.strictEqual(minimized, false, '手動縮小後任務結束也要還原');
+
+    if (agentMode) {
+        sandbox.activeDialogState = { ...sandbox.activeDialogState };
+        sandbox.activeAskTask = { id: 2 };
+        sandbox.askGemini = async () => {
+            assert.strictEqual(minimized, false, '同一頁重開對話框後，下一個代理任務不再自動縮小');
+            sandbox.toggle();
+            assert.strictEqual(minimized, true, '後續任務仍可手動縮小');
+        };
+        await sandbox.askAI('next', '', null, [], sandbox.activeAskTask);
+        assert.strictEqual(minimized, false, '後續任務手動縮小後仍會自動還原');
+    }
 }
 
 Promise.all([testAgentToggle(true, undefined), testAgentToggle(true, false), testAgentToggle(true, true), testAgentToggle(false, true)])

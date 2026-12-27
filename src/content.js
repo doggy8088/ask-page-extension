@@ -1752,22 +1752,21 @@ function resolveAgentMiniPosition(saved, viewport, size) {
 // 縮小屬於哪個代理任務。放在模組層級而非對話框 closure：任務執行中關閉再重開對話框後，
 // 結束時要還原的是目前的對話框；被取消的舊任務稍晚才結束時，也不可還原新任務縮小的對話框。
 let agentMiniTaskId = null;
+// 只記在目前頁面，關閉對話框或清除對話都不重設。
+let hasAutoMinimizedAgentDialog = false;
 
 function minimizeDialogForAgentTask(task) {
     // 舊任務可能在等待設定讀取時被取消、新任務已接手；只有仍在執行的作用中任務可以縮小對話框。
-    if (!task || activeAskTask !== task || isAskTaskCancelled(task)) {
-        return;
+    if (!task || activeAskTask !== task || isAskTaskCancelled(task) || !activeDialogState?.minimizeForAgentTask) {
+        return false;
     }
     agentMiniTaskId = task.id;
-    activeDialogState?.minimizeForAgentTask?.();
+    activeDialogState.minimizeForAgentTask();
+    return true;
 }
 
 function minimizeActiveAgentDialog() {
-    if (!activeAskTask?.agentModeEnabled || isAskTaskCancelled(activeAskTask)) {
-        return false;
-    }
-    minimizeDialogForAgentTask(activeAskTask);
-    return true;
+    return Boolean(activeAskTask?.agentModeEnabled && minimizeDialogForAgentTask(activeAskTask));
 }
 
 // 任務結束（完成、出錯或停止）時自動還原，讓使用者直接看到結果；不搶走網頁上的輸入焦點。
@@ -11806,6 +11805,7 @@ async function createDialog() {
     }
 
     async function handleAsk() {
+        const isSummarySnippet = snippetState?.command === '/summary';
         let skillScreenshotRequested = snippetState?.screenshotEnabled === true;
         async function resolveSubmissionPayload(rawQuestion, rawImages = [], { allowModeSwitch = true, signal = null } = {}) {
             let question = rawQuestion;
@@ -11949,14 +11949,15 @@ async function createDialog() {
                 question,
                 displayedQuestion,
                 screenshotDataUrl,
-                inputImageDataUrls
+                inputImageDataUrls,
+                summaryRequested: invokedCommand === '/summary' || isSummarySnippet
             };
         }
 
         hideIntelliBox();
         const executeSnippetCommand = getSnippetExecution(snippetState);
-        finalizeSnippetInput();
-        const rawQuestion = input.value.trim();
+        // 同網域其他分頁忙碌時可能需要重送，確認能送出後才結束變數編輯，保留 /summary 的身分。
+        const rawQuestion = (snippetState?.promptValue ?? input.value).trim();
         const rawInputImages = normalizeInputImageDataUrls(inputContextImageDataUrls);
         if (!rawQuestion) { return; }
 
@@ -11969,6 +11970,7 @@ async function createDialog() {
 
         if (activeAskTask) {
             const runningTask = activeAskTask;
+            finalizeSnippetInput();
             if (splitSkillInvocation(rawQuestion).command === '/learn') {
                 setLocalizedInputImageNotice('learnWaitForTask');
                 return;
@@ -12034,10 +12036,6 @@ async function createDialog() {
                     markTodoPanelAdjustingForSteer(runningTask);
                 }
                 resumeActiveMessagesAutoScroll(messagesEl, { duration: 0 });
-                // 追加指示沿用任務開始時的設定。
-                if (runningTask.autoMinimize) {
-                    minimizeDialogForAgentTask(runningTask);
-                }
                 return;
             }
 
@@ -12066,6 +12064,7 @@ async function createDialog() {
 
         try {
             if (!preresolvedPayload) {
+                finalizeSnippetInput();
                 if (executeSnippetCommand) {
                     await executeSnippetCommand();
                 }
@@ -12092,6 +12091,7 @@ async function createDialog() {
 
             const { question, displayedQuestion, screenshotDataUrl, inputImageDataUrls } = preresolvedPayload;
             throwIfAskTaskCancelled(task);
+            task.skipAutoMinimize = preresolvedPayload.learnRequested || preresolvedPayload.summaryRequested;
             if (preresolvedPayload.learnRequested) {
                 task.learnMode = true;
                 task.displayedQuestion = displayedQuestion;
@@ -12281,6 +12281,7 @@ async function createDialog() {
             values[v.name] = v.hasDefault ? v.defaultValue : '';
         });
         snippetState = {
+            command: item.cmd,
             template,
             variables,
             values,
@@ -12857,6 +12858,14 @@ async function createDialog() {
             }
             return;
         }
+        // 鍵盤隔離層會同步檢查 preventDefault，填完技能變數送出時也要在 await 前阻止換行。
+        if (e.key === 'Enter') {
+            if (!e.shiftKey) {
+                e.preventDefault();
+                handleAsk();
+            }
+            return;
+        }
         if (snippetState) {
             if (await handleSnippetHistoryShortcut(e)) {
                 return;
@@ -12864,22 +12873,13 @@ async function createDialog() {
             if (e.key === 'Tab') {
                 e.preventDefault();
                 moveSnippetSelection(e.shiftKey ? -1 : 1);
-            } else if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleAsk();
             } else if (e.key === 'Escape') {
                 e.preventDefault();
                 finalizeSnippetInput();
             }
             return;
         }
-        if (e.key === 'Enter') {
-            if (e.shiftKey) {
-                return;
-            }
-            e.preventDefault();
-            handleAsk();
-        } else if (e.key === 'ArrowUp' && shouldUsePromptHistoryNavigation('ArrowUp')) {
+        if (e.key === 'ArrowUp' && shouldUsePromptHistoryNavigation('ArrowUp')) {
             e.preventDefault();
             navigatePromptHistory(-1);
         } else if (e.key === 'ArrowDown' && shouldUsePromptHistoryNavigation('ArrowDown')) {
@@ -21917,9 +21917,8 @@ async function createDialog() {
         if (taskContext) {
             taskContext.agentModeEnabled = agentModeEnabled;
             taskContext.cursorSettings = agentDisplay.cursor;
-            taskContext.autoMinimize = agentModeEnabled && agentDisplay.autoMinimize;
-            if (taskContext.autoMinimize) {
-                minimizeDialogForAgentTask(taskContext);
+            if (agentModeEnabled && agentDisplay.autoMinimize && !taskContext.skipAutoMinimize && !hasAutoMinimizedAgentDialog) {
+                hasAutoMinimizedAgentDialog = minimizeDialogForAgentTask(taskContext);
             }
         }
         const shouldShowAgentGlow = agentModeEnabled && agentDisplay.glowEnabled;
