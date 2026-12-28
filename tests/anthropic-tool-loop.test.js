@@ -108,6 +108,9 @@ assert.strictEqual(
     '工具順序與名稱應與來源一致'
 );
 assert.match(anthropicTools[0].description, /^\[tool-risk: /, '風險標註應與其他 provider 一致');
+const runJsSchema = anthropicTools.find((tool) => tool.name === 'run_js').input_schema;
+assert.strictEqual(runJsSchema.properties.page_action.type, 'boolean');
+assert.ok(runJsSchema.required.includes('page_action'), '模型執行 JavaScript 前必須判斷是否會操作網頁');
 
 // 關閉頁面工具時不應帶任何工具定義。
 assert.deepStrictEqual(plain(getAnthropicToolDefinitions({ includePageTools: false })), [], '非代理模式不應附上工具');

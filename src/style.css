@@ -3602,7 +3602,7 @@
   }
 }
 
-/* 代理執行中指示器：代理模式送出提示詞後，對話框縮成右下角可拖曳的小圓鈕，點擊即可還原 */
+/* 代理執行中指示器：對話框縮小時顯示可拖曳的小圓鈕，點擊即可還原 */
 #gemini-qna-overlay[data-askpage-minimized="true"] {
   display: none !important;
 }

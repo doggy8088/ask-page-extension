@@ -1,6 +1,6 @@
 'use strict';
 
-// 代理執行中指示器的生命週期：同一頁只自動縮小一次、結束時自動還原；
+// 代理執行中指示器的生命週期：每個任務開始操作網頁時才縮小，結束時自動還原；
 // 被取消的舊任務稍晚才結束時，不可還原新任務縮小的對話框。
 
 const assert = require('assert');
@@ -86,6 +86,9 @@ const toggleSource = section(contentSource, "    if (request.action === 'toggle-
 async function testAgentToggle(agentMode, preference) {
     let minimized = false;
     const task = { id: 1 };
+    const execute = (name, args, options = {}) => sandbox.executeToolCall({ name, args }, {
+        agentModeEnabled: agentMode, task: sandbox.activeAskTask, ...options
+    });
     const sandbox = {
         activeAskTask: task,
         agentMini: { hidden: true },
@@ -112,17 +115,45 @@ async function testAgentToggle(agentMode, preference) {
         sendResponse() {},
         isAskTaskCancelled: () => false,
         throwIfAskTaskCancelled() {},
+        isAskTaskCancellationError: () => false,
+        isLearnModeEnabled: () => false,
+        AskPageToolPolicy: require('../src/lib/tool-policy.js'),
+        AskPageToolGovernance: require('../src/lib/tool-governance.js'),
+        executeGetPageTextTool: () => ({ success: true }),
+        guardActiveDialogHostForPageTool: () => () => {},
+        tagAgentSnapshotRefsForMainWorld: () => ({ missingRefs: [], cleanup() {} }),
+        document: new EventTarget(),
+        awaitWithAskTaskCancellation: async (promise) => promise,
+        collectFormFieldDescriptors: () => [],
+        resolveFieldDescriptor: ({ field }) => field === 'name'
+            ? { descriptor: { fieldType: 'text', element: {}, labels: ['姓名'] } }
+            : {},
+        setNativeProperty() { assert.strictEqual(minimized, true, '填入欄位前已縮小'); },
+        dispatchFieldEvents() {},
         ensureSkillsRuntime: async () => {},
         getActiveProviderConfig: async () => ({ type: 'gemini' }),
         getAgentModeEnabled: async () => agentMode,
         getAgentGlowColor: async () => '',
         AGENT_AUTO_MINIMIZE_STORAGE: 'AGENT_AUTO_MINIMIZE',
         AGENT_GLOW_EFFECT_ENABLED_STORAGE: 'AGENT_GLOW_EFFECT_ENABLED',
-        chrome: { storage: { local: { get: async () => ({
+        chrome: { runtime: { sendMessage: async () => ({ success: true }) }, storage: { local: { get: async () => ({
             AGENT_AUTO_MINIMIZE: preference, AGENT_GLOW_EFFECT_ENABLED: false
         }) } } },
         async askGemini() {
-            assert.strictEqual(minimized, agentMode && preference !== false);
+            assert.strictEqual(minimized, false, '即使是第一次提問，等候模型回應時也要保持展開');
+            if (agentMode) {
+                assert.ok((await execute('get_page_text', {})).result.success);
+                assert.ok((await execute('update_todo', { items: ['規劃'] })).result.success);
+                for (const pageAction of [false, undefined, 'true']) {
+                    assert.ok((await execute('run_js', { code: 'return document.title', page_action: pageAction })).result.success);
+                }
+                const blocked = await execute('run_js', { code: 'window.scrollTo(0, 200)', page_action: true }, { governanceMode: 'enforce' });
+                assert.ok(blocked.result.data.governance);
+                assert.ok(!(await execute('run_js', { code: '', page_action: true })).result.success);
+                assert.strictEqual(minimized, false, '讀取、規劃、被阻擋或參數無效的操作都不應縮小');
+                assert.ok((await execute('run_js', { code: 'window.scrollTo(0, 200)', page_action: true })).result.success);
+                assert.strictEqual(minimized, preference !== false, 'AI 指定操作網頁時才依設定縮小');
+            }
             if (minimized) {
                 sandbox.toggle();
                 assert.strictEqual(minimized, false);
@@ -137,6 +168,8 @@ async function testAgentToggle(agentMode, preference) {
                 assert.strictEqual(minimized, true);
                 sandbox.toggle();
                 assert.strictEqual(minimized, false, '隱藏動畫後仍能用圖示叫回對話框');
+                await execute('run_js', { code: 'window.scrollTo(0, 0)', page_action: true });
+                assert.strictEqual(minimized, false, '使用者叫回對話框後，同一任務的後續操作不得再自動縮小');
             }
             sandbox.toggle();
             assert.strictEqual(sandbox.isDialogVisible, agentMode, '只有代理任務會保留對話框');
@@ -154,6 +187,8 @@ async function testAgentToggle(agentMode, preference) {
     vm.runInContext(`
         ${section(contentSource, '// 縮小屬於哪個代理任務。', '// 拖曳時把指示器限制在視窗內')}
         ${section(contentSource, 'async function getAgentDisplaySettings()', 'async function getAgentGlowColor()')}
+        ${section(contentSource, '    function createToolResult(', '    function formatToolDisplayName(')}
+        ${section(contentSource, '    async function executeToolCallUngoverned(', '    function getToolDefinitionsForRequest(')}
         ${section(contentSource, '    function closeDialog() {', '\n    if (activeDialogState && activeDialogState.host === host)')}
         ${section(contentSource, "    overlay.addEventListener('click', (e) => {", '    const escapeKeyListener =')}
         ${section(contentSource, "    agentMiniClose.addEventListener('click'", "    agentMini.addEventListener('click'")}
@@ -169,17 +204,29 @@ async function testAgentToggle(agentMode, preference) {
     assert.strictEqual(minimized, false, '手動縮小後任務結束也要還原');
 
     if (agentMode) {
-        // 即使首次提問時關閉自動縮小，後來才啟用也不應縮小追問。
+        // 同一頁的下一個任務重新讀取設定，等到有可操作的欄位才縮小。
         preference = true;
         sandbox.activeDialogState = { ...sandbox.activeDialogState };
         sandbox.activeAskTask = { id: 2 };
         sandbox.askGemini = async () => {
-            assert.strictEqual(minimized, false, '同一頁重開對話框後，下一個代理任務不再自動縮小');
-            sandbox.toggle();
-            assert.strictEqual(minimized, true, '後續任務仍可手動縮小');
+            assert.strictEqual(minimized, false);
+            await execute('fill_form_fields', { fields: [{ field: 'missing' }] });
+            assert.strictEqual(minimized, false, '找不到欄位時保持展開');
+            const filled = await execute('fill_form_fields', { fields: [{ field: 'name', value: '孔子' }] });
+            assert.ok(filled.result.success);
+            assert.strictEqual(minimized, true, '追問要求填寫表單時也要縮小');
         };
         await sandbox.askAI('next', '', null, [], sandbox.activeAskTask);
-        assert.strictEqual(minimized, false, '後續任務手動縮小後仍會自動還原');
+        assert.strictEqual(minimized, false, '操作結束後自動還原');
+
+        sandbox.activeAskTask = { id: 3 };
+        sandbox.askGemini = async () => {
+            await execute('run_js', { code: 'window.scrollBy(0, 10)', page_action: true });
+            assert.strictEqual(minimized, true);
+            throw new Error('模型回應中斷');
+        };
+        await assert.rejects(sandbox.askAI('again', '', null, [], sandbox.activeAskTask), /模型回應中斷/);
+        assert.strictEqual(minimized, false, '操作後模型回應中斷也要自動還原');
     }
 }
 

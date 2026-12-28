@@ -15,11 +15,13 @@ const registry = createContentScriptSandbox(documentRef, `{
     normalizeAgentSnapshotRefId
 }`);
 let clicked;
+const actions = [];
 const sandbox = {
     ...registry,
     truncateToolText: (text) => text,
     describeSnapshotTarget: () => 'button',
-    scrollElementIntoViewForAction() {},
+    minimizeDialogForPageAction(task) { actions.push(task); },
+    scrollElementIntoViewForAction() { actions.push('scroll'); },
     isElementVisible: () => true,
     shadowRoot: {},
     throwIfAskTaskCancelled() {},
@@ -44,8 +46,11 @@ load('    async function executeClickTool(', '    function findEditableTarget(')
 (async () => {
     const ref = registry.registerAgentSnapshotRef(button);
     // A valid ref must reach the real click tool as an element, not just an elements array.
-    const result = await sandbox.executeClickTool({ ref }, {});
+    const task = { id: 1 };
+    const result = await sandbox.executeClickTool({ ref }, { task });
     assert.strictEqual(result.success, true);
+    assert.deepStrictEqual(actions, [task, 'scroll'], '在捲動和點擊前才通知對話框即將操作網頁');
+    actions.length = 0;
     assert.strictEqual(sandbox.approached, button);
     assert.strictEqual(clicked, button);
     assert.strictEqual(sandbox.resolveSingleActionTarget(ref).element, button);
@@ -68,6 +73,7 @@ load('    async function executeClickTool(', '    function findEditableTarget(')
     const range = await sandbox.executeClickTool({ ref: rangeRef }, {});
     assert.strictEqual(range.success, false);
     assert.match(range.message, /折疊區段/);
+    assert.deepStrictEqual(actions, [], '停用或無效的目標不觸發縮小');
 
     const checkbox = { checked: false, isConnected: true, click() { this.checked = !this.checked; } };
     await sandbox.applyCheckedState(checkbox, true, {});

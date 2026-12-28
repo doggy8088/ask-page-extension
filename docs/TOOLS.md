@@ -290,6 +290,9 @@ Ollama Cloud 另有可選的 `web_search` 工具。使用者在 Ollama Cloud pro
 | 參數 | 型別 | 說明 |
 | --- | --- | --- |
 | `code` | `string` | 要執行的 JavaScript 程式碼，必填 |
+| `page_action` | `boolean` | 模型必填。點擊、輸入、捲動或修改頁面時填 `true`，只讀取資料時填 `false`。 |
+
+代理模式下，`click`、`type`、`select_option`、`fill_form_fields` 會在準備操作目標時觸發自動縮小。`run_js` 同時能讀寫頁面，只有模型明確傳入 `page_action: true` 才觸發。省略或傳入非布林值時，對話框維持原狀。這個參數只影響對話框顯示，`run_js` 的風險分類與核准流程不變。
 
 ### 12. `take_screenshot`
 

@@ -21,7 +21,7 @@
 * 可設定多個 AI 提供者與模型，並在對話框中切換目前使用的模型。
 * 支援自訂技能、頁面摘要、對話紀錄與 Markdown 回應顯示。
 * 在對話框中用按鈕或快速鍵切換詢問與代理模式。代理模式可依您的指示讀取或操作目前頁面的 DOM。
-* 代理模式預設只在每頁首次提問時自動縮小對話框，方便您查看網頁操作。若先執行 `/summary` 或 `/learn`，這次及後續提問都會保持展開。
+* 代理模式下，提問、讀取網頁或執行 `/summary` 和 `/learn` 時，對話框會保持展開。AI 要操作網頁時，對話框才會自動縮小，讓您看見操作過程。
 * 可將最多四張圖片或目前畫面截圖加入單次提問的上下文。
 
 隱私權與資料使用：頁問將 API 金鑰與設定儲存在 Chrome 的本機儲存空間。當您送出提問時，頁面內容、選取文字、您提供的圖片或截圖，以及問題內容會傳送至您選擇並設定的 AI 供應商，以產生回覆。在代理模式中，AI 也可依您的要求自行擷取目前分頁的畫面（包含捲動後的內容），並傳送至同一個供應商。頁問不提供自有的 AI 後端，也不將這些資料傳送給開發者。請勿在不信任的供應商設定中輸入敏感資料。
@@ -35,7 +35,7 @@ Key features:
 * Configure multiple AI providers and models, then switch the active model from the dialog.
 * Includes custom skills, page summaries, conversation history, and Markdown responses.
 * Switch between inquiry and agent modes using a button or keyboard shortcut in the dialog. In agent mode, the extension can inspect or interact with the current page's DOM when you instruct it to do so.
-* By default, Agent Mode minimizes the dialog only on the first prompt per page so you can see the agent at work. If you start with `/summary` or `/learn`, the dialog stays open for that request and all follow-ups.
+* In Agent Mode, the dialog stays open for questions, page reading, `/summary`, and `/learn`. It minimizes only when the AI is about to interact with the page so you can watch.
 * Add up to four images or a screenshot of the current page as context for a question.
 
 Privacy and data use: AskPage stores API keys and settings in Chrome local storage. When you send a question, the page content, selected text, images or screenshots you provide, and the question itself are sent to the AI provider you selected and configured so that it can generate a response. AskPage does not operate its own AI backend and does not send this data to the developer. Do not submit sensitive information to a provider you do not trust.
